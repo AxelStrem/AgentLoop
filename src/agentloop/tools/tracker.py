@@ -182,7 +182,8 @@ LIBRARY_PREFIX = 'library:'
 ORDER = ['added', 'handle', 'owner', 'assignee', 'title', 'stage', 'parent', 'after', 'labels', 'flags', 'points', 'complexity',
          'pinned', 'working', 'touched_at']
 # A feature's own fields, in the template's order, the texts its Detail fold holds, and what each
-# of its relations - tags of other features' handles - is called on its card.
+# of its relations - tags of other features' handles - is called on its card. Its canvas place, x and
+# y, is hidden in the template and not shown here: features.py reads and writes it.
 FEATURE_ORDER = ['added', 'handle', 'standing', 'title', 'requires', 'incompatible', 'synergies', 'touched_at']
 FEATURE_DETAIL = ['description', 'pros', 'cons']
 FEATURE_RELATIONS = {'requires': 'needs', 'incompatible': 'excludes', 'synergies': 'goes with'}
@@ -410,7 +411,7 @@ def written(node):
 # anything not named is text.
 TYPES = {'added': 'Timestamp', 'at': 'Timestamp', 'finished_at': 'Timestamp', 'touched_at': 'Timestamp',
          'points': 'Integer', 'read': 'Integer', 'written': 'Integer', 'output': 'Integer', 'turns': 'Integer',
-         'lines': 'Integer', 'cost': 'Float', 'minutes': 'Float', 'working': 'Boolean', 'pinned': 'Boolean'}
+         'lines': 'Integer', 'cost': 'Float', 'minutes': 'Float', 'x': 'Float', 'y': 'Float', 'working': 'Boolean', 'pinned': 'Boolean'}
 # What a field is when it says nothing of its own - the template's - written to take a value out.
 DEFAULTS = {'stage': 'filed', 'complexity': UNASSIGNED, 'standing': 'proposed'}
 

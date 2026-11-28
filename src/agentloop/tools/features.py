@@ -2,7 +2,8 @@
 items.
 
     python features.py list [<standing>] [--json]   the handles in each standing - proposed, wanted,
-                                                    accepted, discarded - each with its title
+                                                    accepted, discarded - each with its place on the
+                                                    canvas, (x, y) or - if it has none, and its title
     python features.py show <HANDLE> [--json]       one feature in full: its fields, what it needs,
                                                     excludes and goes with, the features that name
                                                     it so, and its conversation
@@ -10,10 +11,22 @@ items.
                            [--requires A,B] [--incompatible A,B] [--synergies A,B] [--note t]
     python features.py set <HANDLE> <field> <value> title, standing, description, pros, cons - or
                                                     requires, incompatible, synergies as a whole
-                                                    list, A,B; '' empties a field
+                                                    list, A,B; '' empties a field. x and y place
+                                                    the card on the canvas, in whole pixels
     python features.py link <HANDLE> <relation> <OTHER>...    add to requires, incompatible or synergies
     python features.py unlink <HANDLE> <relation> <OTHER>...  take out of one
+    python features.py place <HANDLE> <x> <y>       put one card at a place on the canvas
+    python features.py place @<file>                put many: one `HANDLE x y` a line, blank lines
+                                                    and lines starting with # skipped; every line
+                                                    is checked first, and none is written if one
+                                                    is wrong
     python features.py note <HANDLE> <text>         add a comment to its conversation
+
+The canvas is the Features tab's: a card's place is its top left corner, in pixels from the canvas's
+top left, 0 or more, as the page writes it when a card is dragged. A card with no place is not on the
+canvas yet. A card is 260 to 420 px wide, as wide as its title and texts need, and as tall as they
+are, with its Detail, Relate and Talk folds closed to start with - so cards 450 px apart across
+and 250 px down are clear of each other unless a title runs long.
 
 A feature's handle is in capitals - SELF-APPLY - so it is never taken for an item's. Text names a
 feature as <$HANDLE>, which the tab draws as its chip, as items are named <#handle> in theirs. Excluding and
@@ -41,6 +54,8 @@ DETAIL = tracker.FEATURE_DETAIL
 RELATIONS = tracker.FEATURE_RELATIONS
 BOTH_WAYS = {'incompatible', 'synergies'}
 DEFAULT_STANDING = 'proposed'
+# The fields of a card's place on the canvas, which the template declares as Float.
+PLACE = ['x', 'y']
 HANDLE = re.compile(r'[A-Z0-9][A-Z0-9-]*')
 
 
@@ -86,6 +101,16 @@ class Features:
         top, _, _ = self.one(handle)
         self.on_server(top, f'Detail/{name}', value)
 
+    def place(self, moves):
+        """Write the canvas place of each feature in moves, {handle: (x, y)}. The addresses are the
+        handles', so one read before and one after is enough - the places are independent."""
+        tops = {f.get('handle'): top for top, _, f in self.all()}
+        for handle, (x, y) in moves.items():
+            for name, value in (('x', x), ('y', y)):
+                self.t.server.set(self.t.name, f'{self.t.address_at(tops[handle])}/{name}',
+                                  tracker.typed(name, str(value)))
+        self.t.reload()
+
     def set_field(self, handle, name, text):
         """Any field by name, an empty text taking it out - the standing too, at its default."""
         if name in DETAIL:
@@ -94,6 +119,28 @@ class Features:
             self.set_own(handle, name, None if text in ('', DEFAULT_STANDING) else quoted(text))
         else:
             self.set_own(handle, name, quoted(text) if text else None)
+
+
+def pixels(text, what='a place'):
+    """A number of pixels as the page writes one: whole, and not less than 0."""
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        sys.exit(f'{what} is a number of pixels, not {text!r}')
+    if number != number or number in (float('inf'), float('-inf')):
+        sys.exit(f'{what} is a number of pixels, not {text!r}')
+    if number < 0:
+        sys.exit(f'{what} is not less than 0, as the canvas starts at its top left: {text}')
+    return int(round(number))
+
+
+def place_of(f):
+    """A feature's place on the canvas as (x, y) in whole pixels, or None where it has none - the
+    page does not draw a card whose fields hold no numbers."""
+    try:
+        return int(round(float(f['x']))), int(round(float(f['y'])))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def split(text):
@@ -150,12 +197,17 @@ def cmd_list(fs, args):
         by.setdefault(f['standing'], []).append(f)
     wanted = [args.standing] if args.standing else list(by)
     if args.json:
-        print(json.dumps({s: [{'handle': f.get('handle'), 'title': f.get('title', '')} for f in by[s]] for s in wanted}))
+        def row(f):
+            place = place_of(f)
+            return {'handle': f.get('handle'), 'title': f.get('title', ''),
+                    'x': place[0] if place else None, 'y': place[1] if place else None}
+        print(json.dumps({s: [row(f) for f in by[s]] for s in wanted}))
         return
     for s in wanted:
         print(f'{s} ({len(by[s])})')
         for f in by[s]:
-            print(f'  {f.get("handle", ""):20} {f.get("title", "")}')
+            place = place_of(f)
+            print(f'  {f.get("handle", ""):20} {"(%d, %d)" % place if place else "-":14} {f.get("title", "")}')
 
 
 def cmd_show(fs, args):
@@ -169,6 +221,8 @@ def cmd_show(fs, args):
     titles = {g.get('handle'): g.get('title', '') for _, _, g in others}
     for name in ['handle', 'title', 'standing']:
         print(f'{name:12} {f.get(name, "")}')
+    place = place_of(f)
+    print(f'{"place":12} ' + (f'({place[0]}, {place[1]}) on the canvas' if place else '- (not on the canvas yet)'))
     for r, word in RELATIONS.items():
         mine = split(f.get(r))
         print(f'{word:12} ' + ('; '.join(f'{h} ({titles.get(h, "?")})' for h in mine) if mine else '-'))
@@ -221,8 +275,15 @@ def cmd_set(fs, args):
         relate(fs, args.handle, name, [h for h in new if h not in old], True)
         print(f'{args.handle} {RELATIONS[name]}: {", ".join(new) or "nothing"}')
         return
+    if name in PLACE:
+        # '' gives the template's own value, 0.
+        pixel = pixels(args.value, f'{name}') if args.value != '' else 0
+        fs.set_own(args.handle, name, str(pixel))
+        print(f'{args.handle} {name}: {pixel}')
+        return
     if name not in ['title', 'standing'] + DETAIL:
-        sys.exit(f'no field {name}; the fields are title, standing, {", ".join(DETAIL)}, {", ".join(RELATIONS)}')
+        sys.exit(f'no field {name}; the fields are title, standing, {", ".join(DETAIL)}, {", ".join(RELATIONS)}, '
+                 f'{", ".join(PLACE)}')
     text = tracker.text_of(args.value) if args.value else ''
     if name == 'standing' and text not in fs.standings():
         sys.exit(f'no standing {text}; the standings are {", ".join(fs.standings())}')
@@ -231,6 +292,52 @@ def cmd_set(fs, args):
     was = f.get(name, '')
     fs.set_field(args.handle, name, text)
     print(f'{args.handle} {name}: ' + (f'{was} -> {text}' if name == 'standing' else f'{len(text)} characters'))
+
+
+def place_lines(fs, text, source):
+    """The moves a list of `HANDLE x y` lines asks for, {handle: (x, y)}: all checked, so that a
+    mistake on one line writes nothing."""
+    known = set(fs.handles())
+    moves, wrong = {}, []
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = line.split()
+        try:
+            if len(parts) != 3:
+                sys.exit('want HANDLE x y')
+            handle = parts[0]
+            if handle not in known:
+                sys.exit(f'no feature {handle}')
+            if handle in moves:
+                sys.exit(f'{handle} is placed twice')
+            moves[handle] = (pixels(parts[1], 'x'), pixels(parts[2], 'y'))
+        except SystemExit as e:
+            wrong.append(f'{source} line {number}: {e.code}')
+    if wrong:
+        sys.exit('nothing placed:\n' + '\n'.join(wrong))
+    return moves
+
+
+def cmd_place(fs, args):
+    given = args.place
+    if len(given) == 1 and given[0].startswith('@'):
+        moves = place_lines(fs, tracker.text_of(given[0]), given[0][1:])
+    elif len(given) == 3:
+        handle = checked_handle(given[0])
+        fs.one(handle)
+        moves = {handle: (pixels(given[1], 'x'), pixels(given[2], 'y'))}
+    else:
+        sys.exit('place <HANDLE> <x> <y>, or place @<file> with one `HANDLE x y` a line')
+    if not moves:
+        sys.exit('nothing to place: the file has no line of the form HANDLE x y')
+    fs.place(moves)
+    if len(moves) == 1:
+        (handle, (x, y)), = moves.items()
+        print(f'{handle} placed at ({x}, {y})')
+    else:
+        print(f'{len(moves)} features placed')
 
 
 def cmd_link(fs, args, add=True):
@@ -273,9 +380,10 @@ def main():
     p = command('set'); p.add_argument('handle'); p.add_argument('field'); p.add_argument('value')
     for name in ('link', 'unlink'):
         p = command(name); p.add_argument('handle'); p.add_argument('relation'); p.add_argument('others', nargs='+')
+    p = command('place'); p.add_argument('place', nargs='+', metavar='HANDLE x y | @file')
     p = command('note'); p.add_argument('handle'); p.add_argument('text')
     args = parser.parse_args()
-    run = {'list': cmd_list, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set, 'note': cmd_note,
+    run = {'list': cmd_list, 'show': cmd_show, 'add': cmd_add, 'set': cmd_set, 'place': cmd_place, 'note': cmd_note,
            'link': cmd_link, 'unlink': lambda fs, a: cmd_link(fs, a, add=False)}[args.command]
     run(Features(args.doc), args)
 

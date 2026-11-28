@@ -53,6 +53,8 @@ FEATURES = """    - Features {
             - title = "Find anything"
             - requires = "INDEX"
             - synergies = "TAGS"
+            - x = 748
+            - y = 1250.4
             div Detail {
                 - description = "Search over <$INDEX>."
                 - pros = "Fast"
@@ -118,9 +120,9 @@ def _run(monkeypatch, capsys, server, *argv):
 def test_list_and_show_read_every_known_template_version(version, monkeypatch, capsys):
     server = StubServer(version)
     listed = json.loads(_run(monkeypatch, capsys, server, "list", "--json"))
-    assert listed == {"proposed": [{"handle": "INDEX", "title": "An index of everything"}],
-                      "wanted": [{"handle": "SEARCH", "title": "Find anything"}],
-                      "accepted": [{"handle": "TAGS", "title": "Tags"}],
+    assert listed == {"proposed": [{"handle": "INDEX", "title": "An index of everything", "x": None, "y": None}],
+                      "wanted": [{"handle": "SEARCH", "title": "Find anything", "x": 748, "y": 1250}],
+                      "accepted": [{"handle": "TAGS", "title": "Tags", "x": None, "y": None}],
                       "discarded": []}
     shown = json.loads(_run(monkeypatch, capsys, server, "show", "SEARCH", "--json"))
     assert (shown["standing"], shown["requires"], shown["pros"]) == ("wanted", "INDEX", "Fast")
@@ -176,7 +178,7 @@ def test_set_standing_back_to_its_default_gives_the_template_its_value(current):
 
 def test_set_refuses_a_field_or_standing_it_does_not_know(current):
     server, run = current
-    for argv in (["set", "SEARCH", "x", "1"], ["set", "SEARCH", "standing", "maybe"]):
+    for argv in (["set", "SEARCH", "z", "1"], ["set", "SEARCH", "standing", "maybe"]):
         with pytest.raises(SystemExit):
             run(*argv)
     assert server.sets == []
@@ -202,3 +204,66 @@ def test_add_appends_a_feature_in_the_templates_field_order(current):
     assert (doc, address) == (DOC, "project/Features")
     assert list(fields) == ["added", "handle", "standing", "title"]
     assert fields["handle"] == {"String": "SHARE"} and fields["title"] == {"String": "Share a view"}
+
+
+def test_set_x_and_y_write_a_float_in_whole_pixels(current):
+    server, run = current
+    assert run("set", "INDEX", "x", "120.6").strip() == "INDEX x: 121"
+    run("set", "INDEX", "y", "0")
+    run("set", "SEARCH", "y", "")
+    assert [(a, v) for _, a, v in server.sets] == [("project/Features/[INDEX]/x", {"Float": 121.0}),
+                                                   ("project/Features/[INDEX]/y", {"Float": 0.0}),
+                                                   ("project/Features/[SEARCH]/y", {"Float": 0}),]
+
+
+@pytest.mark.parametrize("value", ["-1", "left", "nan", "inf"])
+def test_set_x_refuses_what_is_not_a_place(current, value):
+    server, run = current
+    with pytest.raises(SystemExit):
+        run("set", "INDEX", "x", value)
+    assert server.sets == []
+
+
+def test_place_writes_x_and_y_of_one_card(current):
+    server, run = current
+    assert run("place", "TAGS", "300", "450.2").strip() == "TAGS placed at (300, 450)"
+    assert [(a, v) for _, a, v in server.sets] == [("project/Features/[TAGS]/x", {"Float": 300.0}),
+                                                   ("project/Features/[TAGS]/y", {"Float": 450.0})]
+    with pytest.raises(SystemExit):
+        run("place", "NOPE", "1", "2")
+    with pytest.raises(SystemExit):
+        run("place", "TAGS", "1")
+    assert len(server.sets) == 2
+
+
+def test_place_from_a_file_writes_every_line(current, tmp_path):
+    server, run = current
+    layout = tmp_path / "layout.txt"
+    layout.write_text("# the layout\n\nSEARCH 0 0\nINDEX 450 250\r\nTAGS 900 0\n", encoding="utf-8")
+    assert run("place", f"@{layout}").strip() == "3 features placed"
+    assert [(a, v) for _, a, v in server.sets] == [
+        ("project/Features/[SEARCH]/x", {"Float": 0.0}), ("project/Features/[SEARCH]/y", {"Float": 0.0}),
+        ("project/Features/[INDEX]/x", {"Float": 450.0}), ("project/Features/[INDEX]/y", {"Float": 250.0}),
+        ("project/Features/[TAGS]/x", {"Float": 900.0}), ("project/Features/[TAGS]/y", {"Float": 0.0})]
+
+
+@pytest.mark.parametrize("text", ["INDEX 1 2\nNOPE 3 4\n", "INDEX 1 2\nTAGS 3\n", "INDEX 1 2\nTAGS -3 4\n",
+                                  "INDEX 1 2\nINDEX 3 4\n", "INDEX 1 2\nTAGS a b\n", "# nothing\n"])
+def test_place_from_a_file_with_a_wrong_line_writes_nothing(current, tmp_path, text):
+    server, run = current
+    layout = tmp_path / "layout.txt"
+    layout.write_text(text, encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        run("place", f"@{layout}")
+    assert "line 2" in stopped.value.code or "nothing to place" in stopped.value.code
+    assert server.sets == []
+
+
+def test_list_and_show_print_the_place(current):
+    _, run = current
+    listed = run("list")
+    assert "SEARCH               (748, 1250)" in listed
+    assert "INDEX                -  " in listed
+    assert "place        (748, 1250) on the canvas" in run("show", "SEARCH")
+    assert "place        - (not on the canvas yet)" in run("show", "INDEX")
+    assert json.loads(run("show", "SEARCH", "--json"))["x"] == "748"
