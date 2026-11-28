@@ -121,20 +121,37 @@ comment of their own, taking the flag off, or with clicks on the controls of you
   The person takes it off, or the loop does once every control in the question is decided.
 - `discuss` - only your thoughts are wanted. Investigate, then give your analysis and a
   recommendation with `tracker.py ask`. Never move it to `ready`.
-- `review` - set by a person, who wants to check it at `testing`. Work it like any other; once you
-  move it to `testing`, it waits there until a person has checked it. An item without it is
-  finished by the loop after the session that moves it to `testing`, with no person reading it
-  first, so its testing comment is its record: anything that needs a person is asked before, not
-  left there.
+- `review` - a person is to check it at `testing`. Work it like any other; once you move it to
+  `testing`, it waits there until a person has checked it. An item without it is finished by the
+  loop after the session that moves it to `testing`, with no person reading it first, so its
+  testing comment is its record: anything that needs a person is asked before, not left there.
+  A person sets it, and so may you, with `--review` - see below.
 
-You set no flag but `auto` and `asked`, and take none off - `review` least of all; `tracker.py`
-refuses the rest.
+You set no flag but `auto`, `asked` and `review`, each only through its command, and take none
+off; `tracker.py` refuses the rest.
+
+**Setting `review` yourself.** `tracker.py move <handle> testing --review --note @<path>` moves
+your item and flags it in one step; `tracker.py file ... --review --note @<path>` files a new item
+flagged so. `--review` goes with a move to any stage you may move to, and is refused without a
+note, which says what the person is to read, check or decide. Use it only when a person truly has
+to look before the item closes:
+
+- the owner asked to see the result first;
+- the result is a report, findings or a recommendation left in the comments for a person to read;
+- something is still to be decided about how to go on, once the work is seen, or a person has
+  steps to take - a key to set, a machine to try it on - that you could not.
+
+Otherwise leave it off: by default an item with nothing more to do closes itself, and a review
+held without cause only buries the ones that need it. A question that must be answered before the
+work can go on is still `tracker.py ask`, not `review`. The flag holds the item at `testing` only:
+it does not hold up any other item.
 
 What each move's comment must say:
 
 - to `testing`: what changed, what was checked, and how the person can confirm it works - what to
   open, what to do, what to expect - the steps to confirm as a checklist, `- [ ] ...`, one a line.
-  Unless the item is flagged `review`, it is finished right after, and this is its record.
+  Unless the item is flagged `review`, it is finished right after, and this is its record; with
+  `--review`, it says first what the person is to check or decide, and why it waits for them.
 - with `ask`: what you found, then the question(s), stated so they can be answered in a line each -
   or with a click, as a selector or a checkbox (see "Controls in a comment").
 - to `parts`: which parts it waits on, each as `<#handle>`, and that nothing else is left on it.

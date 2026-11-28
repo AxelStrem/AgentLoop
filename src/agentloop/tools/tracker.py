@@ -34,6 +34,8 @@
     python tracker.py move <handle> <stage> [--complexity c] [--points n] [--note text]
                                                set an open item's stage, how hard it is, how
                                                much work it is, and what the move did
+                           [--review]          ... and flag it review: a person checks it at
+                                               testing before it closes; the note says what
     python tracker.py note <handle> <text>     add a comment to an open item's conversation,
                                                whatever its stage or flags - or to a Discussion
                                                topic's or a feature's
@@ -47,6 +49,8 @@
     python tracker.py file <handle> <title> [--labels a,b] [--points N] [--parent h]
                                          [--after a,b] [--note text]   a new item, at filed
                            [--ask question]    ... at planning, flagged asked, the question asked
+                           [--review]          ... flagged review, the note saying what a person
+                                               is to check at testing
                            [--into project]    ... in another project's tracker, for work that is
                                                its
     python tracker.py work <handle> --kind k --model m [--moved 'a > b'] [--points n] [--cost $]
@@ -140,9 +144,11 @@ a person - at testing or later, or flagged manual or asked - or on its parts, at
 comment, which any open item takes; an after
 that names an item's own part, which it waits on already, or its parent or one above; finishing
 or cancelling one, moving one flagged discuss to ready, moving one to ready while its complexity is
-still unassigned, moving one to parts that has no open parts, and touching History. Of the flags, an agent sets only two, and only this way: asked, by ask or by
-file --ask, and auto, which file sets by itself when the agent loop runs it (AGENTIC_LOOP is set) -
-an item filed because a person asked for it is not auto.
+still unassigned, moving one to parts that has no open parts, and touching History. Of the flags, an agent sets only three, and only this way: asked, by ask or by
+file --ask; auto, which file sets by itself when the agent loop runs it (AGENTIC_LOOP is set) -
+an item filed because a person asked for it is not auto; and review, by move --review or file
+--review, always with a note saying what a person is to check or decide (item agent-review) -
+refused on a template from before review. None of them is ever taken off by an agent.
 
 An item that reaches testing is finished by the loop with finish, after the session's work record
 is written, so that the record goes to History with it - unless a person is to check it first: it is
@@ -1681,6 +1687,8 @@ def move(t, args):
     was = str(f.get('points', '1'))
     if args.points is not None and args.points < 1:
         sys.exit('points are 1 or more: 1 the smallest thing worth writing down, 8 most of a day')
+    if getattr(args, 'review', False):
+        review_allowed(t, args, args.handle)
     # The comment goes with the move, saying what the move did: once at testing, the item is a
     # person's, and a comment after it reads as something said to them, not as the move's own.
     said = add_comment(t, args.handle, args.note) if args.note else None
@@ -1689,10 +1697,30 @@ def move(t, args):
         t.set_field(args.handle, 'complexity', None if complexity == UNASSIGNED else quoted(complexity))
     if args.points is not None:
         t.set_field(args.handle, 'points', str(args.points))
+    flags = split(f['flags'])
+    # Set after the stage, in the same command: the loop reads the item's flags only once the
+    # session ends, so an item moved to testing here is never finished in between.
+    reviewed = getattr(args, 'review', False) and REVIEW not in flags
+    if reviewed:
+        t.set_field(args.handle, 'flags', quoted(', '.join(flags + [REVIEW])))
     changed = f' ({f["complexity"]} -> {complexity})' if complexity != f['complexity'] else ''
     if args.points is not None and str(args.points) != was:
         changed += f' (points {was} -> {args.points})'
+    if reviewed:
+        changed += f', flagged {REVIEW}'
     print(f'{args.handle}: {f["stage"]} -> {args.stage}{changed}' + (f'; {said}' if said else ''))
+
+
+def review_allowed(t, args, handle):
+    """Refuse the review flag where an agent may not set it: on a template from before review, which
+    has no such flag, and without a note - the flag holds the item at testing for a person, and the
+    note is where they read what to check or decide (item agent-review)."""
+    if REVIEW not in t.flag_words():
+        sys.exit(f'{t.project}\'s template has no {REVIEW} flag yet: every item at testing there waits for a '
+                 f'person already, unless flagged {TRUSTED}')
+    if not (args.note and text_of(args.note)):
+        sys.exit(f'--review with no --note: say there what a person is to check or decide on {handle} before '
+                 f'it closes')
 
 
 def text_of(given):
@@ -1963,6 +1991,8 @@ def file_in(t, args, origin=None, into=False, owner=None):
     question = text_of(args.ask) if args.ask is not None else None
     if args.ask is not None and not question:
         sys.exit('--ask with no question: never a flag without its question')
+    if getattr(args, 'review', False):
+        review_allowed(t, args, args.handle)
     fields = {'added': quoted(now()), 'handle': quoted(args.handle)}
     if owner:
         fields['owner'] = quoted(owner)
@@ -1978,7 +2008,7 @@ def file_in(t, args, origin=None, into=False, owner=None):
     # Filed by an agent of its own accord: the loop says so in the environment it runs sessions
     # in, so the flag is right whether or not the agent remembers it.
     auto = bool(os.environ.get('AGENTIC_LOOP'))
-    flags = (['auto'] if auto else []) + (['asked'] if question else [])
+    flags = (['auto'] if auto else []) + (['asked'] if question else []) + ([REVIEW] if getattr(args, 'review', False) else [])
     if flags:
         fields['flags'] = quoted(', '.join(flags))
     fields['points'] = str(int(args.points))
@@ -2317,6 +2347,8 @@ def main():
     p = command('tag'); p.add_argument('tag', nargs='?'); p.add_argument('--json', action='store_true')
     p = command('move'); p.add_argument('handle'); p.add_argument('stage')
     p.add_argument('--complexity'); p.add_argument('--note'); p.add_argument('--points', type=int)
+    p.add_argument('--review', action='store_true',
+                   help='flag it review too: a person checks it at testing before it closes - with a --note saying what')
     p = command('note'); p.add_argument('handle'); p.add_argument('text')
     p = command('ask'); p.add_argument('handle'); p.add_argument('question')
     p = command('answered'); p.add_argument('handles', nargs='*')
@@ -2324,6 +2356,8 @@ def main():
     p = command('file'); p.add_argument('handle'); p.add_argument('title')
     p.add_argument('--labels'); p.add_argument('--points', default=1); p.add_argument('--parent')
     p.add_argument('--after'); p.add_argument('--note'); p.add_argument('--ask'); p.add_argument('--into')
+    p.add_argument('--review', action='store_true',
+                   help='flag it review: a person checks it at testing before it closes - with a --note saying what')
     p = command('work'); p.add_argument('handle')
     p.add_argument('--kind', required=True); p.add_argument('--model', required=True); p.add_argument('--moved')
     p.add_argument('--points', type=int); p.add_argument('--cost', type=float, default=0.0)

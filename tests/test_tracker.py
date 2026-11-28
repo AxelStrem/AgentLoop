@@ -501,3 +501,96 @@ def test_finish_on_a_template_with_no_flags_list_takes_only_trusted_items():
     server.texts[TEMPLATE] = server.texts[TEMPLATE].replace('    list Flags (entry=<Label>, key="tag") {\n    }\n', "")
     tracker.finish(tracker.Tracker(DOC, server), Namespace(handle=None))
     assert _finished(server) == ["trusted"]
+
+
+def _review_server(version, flags):
+    """The finishing fixtures, with what tracker.py appends - entries, comments - recorded too."""
+    server = _finishing_server(version, flags)
+    server.appends = []
+    server.append = lambda name, address, fields: server.appends.append((name, address, fields))
+    return server
+
+
+def _flags_set(server):
+    return [value for _, address, value in server.sets if address.endswith("/flags")]
+
+
+V3_FLAGS = ["manual", "auto", "first", "asked", "discuss", "review"]
+
+
+def test_move_review_flags_the_item_with_its_note(capsys):
+    # Item agent-review: an agent flags an item review itself, so the loop leaves it at testing.
+    server = _review_server(3, V3_FLAGS)
+    t = tracker.Tracker(DOC, server)
+    tracker.move(t, Namespace(handle="readied", stage="testing", complexity=None, note="Read the report below.",
+                              points=None, review=True))
+    assert _flags_set(server) == [{"String": "review"}]
+    assert any(address.endswith("/stage") and value == {"String": "testing"} for _, address, value in server.sets)
+    assert ", flagged review" in capsys.readouterr().out
+
+
+def test_move_review_keeps_the_other_flags_and_never_doubles_it():
+    server = _review_server(3, V3_FLAGS)
+    server.texts[DOC] = server.texts[DOC].replace('- handle = "readied"', '- handle = "readied"\n            - flags = "first"')
+    t = tracker.Tracker(DOC, server)
+    tracker.move(t, Namespace(handle="readied", stage="testing", complexity=None, note="Check it.", points=None,
+                              review=True))
+    assert _flags_set(server) == [{"String": "first, review"}]
+    server = _review_server(3, V3_FLAGS)
+    server.texts[DOC] = server.texts[DOC].replace('- handle = "readied"', '- handle = "readied"\n            - flags = "review"')
+    tracker.move(tracker.Tracker(DOC, server), Namespace(handle="readied", stage="testing", complexity=None,
+                                                         note="Check it.", points=None, review=True))
+    assert _flags_set(server) == []
+
+
+@pytest.mark.parametrize("note", [None, ""])
+def test_move_review_without_a_note_is_refused(note):
+    server = _review_server(3, V3_FLAGS)
+    with pytest.raises(SystemExit, match="--review with no --note"):
+        tracker.move(tracker.Tracker(DOC, server), Namespace(handle="readied", stage="testing", complexity=None,
+                                                             note=note, points=None, review=True))
+    assert server.sets == [] and server.appends == []
+
+
+def test_review_on_a_template_from_before_it_is_refused():
+    server = _review_server(2, ["manual", "auto", "first", "asked", "discuss", "trusted"])
+    t = tracker.Tracker(DOC, server)
+    with pytest.raises(SystemExit, match="no review flag"):
+        tracker.move(t, Namespace(handle="readied", stage="testing", complexity=None, note="Check it.", points=None,
+                                  review=True))
+    with pytest.raises(SystemExit, match="no review flag"):
+        tracker.file(t, _filing(note="Check it.", review=True))
+    assert server.sets == [] and server.appends == []
+
+
+def _filing(**given):
+    fields = dict(handle="followup", title="A follow-up", labels=None, points=1, parent=None, after=None, note=None,
+                  ask=None, into=None, review=False)
+    fields.update(given)
+    return Namespace(**fields)
+
+
+def _filed_flags(server):
+    return [fields.get("flags") for _, address, fields in server.appends if address.endswith("/Items")]
+
+
+def test_file_review_flags_the_new_item(monkeypatch, capsys):
+    monkeypatch.delenv("OVERSEER_ITEM", raising=False)
+    monkeypatch.setenv("AGENTIC_LOOP", "1")
+    # The stub keeps no entry it is sent, so the new item's comments have nowhere to go.
+    monkeypatch.setattr(tracker, "add_comment", lambda *given, **named: "comment added")
+    server = _review_server(3, V3_FLAGS)
+    tracker.file(tracker.Tracker(DOC, server), _filing(note="What to read: the findings.", review=True))
+    assert _filed_flags(server) == [{"String": "auto, review"}]
+    assert "flagged auto, review" in capsys.readouterr().out
+    server = _review_server(3, V3_FLAGS)
+    tracker.file(tracker.Tracker(DOC, server), _filing(note="Findings.", ask="Which way?", review=True))
+    assert _filed_flags(server) == [{"String": "auto, asked, review"}]
+
+
+def test_file_review_without_a_note_is_refused(monkeypatch):
+    monkeypatch.delenv("OVERSEER_ITEM", raising=False)
+    server = _review_server(3, V3_FLAGS)
+    with pytest.raises(SystemExit, match="--review with no --note"):
+        tracker.file(tracker.Tracker(DOC, server), _filing(review=True))
+    assert server.appends == []
