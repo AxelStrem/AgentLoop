@@ -103,6 +103,14 @@ Differences from the script, each deliberate:
   the session's item, and once one has been left `leftSessions` sessions in a row or `leftHours`
   hours the loop takes no item until it is committed or stashed (`_left_hold`). The script only
   prints it.
+- A session cut off before its commit - its process ended under it, a kill, a failure, the
+  agent's STOP_LOOP - is taken up again as the next run starts (item smart-resume,
+  `take_interrupted`): interrupted.json beside status.json names it from just before it runs until
+  its commit. It is carried on under its own id when claude saved it, with a prompt of its own,
+  `resume`, else begun again on its item as the queue would plan it, and its commit is reckoned
+  from the snapshot taken before the cut-off session, so that what it changed is committed as its
+  own. It is given up after `resumeUpTo` goes, or once its item is closed or another loop's. The
+  script never knows a session was cut off: the next session takes its changes for the owner's.
 - Only Windows has been tried: this machine is Windows.
 """
 
@@ -251,6 +259,13 @@ def claims_path(folder: Path) -> Path:
     """The items the loop in `folder` holds, and how to reach their tracker: what a run that died
     holding them, or was ended by force, leaves for the next start - or the runner - to let go of."""
     return folder / "claims.json"
+
+
+def interrupted_path(folder: Path) -> Path:
+    """The session the loop in `folder` has at work, from just before it runs until its commit:
+    what a start finds when the run before it was cut off - or stopped - in the middle of one, and
+    takes up again (item smart-resume)."""
+    return folder / "interrupted.json"
 
 
 def _tracker_command() -> list[str]:
@@ -494,6 +509,27 @@ class Plan:
     route: dict
 
 
+@dataclass
+class Resume:
+    """A session cut off before its commit, taken up again as a run starts (item smart-resume):
+    the item and the kind of work it was, its route, and the session to run - the same id carried
+    on (`resume`), or a new one when claude never saved the first - with the prompt it is given
+    and the snapshot taken before the cut-off session, which its commit is reckoned from."""
+
+    item: dict
+    kind: str
+    route: dict
+    session: str
+    prompt_kind: str
+    resume: bool
+    before: commits.Snapshot
+    scratch: Path
+    # What the cut-off session changed, as `commits.since` gives it, for the prompt.
+    files: dict[str, dict[str, list[str]]]
+    # How many times it has been taken up, this one included.
+    resumes: int = 1
+
+
 # The loop
 
 class Run:
@@ -602,6 +638,9 @@ class Run:
         # The files left uncommitted, changed before a session and again, from one session to the
         # next and from one run to the next (item leftfiles): commits.track_left's record.
         self.left_file = self.loop_dir / "left.json"
+        # The session at work until its commit, for the next start to take up again if it is cut
+        # off before it (item smart-resume).
+        self.interrupted_file = interrupted_path(self.loop_dir)
         self.system_file = self.loop_dir / "system.md"
         self.session_settings = self.loop_dir / "session-settings.json"
         # Where a push replays the clones' commits onto their upstream, a worktree for each.
@@ -639,6 +678,8 @@ class Run:
         # The item as complete_session last read it, for invoke_item to go on from without
         # reading it again; None once a merge session may have changed it.
         self.last_shown: dict | None = None
+        # The cut-off session the session at work takes up again, while its prompt is written.
+        self.resuming: Resume | None = None
         self.status: dict = {}
         # The items this run holds now, and the one a session could not have: another loop's.
         self.claimed: set[str] = set()
@@ -840,6 +881,8 @@ class Run:
         h = item["handle"]
         if kind == "merge":
             return self.merge_prompt(h)
+        if kind == "resume":
+            return self.resume_prompt(h)
         if from_:
             picked = (f"Your work on {from_} has been committed. As you asked, go on in this same session with {h}, "
                       f"at {item.get('stage')}, in the tracker {self.tracker}: work that item and no other now.")
@@ -859,13 +902,12 @@ class Run:
         if kind != "continue":
             picked += self.item_context(item)
         if kind != "continue" and not from_:
+            # A new session in the place of one cut off whose transcript claude never saved: its
+            # changes are said to be this item's before the status would have them the owner's.
+            if self.resuming is not None:
+                picked += self.cut_off_paragraph(h, saved=False) + "\n\n"
             picked += commits.repo_status(self.repos)
-        close = (
-            "This is an unattended run: nobody will answer a question during it, so anything that needs the owner goes into the tracker as AUTOTASK.md says. "
-            f"Do not commit: the loop commits your changes when you finish. End your reply with a line 'COMMIT: {h}: <what changed>', under 72 characters, to be the commit message - "
-            "or, if nothing on this project can be worked at all, as AUTOTASK.md says under Stopping the loop, with a line 'STOP_LOOP: <what is wrong>' instead. "
-            "If another item could be worked straight away with what you have read here - it is beside this one and reaches the same code - you may add a line 'NEXT: <its handle>' after the COMMIT line, as AUTOTASK.md says under Going on to a related item."
-        )
+        close = self.close_prompt(h)
         ask = "if something needs a decision, ask with tracker.py ask, which moves it to planning and flags it asked"
         if kind == "triage":
             return (picked + f"Triage it: investigate, then move it to ready with its complexity, and its points as your plan puts them - or, {ask} - or, if it has to wait for another item first, add that to its after list and leave it where it is. "
@@ -878,6 +920,47 @@ class Run:
             return (picked + f"It is flagged discuss: only your thoughts are wanted. Investigate, then give your analysis and a recommendation with tracker.py ask, which moves it to planning and flags it asked. "
                     "Do not move it to ready, and build nothing. " + close)
         raise ValueError(f"no prompt for {kind!r}")
+
+    def close_prompt(self, h: str) -> str:
+        """How every session but a merge ends its reply."""
+        return (
+            "This is an unattended run: nobody will answer a question during it, so anything that needs the owner goes into the tracker as AUTOTASK.md says. "
+            f"Do not commit: the loop commits your changes when you finish. End your reply with a line 'COMMIT: {h}: <what changed>', under 72 characters, to be the commit message - "
+            "or, if nothing on this project can be worked at all, as AUTOTASK.md says under Stopping the loop, with a line 'STOP_LOOP: <what is wrong>' instead. "
+            "If another item could be worked straight away with what you have read here - it is beside this one and reaches the same code - you may add a line 'NEXT: <its handle>' after the COMMIT line, as AUTOTASK.md says under Going on to a related item."
+        )
+
+    def cut_off_paragraph(self, h: str, saved: bool) -> str:
+        """What a session taking up a cut-off one is told of it (item smart-resume): that nothing of
+        it was committed, and which of the files changed now are its own - to go on with and be
+        committed with the rest - and which were the owner's already, to be left as before."""
+        r = self.resuming
+        assert r is not None
+        mine = [f"{repo}/{path}" for repo, files in sorted(r.files.items()) for path in files["mine"]]
+        mixed = [f"{repo}/{path}" for repo, files in sorted(r.files.items()) for path in files["mixed"]]
+        if saved:
+            text = (f"This session was cut off before it ended: the loop's process stopped while you were working on {h} - "
+                    "a power cut, a lost connection, a kill or a crash - and nothing of it was committed. The loop has started again and resumes it now.")
+        else:
+            text = (f"A session of this loop on {h} was cut off before it ended - a power cut, a lost connection, a kill or a crash - and nothing of it was committed. "
+                    "Claude never saved its conversation, so this is a new session in its place.")
+        if mine:
+            text += (" The changes it made are still in the working tree, uncommitted: " + ", ".join(mine) + ". "
+                     f"They are that session's work on {h}, not the owner's: AUTOTASK.md's rule to leave uncommitted changes alone does not hold for them. "
+                     "Look at them, go on from them, and leave in them what the work needs - the loop commits them with whatever you add.")
+        else:
+            text += " It left no changes in the working tree that are still uncommitted."
+        if mixed:
+            text += (" These files were the owner's work in progress before it, and it changed them too: " + ", ".join(mixed) + ". "
+                     "They stay out of the commit, as before.")
+        return text
+
+    def resume_prompt(self, h: str) -> str:
+        """What a cut-off session is told as it is carried on (item smart-resume)."""
+        return (self.cut_off_paragraph(h, saved=True) + " "
+                f"Read where {h} stands now with tracker.py show {h}: you may have moved it, commented on it or asked about it already. "
+                "Then go on from where you stopped: finish the work you were asked for, check it, and record it in the tracker as you were asked to. "
+                "If it is all done and recorded already, only make sure the working tree holds what you recorded, and move nothing again. " + self.close_prompt(h))
 
     def merge_prompt(self, h: str) -> str:
         """What a session is told when its commit conflicts with what was pushed since (item
@@ -1147,15 +1230,17 @@ class Run:
         return session.resume_command(session_id, self.workdir, self.worker.claude)
 
     def complete_session(self, prompt_kind: str, kind: str, item: dict, route: dict, session_id: str,
-                         resume: bool, from_: str | None) -> bool:
+                         resume: bool, from_: str | None, resumed: Resume | None = None) -> bool:
         """Runs one session's work on an item, records it, and commits what it changed
         (`Complete-Session`). False when the loop has to stop: the session failed, a commit did, or
         the agent found nothing on the project can be worked, or a pushed commit's conflict was
-        not resolved."""
+        not resolved. `resumed` is the cut-off session it takes up again (item smart-resume): its
+        commit is reckoned from the snapshot taken before that one, so that what it changed is
+        committed as the session's own."""
         # Pulled before the snapshot, so that what the pull brings is not taken for the session's.
         if self._s("push"):
             sync.pull(self.repos, self.say)
-        before = commits.snapshot(self.repos)
+        before = resumed.before if resumed is not None else commits.snapshot(self.repos)
         self.commits = []
         self.went_on_from = from_
         self.suggested = None
@@ -1174,6 +1259,12 @@ class Run:
             self.say(f"  {item['handle']}: {self.refused or 'another loop is working on it'} - left to it.", "DarkYellow")
             return True
         self._status(item=item["handle"], title=item.get("title"), kind=kind, session=session_id)
+        # Kept until the commit, for the next start to take up again if the run is cut off first.
+        self._write_interrupted({
+            "item": item["handle"], "stage": item.get("stage"), "kind": kind, "promptKind": prompt_kind,
+            "route": route, "session": session_id, "scratch": _slashes(self.scratch) if self.scratch else None,
+            "started": self._now(), "resumes": self.resumes_of(resumed), "before": commits.snapshot_record(before),
+        })
         # The session's variables: that author, and where an item it files into another project
         # came from.
         self.variables = session.session_variables(
@@ -1181,9 +1272,11 @@ class Run:
             item=f"{Path(self.tracker).stem}:{item['handle']}", claude=self.worker.claude,
             overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
         )
+        self.resuming = resumed
         try:
             final = self.run_phase(prompt_kind, item, route, session_id, resume, from_)
         finally:
+            self.resuming = None
             self.release(item["handle"])
         now = self.read_tracker("show", item["handle"], "--json")
         self.last_shown = now
@@ -1205,6 +1298,8 @@ class Run:
         # Recorded here when nothing is to be committed, and after the commit otherwise, with it.
         if killed or halt or failed:
             self.add_attempt(item, kind, route, session_id, outcome, now)
+            # Recorded already: the next start that takes it up adds no line for the cut-off.
+            self._mark_interrupted(outcome)
 
         if killed:
             self.killed = True
@@ -1237,6 +1332,8 @@ class Run:
         self.add_work_record(before, item, kind, route, now)
         self.finish_tested(now)
         done = commits.commit_session(before, message, self.repos)
+        if done.ok:
+            remove(self.interrupted_file)
         for said in done.said:
             self.say("  " + said, "DarkGreen" if said.startswith("committed") else "DarkYellow")
         self.keep_left(item, done)
@@ -1324,12 +1421,21 @@ class Run:
             self.say(f"  merged: {lines.merged}", "Cyan")
         return why
 
-    def invoke_item(self, item: dict, kind: str, route: dict, session_id: str, from_: str | None) -> bool:
+    def invoke_item(self, item: dict, kind: str, route: dict, session_id: str, from_: str | None,
+                    resumed: Resume | None = None) -> bool:
         """One item's work in a session, and the build a triage that leaves the item ready may go
-        straight on to (`Invoke-Item`). True when the loop can go on."""
-        if not self.complete_session(kind, kind, item, route, session_id, bool(from_), from_):
+        straight on to (`Invoke-Item`). True when the loop can go on. `resumed` is the cut-off
+        session this one takes up again (item smart-resume)."""
+        if resumed is not None:
+            done = self.complete_session(resumed.prompt_kind, kind, item, route, session_id, resumed.resume, None, resumed)
+        else:
+            done = self.complete_session(kind, kind, item, route, session_id, bool(from_), from_)
+        if not done:
             return False
         if self.taken:
+            if resumed is not None:
+                # Another loop has the item now: the cut-off session is not taken up.
+                self.give_up_interrupted(item["handle"], f"{self.refused or 'another loop is working on it'}", item)
             return True
         # A triage that leaves its item ready at a complexity worth the larger model, or small, goes
         # on to build it, resumed at the same model and effort: the conversation so far is still in
@@ -1746,7 +1852,10 @@ class Run:
                 ended = self._setup()
             if ended is None:
                 ended = self._pause()
-            if ended is None:
+            # A session the run before cut off is taken up before anything else: its files are
+            # its own, not ones left too long (item smart-resume).
+            resumed = self.take_interrupted() if ended is None else None
+            if ended is None and resumed is None:
                 ended = self._left_hold()
             if ended is not None:
                 status = ended
@@ -1756,61 +1865,67 @@ class Run:
             self.say(f" Iteration {self.iteration}...", "Yellow")
             self.say("----------------------------------------", "Yellow")
 
-            # Items at testing are finished first, so that a parent they bring to testing
-            # is too; then voice messages are transcribed, so that the items they held can be taken.
-            self.finish_tested()
-            item = self.hear(self.read_next())
-            self._clear_seat()
-            if not item:
-                self.say("tracker.py could not say what comes next. Stopping.", "Red")
-                status = 1
-                break
-            if item.get("signal"):
-                self.say(item["signal"], "Green")
-                if not self._auto_start():
-                    self.ended_by = "empty"
-                    break
-                item = self._idle()
+            if resumed is not None:
+                # The cut-off session first, before an item at testing it may have left there is
+                # finished without its changes, or a pick: it is the work in hand.
+                item, kind, route = resumed.item, resumed.kind, resumed.route
+            else:
+                # Items at testing are finished first, so that a parent they bring to testing
+                # is too; then voice messages are transcribed, so that the items they held can be taken.
+                self.finish_tested()
+                item = self.hear(self.read_next())
+                self._clear_seat()
                 if not item:
+                    self.say("tracker.py could not say what comes next. Stopping.", "Red")
+                    status = 1
                     break
-                # A wait can be long, and the definition may have changed in it.
-                ended = self._definition(read=True)
-                if ended is not None:
-                    status = ended
+                if item.get("signal"):
+                    self.say(item["signal"], "Green")
+                    if not self._auto_start():
+                        self.ended_by = "empty"
+                        break
+                    item = self._idle()
+                    if not item:
+                        break
+                    # A wait can be long, and the definition may have changed in it.
+                    ended = self._definition(read=True)
+                    if ended is not None:
+                        status = ended
+                        break
+                    self._begin_again()
+                # A kill while a voice message waited out a usage limit: no item is taken after it.
+                if self._killed():
+                    remove(self.kill_file)
+                    self.ended_by = "kill"
+                    self.say("Stopped at once, as asked, between items.", "Yellow")
                     break
-                self._begin_again()
-            # A kill while a voice message waited out a usage limit: no item is taken after it.
-            if self._killed():
-                remove(self.kill_file)
-                self.ended_by = "kill"
-                self.say("Stopped at once, as asked, between items.", "Yellow")
-                break
 
-            plan = self.plan(item)
-            kind, route = plan.kind, plan.route
-            # Picked again at the stage sessions on the same model left it at, an item would get
-            # the same session again - once more is allowed, as a session may say what the next
-            # should finish.
-            times = self.repeats(item["handle"], item.get("stage"), route["model"])
-            if times >= self._s("repeatUpTo"):
-                self.say(f"{item['handle']} is still at {item.get('stage')} after {times} sessions on {route['model']} left it there. Stopping, for the owner to look.", "Red")
-                status = 1
-                break
+                plan = self.plan(item)
+                kind, route = plan.kind, plan.route
+                # Picked again at the stage sessions on the same model left it at, an item would get
+                # the same session again - once more is allowed, as a session may say what the next
+                # should finish.
+                times = self.repeats(item["handle"], item.get("stage"), route["model"])
+                if times >= self._s("repeatUpTo"):
+                    self.say(f"{item['handle']} is still at {item.get('stage')} after {times} sessions on {route['model']} left it there. Stopping, for the owner to look.", "Red")
+                    status = 1
+                    break
 
             self.say(f" {item['handle']} - {item.get('title')}", "Cyan")
             self.say(f"  {kind}, at {item.get('stage')}, complexity {item.get('complexity')}: {route_name(route)}", "Cyan")
 
-            session_id = str(uuid.uuid4())
-            self.scratch = self.loop_dir / "scratch" / session_id
+            session_id = resumed.session if resumed is not None else str(uuid.uuid4())
+            self.scratch = resumed.scratch if resumed is not None else self.loop_dir / "scratch" / session_id
             self.scratch.mkdir(parents=True, exist_ok=True)
             self.session_context = 0
             from_ = None
             chained = 0
             stopping = False
             while True:
-                if not self.invoke_item(item, kind, route, session_id, from_):
+                if not self.invoke_item(item, kind, route, session_id, from_, resumed):
                     stopping = True
                     break
+                resumed = None
                 # Going on, in the same session, to the item it asked for - on the route it has,
                 # since another model could not carry its cache.
                 nxt = self.next_in_session(route, chained)
@@ -2277,6 +2392,130 @@ class Run:
                 self.say(" The change was accepted; going on with it.", "Green")
                 return self._take(held["definition"])
             self.clock.sleep(usage.POLL_SECONDS)
+
+    # A session cut off before its commit (item smart-resume)
+
+    def _read_interrupted(self) -> dict | None:
+        try:
+            record = json.loads(self.interrupted_file.read_bytes().decode("utf-8"))
+        except (OSError, ValueError):
+            return None
+        return record if isinstance(record, dict) else None
+
+    def _write_interrupted(self, record: dict) -> None:
+        write_json(self.interrupted_file, record)
+
+    def _mark_interrupted(self, outcome: str) -> None:
+        """The record of the session at work, noted as ended without its commit and with its line
+        in attempts.jsonl written already."""
+        record = self._read_interrupted()
+        if record is not None:
+            self._write_interrupted(dict(record, ended=outcome))
+
+    @staticmethod
+    def resumes_of(resumed: Resume | None) -> int:
+        return resumed.resumes if resumed is not None else 0
+
+    def take_interrupted(self) -> Resume | None:
+        """The session the last run left in interrupted.json, cut off - its process ended under it,
+        killed, failed or stopped by the agent - before its commit, to be taken up before any item
+        is picked: carried on under its own id when claude saved it, else begun again on its item
+        as the queue would plan it, its changes said to be the item's. Either way its commit is
+        reckoned from the snapshot taken before the cut-off session, so what it changed is
+        committed as the session's own and not left as the owner's. None when there is none, or
+        it is given up: the item closed, taken up `resumeUpTo` times already, or - with nothing
+        saved to carry on - no longer one a new session may take; it is said on the item then,
+        and its files are left as any others are. A tracker that cannot be read keeps it for the
+        next look. The script has nothing like it: it never knows a session was cut off."""
+        record = self._read_interrupted()
+        if record is None:
+            if self.interrupted_file.exists():
+                self.say(" interrupted.json could not be read, and is let go of.", "DarkYellow")
+                remove(self.interrupted_file)
+            return None
+        try:
+            handle = str(record["item"])
+            kind = str(record["kind"])
+            route = dict(record["route"])
+            old_session = str(record["session"])
+            before = commits.snapshot_from(record["before"])
+            if not route.get("model"):
+                raise ValueError("no model")
+        except (KeyError, TypeError, ValueError):
+            self.say(" interrupted.json does not say which session was cut off, and is let go of.", "DarkYellow")
+            remove(self.interrupted_file)
+            return None
+        now = self.read_tracker("show", handle, "--json")
+        if now is None:
+            self.say(f" A session on {handle} was cut off before its commit, but tracker.py cannot read the item now; it is looked at again later.", "DarkYellow")
+            return None
+        picked = dict(now, handle=handle, stage=record.get("stage") or now.get("stage"))
+        # The cut-off session's own line in attempts.jsonl, which its run never wrote; a session
+        # that ended killed or failed has one already.
+        if not record.get("ended"):
+            self.phase = Phase()
+            self.commits = []
+            self.went_on_from = None
+            self.add_attempt(picked, kind, route, old_session, "interrupted", now)
+            record["ended"] = "interrupted"
+            self._write_interrupted(record)
+        files = commits.since(before, self.repos)
+        resumes = int(record.get("resumes") or 0)
+        if now.get("closed"):
+            self.give_up_interrupted(handle, "it is closed", None, files)
+            return None
+        if resumes >= int(self._s("resumeUpTo")):
+            self.give_up_interrupted(handle, f"it has been taken up {resumes} {'time' if resumes == 1 else 'times'} already (resumeUpTo)", now, files)
+            return None
+        now = dict(now, discuss="discuss" in _flags(now))
+        scratch = Path(record["scratch"]) if record.get("scratch") else self.loop_dir / "scratch" / old_session
+        if session.find_transcript(old_session, self.worker.claude):
+            # The same session carried on, whatever has become of its item since: it is finishing
+            # what it began, and its prompt says to move nothing again if it is done.
+            taken = Resume(picked, kind, route, old_session, "resume", True, before, scratch, files, resumes + 1)
+            self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}, begun {record.get('started')}); carrying it on.", "Yellow")
+        else:
+            # Nothing to carry on: a new session on the item, as the queue would plan it, and only
+            # where the queue could offer it - never an item now held for a person.
+            if not _free(now) or (now.get("stage") not in ("filed", "planning", "ready") and not now.get("discuss")):
+                self.give_up_interrupted(handle, f"claude never saved its session, and the item is at {now.get('stage')}"
+                                         f"{', flagged ' + ', '.join(_flags(now)) if _flags(now) else ''} now, where no new session may take it", now, files)
+                return None
+            plan = self.plan(now)
+            new_session = str(uuid.uuid4())
+            taken = Resume(now, plan.kind, plan.route, new_session, plan.kind, False, before,
+                           self.loop_dir / "scratch" / new_session, files, resumes + 1)
+            self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and claude never saved it; a new session takes it up.", "Yellow")
+        self._write_interrupted(dict(record, resumes=resumes + 1))
+        return taken
+
+    def give_up_interrupted(self, handle: str, why: str, item: dict | None, files: dict | None = None) -> None:
+        """A cut-off session not taken up: said, and on its item when it is open, and let go of.
+        Its changes stay in the tree, the owner's to look at, as any left there are."""
+        record = self._read_interrupted() or {}
+        if files is None:
+            try:
+                files = commits.since(commits.snapshot_from(record.get("before") or {}), self.repos)
+            except ValueError:
+                files = {}
+        names = [f"{repo}/{path}" for repo, found in sorted(files.items()) for path in found.get("mine", [])]
+        self.say(f" The session cut off on {handle} is not taken up: {why}. Its changes are left uncommitted"
+                 f"{': ' + ', '.join(names) if names else ''}.", "DarkYellow")
+        remove(self.interrupted_file)
+        if item is None or item.get("closed"):
+            return
+        lines = "\n".join(f"- `{name}`" for name in names) or "- none are left in the working tree"
+        text = (f"**A session cut off.** A session on this item was cut off before the loop could commit it, and the loop did not "
+                f"take it up again: {why}.\n\nWhat it changed is still uncommitted:\n\n{lines}\n\n"
+                "Commit what is worth keeping, or stash or drop it.")
+        folder = self.scratch or self.loop_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        note = folder / "cut-off.md"
+        note.write_text(text, encoding="utf-8")
+        done = self._tracker("note", handle, f"@{_slashes(note)}")
+        if done.returncode != 0:
+            said = (done.stdout + done.stderr).decode("utf-8", errors="replace").strip().splitlines()
+            self.say(f"  The cut-off session could not be noted on {handle}: {said[-1] if said else 'no reason given'}", "DarkYellow")
 
     # Files left uncommitted (item leftfiles)
 

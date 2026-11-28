@@ -86,6 +86,10 @@ DEFAULTS: dict[str, Any] = {
     # this many hours, the loop takes no item until it is committed or stashed.
     "leftSessions": 3,
     "leftHours": 24,
+    # Not the script's, which never knows a session was cut off (item smart-resume): how many times
+    # a session cut off before its commit is taken up again as a run starts, before it is given
+    # up and its changes left for the owner. 0 never takes one up.
+    "resumeUpTo": 2,
 }
 
 # Settings the app had once and has no more: still accepted where they were written - a machine's

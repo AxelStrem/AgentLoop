@@ -27,13 +27,14 @@ const SETTINGS = {
   setup: "Run the setup script the project's definition names for this system before its sessions: auto runs it when it changes, off never does.",
   leftSessions: "Take no item once a file changed before a session and again has been left uncommitted this many sessions in a row.",
   leftHours: "Take no item once such a file has been left uncommitted this many hours.",
+  resumeUpTo: "How many times a session cut off before its commit is taken up again as the loop starts; 0 never does.",
   transcribe: "The speech-to-text engine that transcribes voice messages before an item is taken, and its own keys as JSON; off leaves them for a loop that transcribes.",
   transcribeOnly: "Only transcribe voice messages, for this project's other loops, and never take an item into work; needs transcribe on.",
 };
 const ENGINES = ["off", "whisper", "openai"];
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
 const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice"];
-const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions"];
+const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo"];
 // The SGR codes colours.py writes, by the class the page draws each in.
 const SGR = {
   30: "black", 31: "darkred", 32: "darkgreen", 33: "darkyellow", 34: "darkblue", 35: "darkmagenta", 36: "darkcyan", 37: "gray",

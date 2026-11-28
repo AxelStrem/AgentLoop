@@ -522,6 +522,7 @@ One set of keys, wherever they are written:
 | `setup` | `"auto"`; or `"off"`. Not in a project's settings | none: see "Its setup script" |
 | `leftSessions` | `3` | none: see "Files left uncommitted" |
 | `leftHours` | `24` | none |
+| `resumeUpTo` | `2`; `0` never takes a cut-off session up | none: see "A session cut off" |
 | `transcribe` | `{"engine": "off"}`; or `"whisper"` or `"openai"`, with that engine's own keys | none: see [voice.md](voice.md) |
 | `transcribeOnly` | `false`; `true` only transcribes, never taking an item into work. Needs `transcribe` on. Not in a project's settings | none: see [voice.md](voice.md) |
 
@@ -550,6 +551,28 @@ seconds, and goes on by itself. A file changed before a session and not touched 
 a run in the output, and holds nothing up. Only the session's own hunks of such a file are never
 committed: they were written against code that is in no commit, and a commit of them alone may not
 build.
+
+### A session cut off
+
+A session can end before the loop commits its work: the machine loses power, the container stops,
+the process is killed, or the session fails or stops the loop. Its changes would then be in the
+tree as the next session began, and look like the owner's (item smart-resume). So the loop keeps
+`interrupted.json` in its folder from just before each session runs until its commit, naming the
+session, its item, the kind of work, its route, and what was changed before it. A run that finds
+one as it starts takes that session up before anything else - before files left too long hold it,
+before items at `testing` are finished, before a pick:
+
+- when Claude saved the session, it is carried on under its own id, on its own route, told it was
+  cut off and which files it had changed, to finish its work and say COMMIT as any session does;
+- when it did not, a new session takes the item up as the queue would plan it, told the same of
+  its files - but only if the queue could offer the item now; one held for a person is not taken.
+
+Either way its commit is reckoned from what was changed before the cut-off session, so everything
+it made or changed is committed with the rest, and a file that was the owner's before it is still
+left. It is given up - said in the output and in a comment on its item, and its changes left
+uncommitted for the owner - once its item is closed, another loop has it, or it has been taken up
+`resumeUpTo` times. The cut-off session gets a line `interrupted` in attempts.jsonl; what it used
+before it was cut off is not known, and is in no work record.
 
 An item is finished by the loop once it reaches `testing` (items trusted-item, autoaccept), unless
 a person is to check it first: it is flagged `review` - a flag a person sets, in the project

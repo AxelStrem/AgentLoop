@@ -22,7 +22,9 @@ this file and the brief differ, the brief wins. The repositories hold the rest.
 2. **Look before you touch.** Run `git status` in each repository you expect to change - when the
    loop runs you, its prompt gives each repository's `git status --short` as the session began, so
    there is no need to. Uncommitted changes there are the owner's work in progress: leave them exactly as they are -
-   never revert, reformat or "tidy" them, and never `git checkout` a file to undo something.
+   never revert, reformat or "tidy" them, and never `git checkout` a file to undo something. The
+   one exception: files the loop's prompt names as the work of a session on this same item that
+   was cut off before its commit are yours to go on with, and are committed with your work.
 3. **Do the work** the stage asks for, and check it as the brief says.
 4. **Record it in the tracker** with `tracker.py move <handle> <stage> --note <text>` - the stage,
    and a comment saying what you did or found, in one step; at `ready`, its complexity and points

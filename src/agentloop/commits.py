@@ -185,6 +185,35 @@ def _new(before: Snapshot, repo: Path, now: dict[str, str]) -> list[str]:
     return [path for path in now if path not in was]
 
 
+def since(before: Snapshot, repos: list[Path], lock: Path | None = None) -> dict[str, dict[str, list[str]]]:
+    """What a session has changed so far, by repository name, as `commit_session` would reckon it
+    now: `mine`, the files it made or changed that were clean before it, which it would commit,
+    and `mixed`, the owner's files it changed again, which it would leave. Only repositories with
+    either are named. For a session cut off before its commit (item smart-resume)."""
+    found: dict[str, dict[str, list[str]]] = {}
+    with commit_lock(lock):
+        for repo in repos:
+            now = changed(repo)
+            was = before.get(repo, {})
+            mine = _new(before, repo, now)
+            mixed = [path for path in now if path in was and was[path] != now[path]]
+            if mine or mixed:
+                found[repo.name] = {"mine": mine, "mixed": mixed}
+    return found
+
+
+def snapshot_record(before: Snapshot) -> dict[str, dict[str, str]]:
+    """A snapshot as JSON can keep it: each repository by its path."""
+    return {str(repo): dict(files) for repo, files in before.items()}
+
+
+def snapshot_from(record: dict) -> Snapshot:
+    """A snapshot `snapshot_record` kept; ValueError if it is not one."""
+    if not isinstance(record, dict) or not all(isinstance(files, dict) for files in record.values()):
+        raise ValueError("not a snapshot")
+    return {Path(repo): {str(path): str(hashed) for path, hashed in files.items()} for repo, files in record.items()}
+
+
 def session_lines(before: Snapshot, repos: list[Path], lock: Path | None = None) -> int:
     """How many lines a session added and took out, in the files it changed - every line of a file
     it made - but any file changed before it began, which is left uncommitted:
