@@ -81,7 +81,9 @@ Differences from the script, each deliberate:
   route makes the text clear English, which `tracker.py heard` writes under the recording, with a
   work record of kind `voice`. The item is claimed while it is transcribed and let go of after,
   without being made this loop's account's; one claimed already is left alone (item voice-tweaks).
-  Nothing is moved or committed. The script has no voice messages.
+  A usage limit that stops the clean-up call is waited out as a session's is (`wait_limit`), the
+  loop marked waiting and the item still claimed, and the call is made again after it (item
+  transcribe-wait). Nothing is moved or committed. The script has no voice messages.
 - With the run setting `transcribeOnly` on, a loop only transcribes (item transcribe-only): it
   never takes an item into work, runs a session or commits, and runs no setup or Brewfile, since it
   never touches its repositories - so it may share them with another loop of the project. It waits
@@ -1092,32 +1094,44 @@ class Run:
             if not usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
                 return final
 
-            told = []
-
-            def on_wait(waiting: usage.Waiting) -> None:
-                # Said once, as the wait begins.
-                if not told:
-                    told.append(True)
-                    self.say(waiting.line(), "DarkYellow")
-                    self._status(state="waiting", until=waiting.until.astimezone().isoformat(timespec="seconds"), limit=waiting.limit)
-
-            waited = usage.wait_out(
-                r.rate, ask_every=float(self._s("askEveryMinutes")),
-                probe=lambda: usage.probe(self.claude, self.variables, self.session_settings, self.log_dir),
-                killed=self._killed, clock=self.clock, on_wait=on_wait,
-            )
-            self._status(state="running", until=None, limit=None)
-            if waited.rate:
-                self._took_rate(waited.rate)
-            if waited.outcome == "killed":
-                self.killed = True
+            if not self.wait_limit(r.rate):
                 return None
-            if waited.outcome == "lifted":
-                self.say(usage.LIFTED_LINE, "DarkYellow")
             # A session stopped before claude saved it has nothing to carry on from, and starts again.
             if session.find_transcript(session_id, self.worker.claude):
                 resume = True
                 prompt = usage.resume_prompt(asked)
+
+    def wait_limit(self, rate: dict | None, variables: dict[str, str | None] | None = None) -> bool:
+        """Waits out the usage limit a call on this worker's account was stopped by, as `Invoke-Phase`
+        does: marked waiting on the page until the limit resets, asking every `askEveryMinutes`
+        whether it has lifted sooner. False when a kill ended the wait. A session's wait and a
+        transcript's clean-up call share it (item transcribe-wait). The account is asked in
+        `variables`, the call's own, else the session's: a loop that only transcribes has no
+        session's to ask in."""
+        variables = self.variables if variables is None else variables
+        told = []
+
+        def on_wait(waiting: usage.Waiting) -> None:
+            # Said once, as the wait begins.
+            if not told:
+                told.append(True)
+                self.say(waiting.line(), "DarkYellow")
+                self._status(state="waiting", until=waiting.until.astimezone().isoformat(timespec="seconds"), limit=waiting.limit)
+
+        waited = usage.wait_out(
+            rate, ask_every=float(self._s("askEveryMinutes")),
+            probe=lambda: usage.probe(self.claude, variables, self.session_settings, self.log_dir),
+            killed=self._killed, clock=self.clock, on_wait=on_wait,
+        )
+        self._status(state="running", until=None, limit=None)
+        if waited.rate:
+            self._took_rate(waited.rate)
+        if waited.outcome == "killed":
+            self.killed = True
+            return False
+        if waited.outcome == "lifted":
+            self.say(usage.LIFTED_LINE, "DarkYellow")
+        return True
 
     def _show(self, event: session.Event) -> None:
         # Kept for the page as it comes, not only once the session ends: a long session would
@@ -1352,6 +1366,12 @@ class Run:
             if self.transcribing():
                 looked = self.read_next()
                 self.hear(looked)
+                if self._killed():
+                    self.killed = True
+                    remove(self.kill_file)
+                    self.say(f"Stopped at once, as asked, after the triage of {item['handle']}. To build it by hand in the same session:", "Yellow")
+                    self.say(f"  {self.resume_command(session_id)}", "Yellow")
+                    return False
                 if looked and item["handle"] in (looked.get("unheard") or []):
                     self.say(f"  {item['handle']} was given a voice message during its triage: it is not built in this session.", "DarkYellow")
                     return True
@@ -1427,7 +1447,8 @@ class Run:
         transcription failed is not tried again this run. A round that wrote nothing ends it: what
         is left cannot be heard now."""
         for _ in range(3):
-            if not answer or not self.transcribing():
+            # A kill in a wait for a usage limit ends the hearing: nothing more is called.
+            if not answer or not self.transcribing() or self._killed():
                 return answer
             waiting = [h for h in answer.get("unheard") or [] if h not in self.unheard_failed]
             if not waiting or not self.transcribe(waiting):
@@ -1502,7 +1523,7 @@ class Run:
                     people = listed if isinstance(listed, list) else []
                 cleaned = self._clean_up(sound, heard, people)
                 if cleaned is None:
-                    # A usage limit: the next session waits it out, and the sound is heard after it.
+                    # Killed while waiting out a usage limit: the sound is heard in a later run.
                     return wrote
                 if isinstance(cleaned, str):
                     self._voice_failed(h, cleaned)
@@ -1548,7 +1569,8 @@ class Run:
 
     def _clean_up(self, sound: dict, heard: dict, people: list[dict]) -> tuple[str, dict, session.SessionResult] | str | None:
         """The one-turn call on the voice route that makes a transcript clear English: its text,
-        the route and what it used; why not, when it failed; None when a usage limit stopped it."""
+        the route and what it used; why not, when it failed; None when a kill ended the wait for a
+        usage limit that stopped it."""
         h = str(sound.get("handle"))
         shown = self.read_tracker("show", h, "--json")
         if not shown:
@@ -1564,29 +1586,35 @@ class Run:
             before=comments[:mine], comment=str(comments[mine].get("body") or ""), people=people, heard=heard,
             author=str(sound.get("author") or comments[mine].get("author") or "someone"))
         folder = self.loop_dir / "voice"
-        session_id = str(uuid.uuid4())
         variables = session.session_variables(
             author=signature(route["model"], route), scratch=folder, tracker=self.tracker,
             item=f"{Path(self.tracker).stem}:{h}", claude=self.worker.claude, overseer=self.overseer,
             sign_in=self.worker.sign_in, project_env=self.project_env)
-        spec = session.SessionSpec(
-            claude=self.claude, session_id=session_id, resume=False, prompt=prompt,
-            route=session.Route(route["model"], route.get("effort") or None), workdir=folder,
-            system_file=None, settings=None, log=self.log_dir / f"loop-{self.started_at}-voice.jsonl",
-            variables=variables, one_turn=True)
-        try:
-            r = session.run_session(spec, on_start=self.on_start)
-        except OSError as error:
-            return f"claude could not be run for the cleanup ({type(error).__name__})"
-        finally:
-            # Nothing to carry on from: the call is over once it has answered.
-            with contextlib.suppress(OSError):
-                session.remove_transcript(session_id, self.worker.claude)
-        if r.rate:
-            self._took_rate(r.rate)
-        if usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
+        # A usage limit is waited out as a session's is, and the call made again after it, with
+        # the item still claimed: given up on, the loop would hear its own claim and release as a
+        # change, and try again about once a minute (item transcribe-wait).
+        while True:
+            session_id = str(uuid.uuid4())
+            spec = session.SessionSpec(
+                claude=self.claude, session_id=session_id, resume=False, prompt=prompt,
+                route=session.Route(route["model"], route.get("effort") or None), workdir=folder,
+                system_file=None, settings=None, log=self.log_dir / f"loop-{self.started_at}-voice.jsonl",
+                variables=variables, one_turn=True)
+            try:
+                r = session.run_session(spec, on_start=self.on_start)
+            except OSError as error:
+                return f"claude could not be run for the cleanup ({type(error).__name__})"
+            finally:
+                # Nothing to carry on from: the call is over once it has answered.
+                with contextlib.suppress(OSError):
+                    session.remove_transcript(session_id, self.worker.claude)
+            if r.rate:
+                self._took_rate(r.rate)
+            if not usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
+                break
             self.say(f"  {h}: its voice message waits - {self.worker.name} is at a usage limit.", "DarkYellow")
-            return None
+            if not self.wait_limit(r.rate, variables):
+                return None
         final = r.final
         text = str((final or {}).get("result") or "").strip()
         if not final or final.get("is_error") or not text:
@@ -1751,6 +1779,12 @@ class Run:
                     status = ended
                     break
                 self._begin_again()
+            # A kill while a voice message waited out a usage limit: no item is taken after it.
+            if self._killed():
+                remove(self.kill_file)
+                self.ended_by = "kill"
+                self.say("Stopped at once, as asked, between items.", "Yellow")
+                break
 
             plan = self.plan(item)
             kind, route = plan.kind, plan.route
@@ -1960,7 +1994,8 @@ class Run:
         offers is never taken: no item is planned, claimed for work or committed, and nothing in the
         repositories is touched, so no setup script, Brewfile or definition to accept is waited on.
         It takes no seat on the bench, which says who waits for work. A worker's limits still hold
-        it, since each transcript's clean-up call is on the voice route. 0 however it ends; a look
+        it, since each transcript's clean-up call is on the voice route, and a usage limit that
+        stops that call is waited out in it (`wait_limit`). 0 however it ends; a look
         that fails is tried again at the next."""
         self.say(f" Transcribing only: voice messages on {self.project}'s items are transcribed as they come, "
                  f"and no item is taken into work. Looking every {figure(self._s('autoStartMinutes'))} minutes, "
