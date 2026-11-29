@@ -53,6 +53,10 @@
                                                is to check at testing
                            [--into project]    ... in another project's tracker, for work that is
                                                its
+    python tracker.py topic <handle> <title> [--note text]
+                                               a new topic on the Discussion tab, for something to
+                                               talk over that is neither an item nor a feature; the
+                                               note, if any, its first comment
     python tracker.py work <handle> --kind k --model m [--moved 'a > b'] [--points n] [--cost $]
                          [--read k] [--written k] [--output k] [--turns n] [--minutes m] [--lines n]
                                                the loop's record of a session on an item
@@ -2025,6 +2029,34 @@ def file_in(t, args, origin=None, into=False, owner=None):
           + (' at planning' if question else '') + ''.join(f'; {s}' for s in said))
 
 
+def topic(t, args):
+    """A new topic on the Discussion tab, as the template's `+ topic` button adds one: its handle is
+    from the same pool as the items' - never one an item has or had, or another topic has - so a
+    chip naming it is never ambiguous. It is the person's whose item the session works, OVERSEER_ITEM,
+    if that item has an owner, else the account the key acts as, as the button gives it. The note, if
+    any, is its first comment. The document API appends at the end of a list, where the button
+    prepends; the tab's table is drag-sortable, so the topic is not lost."""
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', args.handle):
+        sys.exit('a handle is short, lower case: letters, digits, - and _')
+    if t.header('Discussion') is None and not t.declares('Discussion'):
+        sys.exit(f'{t.project} has no Discussion tab: its template does not declare one')
+    if args.handle in t.handles() or args.handle in {f.get('handle') for *_, f in t.topics()}:
+        sys.exit(f'{args.handle} is taken in {t.project}, by an item or a topic')
+    title = text_of(args.title)
+    if not title:
+        sys.exit('a topic with no title')
+    note_ = text_of(args.note) if args.note else ''
+    owner = owner_of(t, os.environ.get('OVERSEER_ITEM')) or t.server.me()
+    stamp = quoted(now())
+    t.append_entry('Discussion', {'added': stamp, 'touched_at': stamp, 'handle': quoted(args.handle),
+                                  'owner': quoted(owner), 'title': quoted(title)})
+    said = ''
+    if note_:
+        top, bottom, _ = next(e for e in t.topics() if e[2].get('handle') == args.handle)
+        said = '; ' + add_comment(t, args.handle, note_, literal=True, entry=(top, bottom))
+    print(f'topic {args.handle} started{said}')
+
+
 def claim(t, args):
     """For a loop: the item it is about to work marked as its own, as one line of JSON - claimed, or
     refused with the template's words when another loop has it already. On a server it is the
@@ -2359,6 +2391,7 @@ def main():
     p.add_argument('--after'); p.add_argument('--note'); p.add_argument('--ask'); p.add_argument('--into')
     p.add_argument('--review', action='store_true',
                    help='flag it review: a person checks it at testing before it closes - with a --note saying what')
+    p = command('topic'); p.add_argument('handle'); p.add_argument('title'); p.add_argument('--note')
     p = command('work'); p.add_argument('handle')
     p.add_argument('--kind', required=True); p.add_argument('--model', required=True); p.add_argument('--moved')
     p.add_argument('--points', type=int); p.add_argument('--cost', type=float, default=0.0)
@@ -2376,7 +2409,7 @@ def main():
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
     args = parser.parse_args()
     run = {'queue': queue, 'next': next_item, 'claim': claim, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
-           'note': note, 'ask': ask, 'answered': answered, 'after': after, 'file': file, 'work': work,
+           'note': note, 'ask': ask, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
            'append': append,
            'projects': lambda t, a: print('\n'.join(t.neighbours()))}[args.command]

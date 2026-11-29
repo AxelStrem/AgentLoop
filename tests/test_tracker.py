@@ -594,3 +594,81 @@ def test_file_review_without_a_note_is_refused(monkeypatch):
     with pytest.raises(SystemExit, match="--review with no --note"):
         tracker.file(tracker.Tracker(DOC, server), _filing(review=True))
     assert server.appends == []
+
+
+# Item tracker-advanced: tracker.py topic starts a Discussion topic.
+class TopicServer(WritingServer):
+    """The writing stub, which also writes an appended topic into the document, as the server does."""
+
+    def append(self, name, address, fields):
+        super().append(name, address, fields)
+        if address == "project/Discussion":
+            lines = "".join(f'            - {k} = "{next(iter(v.values()))}"\n' for k, v in fields.items())
+            entry = f"        - {{\n{lines}        }}\n"
+            self.texts[DOC] = self.texts[DOC].replace("    - Discussion {\n", "    - Discussion {\n" + entry, 1)
+
+
+def _topic(server, note=None, handle="fresh", title="A new thing to talk over"):
+    t = tracker.Tracker(DOC, server)
+    tracker.topic(t, Namespace(handle=handle, title=title, note=note))
+    return tracker.Tracker(DOC, server)
+
+
+def test_topic_appends_to_the_discussion_list_with_its_first_comment(capsys, monkeypatch):
+    monkeypatch.delenv("OVERSEER_ITEM", raising=False)
+    server = TopicServer()
+    t = _topic(server, note="Why <#alpha> is `odd`.")
+    first, second = server.appends
+    assert first[:2] == (DOC, "project/Discussion")
+    assert list(first[2]) == ["added", "touched_at", "handle", "owner", "title"]
+    assert first[2]["owner"] == {"String": "agent"}
+    assert first[2]["title"] == {"String": "A new thing to talk over"}
+    assert second[:2] == (DOC, "project/Discussion/[fresh]/Talk/Comments")
+    assert second[2]["body"] == {"String": "Why <#alpha> is `odd`."}
+    assert "topic fresh started; comment added" in capsys.readouterr().out
+    # A mention of it in any other comment is titled from then on.
+    assert tracker.with_titles(t, "See <:fresh>.") == "See <:fresh> (A new thing to talk over)."
+
+
+def test_topic_in_a_tracker_with_no_discussion_yet_goes_to_the_roots_list(capsys, monkeypatch):
+    monkeypatch.delenv("OVERSEER_ITEM", raising=False)
+    server = WritingServer()
+    server.texts[DOC] = server.texts[DOC].replace(DISCUSSION, "", 1)
+    assert tracker.Tracker(DOC, server).topics() == []
+    tracker.topic(tracker.Tracker(DOC, server), Namespace(handle="fresh", title="T", note=None))
+    [(doc, address, fields)] = server.appends
+    assert address == "project/Discussion" and fields["handle"] == {"String": "fresh"}
+    assert "topic fresh started" in capsys.readouterr().out
+
+
+def test_topic_is_the_owner_of_the_item_the_session_works(monkeypatch):
+    monkeypatch.setenv("OVERSEER_ITEM", "alpha")
+    server = TopicServer()
+    server.texts[DOC] = server.texts[DOC].replace('- handle = "alpha"\n', '- handle = "alpha"\n            - owner = "ap31"\n', 1)
+    _topic(server)
+    assert server.appends[0][2]["owner"] == {"String": "ap31"}
+
+
+@pytest.mark.parametrize("handle", ["alpha", "naming"])
+def test_topic_refuses_a_handle_an_item_or_a_topic_has(handle):
+    server = TopicServer()
+    with pytest.raises(SystemExit, match="is taken"):
+        _topic(server, handle=handle)
+    assert server.appends == []
+
+
+def test_topic_refuses_a_handle_an_item_had():
+    server = TopicServer()
+    server.texts[DOC] = server.texts[DOC].replace("    - History {\n", '    - History {\n        - {\n            - handle = "old"\n            - title = "Done"\n            - stage = "finished"\n        }\n', 1)
+    assert [f["handle"] for *_, f in tracker.Tracker(DOC, server).closed()] == ["old"]
+    with pytest.raises(SystemExit, match="is taken"):
+        _topic(server, handle="old")
+
+
+def test_topic_refuses_a_bad_handle_and_a_tracker_without_the_tab():
+    with pytest.raises(SystemExit, match="lower case"):
+        _topic(TopicServer(), handle="Not Ok")
+    template = (FIXTURES / "project_template.os").read_text(encoding="utf-8")
+    template = "\n".join(l for l in template.splitlines() if "list Discussion" not in l)
+    with pytest.raises(SystemExit, match="no Discussion tab"):
+        _topic(StubServer(template))

@@ -312,7 +312,16 @@ one, `Stages`, `Labels` and `Flags` the vocabularies. An open item looks like th
   `tracker.py show <handle>` reads a topic or a feature as it reads an item, and `tracker.py note
   <handle> <text>` adds a comment to its conversation - when the work you are on bears on it, or
   it asks for a view you have. Neither is ever work: the loop never picks one, no stage or flag is
-  theirs, and no other command takes their handles.
+  theirs, and no other command takes their handles. You may start a topic - `tracker.py topic
+  <handle> <title> --note <text>` - when something needs talking over that is neither an item nor a
+  feature, its handle one no item or topic has or had; and add or change a feature with
+  `{tools}/features.py` (`add`, `set`, `link`, `note`; its `--help` says the rest), from what the work
+  you are on found. Sparingly: an idea you can build now is an item, a decision for the owner is a
+  question (`tracker.py ask`).
+- **Naming items, topics and features.** Wherever you write text - a comment on an item, a topic or a
+  feature, a question, a feature's description, pros or cons, a topic's note - and it names an item,
+  a topic or a feature, write it with its mark, `<#handle>`, `<:handle>` or `<$HANDLE>`, never the bare
+  handle: the page draws the mark as a chip a reader can follow, and `show` titles it for you to read.
 - **An item's work** is its `Agents/Work` list: one record per loop session on it - when, what
   kind, which model, where it moved the item, its points, and what the session cost, read,
   wrote and changed. The loop writes it after your session; never write or edit one yourself.
