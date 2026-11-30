@@ -70,6 +70,37 @@ on the bench, since it never takes work. It never writes to its repositories, so
 with a working loop of the same project. A loop with `transcribeOnly` on and `transcribe` off
 refuses to start.
 
+### Quick-add requests
+
+The project template's Open tab has a quick-add box: a person writes or records a task in their own
+words, and it waits in the tracker's `Inbox` list, under the box, until a loop files it. Each time
+a loop looks for an item to take, it first deals with one request, the oldest:
+
+1. A request holding a recording marked for transcription is transcribed first. The engine runs,
+   then the clean-up call on the `voice` route, as for a comment, but with only the project and the
+   request to go on. `tracker.py inbox-heard` writes the result under the recording in the request
+   itself, so a filing call that fails later does not pay for the transcription again. A loop
+   with `transcribe` off leaves such a request for a loop that transcribes, and files the typed
+   ones.
+2. A one-turn Claude call with no tools, on the `file` route (sonnet/medium unless the settings say
+   otherwise), is given the project's description, its tags and what each says, its open items
+   (handle, title, labels, parent) and the request. It answers with the item as JSON: handle,
+   title, labels, parent, and what it waits on. The answer is checked: a handle that is taken gets
+   `-2` and on, labels must be the project's own, and the parent and what it waits on must be
+   open items.
+3. `tracker.py take` files the item. Its owner is the request's, it is not flagged `auto`, and its
+   first comment names the request and then gives its whole text, with any recording and its
+   transcript as the page shows them. The request is then taken off the list. A request that an
+   open item already names was filed by another loop, and is only taken off.
+4. The new item gets a work record of kind `file` with the call's model and cost, and one of kind
+   `voice` when the request was transcribed.
+
+A request whose call fails, whose answer does not check, or that `take` refuses stays on the list.
+The loop says why in its output and in its row on the page, naming the check or the exception
+type, never the request's words. It tries the request again on its next run. A request left empty
+(its writer opened the box to record or write at length and cancelled) is dropped once it is a day
+old. A loop that only transcribes files requests too, since that is not taking an item into work.
+
 ## Local Whisper
 
 Whisper runs through [faster-whisper](https://github.com/SYSTRAN/faster-whisper) in a Python

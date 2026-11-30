@@ -89,6 +89,11 @@ Differences from the script, each deliberate:
   never touches its repositories - so it may share them with another loop of the project. It waits
   as `_idle` does, whatever `autoStart` says, transcribing at each look, until a stop or a kill,
   and takes no seat on the bench (`_transcribe_only`). It refuses to start with `transcribe` off.
+- Before the voice messages are heard, one quick-add request a look is filed as an item (item
+  quick-add, `quick_add`), from what `next` names in `inbox`: a recording in it transcribed into
+  it first, then a one-turn call on the `file` route that works out the item, checked by
+  `voice.parse_filing`, and `tracker.py take`. One that fails is left for the next run. The script
+  has no quick-add.
 - A loop waiting for work in its idle wait takes a seat on its tracker's bench, `project/Bench`,
   and gives it up as the wait ends, for the page to show who is waiting (item projbench,
   `tracker.py bench`). The seat is `<account>@<machine>/<loop>`; a run gives up its own once as it
@@ -693,6 +698,11 @@ class Run:
         # The items whose voice messages could not be transcribed this run, and why: skipped for
         # the rest of it, said once (item voice-loop).
         self.unheard_failed: dict[str, str] = {}
+        # The quick-add requests that could not be filed this run, by their `added`, and why:
+        # skipped for the rest of it, said once (item quick-add); and those left for a loop that
+        # transcribes, said once.
+        self.inbox_failed: dict[str, str] = {}
+        self.inbox_left: set[str] = set()
         # The items flagged asked that tracker.py could not lift once their question was answered
         # by a click: left held for the rest of the run (item md-controls-agents).
         self.answer_failed: set[str] = set()
@@ -1552,6 +1562,10 @@ class Run:
         take. With transcription off they stay held, for a loop that transcribes. An item whose
         transcription failed is not tried again this run. A round that wrote nothing ends it: what
         is left cannot be heard now."""
+        # A quick-add request is filed first, one a look: what it files may be the item to take.
+        waiting = [a for a in (answer or {}).get("inbox") or [] if a not in self.inbox_failed and a not in self.inbox_left]
+        if waiting and self.status and not self._killed() and self.quick_add():
+            answer = self.read_next(*args) or answer
         for _ in range(3):
             # A kill in a wait for a usage limit ends the hearing: nothing more is called.
             if not answer or not self.transcribing() or self._killed():
@@ -1691,14 +1705,27 @@ class Run:
             description=self.project_def.description, handle=h, title=str(shown.get("title") or ""),
             before=comments[:mine], comment=str(comments[mine].get("body") or ""), people=people, heard=heard,
             author=str(sound.get("author") or comments[mine].get("author") or "someone"))
-        folder = self.loop_dir / "voice"
-        variables = session.session_variables(
-            author=signature(route["model"], route), scratch=folder, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{h}", claude=self.worker.claude, overseer=self.overseer,
-            sign_in=self.worker.sign_in, project_env=self.project_env)
         # A usage limit is waited out as a session's is, and the call made again after it, with
         # the item still claimed: given up on, the loop would hear its own claim and release as a
         # change, and try again about once a minute (item transcribe-wait).
+        r = self._one_turn(prompt, route, self.loop_dir / "voice", h, f"  {h}: its voice message waits")
+        if r is None or isinstance(r, str):
+            return r if r is None else f"claude could not be run for the cleanup ({r})"
+        final = r.final
+        text = str((final or {}).get("result") or "").strip()
+        if not final or final.get("is_error") or not text:
+            return f"the cleanup call failed ({(final or {}).get('subtype') or 'no result'})"
+        return text, route, r
+
+    def _one_turn(self, prompt: str, route: dict, folder: Path, item: str, waits: str) -> session.SessionResult | str | None:
+        """A one-turn call with no tools on a route: what it gave; the exception type, when claude
+        could not be run; None when a kill ended the wait for a usage limit that stopped it. A
+        usage limit is waited out as a session's is, and the call made again after it. `item` is
+        what the call's OVERSEER_ITEM names, `waits` what the output says while it waits."""
+        variables = session.session_variables(
+            author=signature(route["model"], route), scratch=folder, tracker=self.tracker,
+            item=f"{Path(self.tracker).stem}:{item}", claude=self.worker.claude, overseer=self.overseer,
+            sign_in=self.worker.sign_in, project_env=self.project_env)
         while True:
             session_id = str(uuid.uuid4())
             spec = session.SessionSpec(
@@ -1709,7 +1736,7 @@ class Run:
             try:
                 r = session.run_session(spec, on_start=self.on_start)
             except OSError as error:
-                return f"claude could not be run for the cleanup ({type(error).__name__})"
+                return type(error).__name__
             finally:
                 # Nothing to carry on from: the call is over once it has answered.
                 with contextlib.suppress(OSError):
@@ -1717,15 +1744,205 @@ class Run:
             if r.rate:
                 self._took_rate(r.rate)
             if not usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
-                break
-            self.say(f"  {h}: its voice message waits - {self.worker.name} is at a usage limit.", "DarkYellow")
+                return r
+            self.say(f"{waits} - {self.worker.name} is at a usage limit.", "DarkYellow")
             if not self.wait_limit(r.rate, variables):
                 return None
-        final = r.final
-        text = str((final or {}).get("result") or "").strip()
-        if not final or final.get("is_error") or not text:
-            return f"the cleanup call failed ({(final or {}).get('subtype') or 'no result'})"
-        return text, route, r
+
+    # Quick-add requests (item quick-add). The script has none.
+
+    def _inbox(self, folder: Path, fetch: bool) -> dict | None:
+        done = _run_tracker(self.tracker, {**self.tracker_env, "AGENT_SCRATCH": _slashes(folder)},
+                            "inbox", *(["--fetch"] if fetch else []))
+        try:
+            answer = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else None
+        except ValueError:
+            answer = None
+        return answer if isinstance(answer, dict) and isinstance(answer.get("requests"), list) else None
+
+    def _request_failed(self, added: str, why: str) -> None:
+        self.inbox_failed[added] = why
+        self.say(f"  The quick-add request of {added} was not filed - {why}. It is tried again next run.", "DarkYellow")
+        self._status(quickAddProblem=f"{added}: {why}")
+
+    @staticmethod
+    def _said(done: subprocess.CompletedProcess) -> str:
+        said = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        return said[-1] if said else "no reason given"
+
+    def quick_add(self) -> bool:
+        """One quick-add request dealt with - the oldest this run has not failed on - and True when
+        the tracker was changed by it. A request with a recording is transcribed first, as a
+        comment's voice message is, and the transcript written into it (`inbox-heard`), so that a
+        filing that fails is not paid for again; a loop that does not transcribe leaves it to one
+        that does. Then a one-turn call on the `file` route works out the item, its answer is
+        checked (`voice.parse_filing`), and `tracker.py take` files it and takes the request off
+        the list. A request empty for a day is dropped. One that fails is said, by the check or
+        the exception type alone, and left where it is for the next run. Nothing is committed."""
+        folder = self.loop_dir / "quick-add"
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            return self._quick_add(folder)
+        finally:
+            # The recordings fetched are of no more use: one not heard is fetched again next time.
+            for left in (folder / "tracker-sounds").rglob("*"):
+                if left.is_file():
+                    remove(left)
+
+    def _quick_add(self, folder: Path) -> bool:
+        listed = self._inbox(folder, fetch=self.transcribing())
+        if listed is None:
+            self.say("  tracker.py could not list the quick-add requests; they wait for the next look.", "DarkYellow")
+            return False
+        for request in listed["requests"]:
+            added = str(request.get("added") or "")
+            if not added or added in self.inbox_failed or added in self.inbox_left:
+                continue
+            if request.get("empty"):
+                done = self._tracker("inbox-drop", added)
+                if done.returncode != 0:
+                    self._request_failed(added, f"tracker.py would not drop it: {self._said(done)}")
+                    continue
+                self.say(f"  The quick-add request of {added} said nothing for a day: dropped.", "DarkGray")
+                return True
+            sounds = request.get("sounds") or []
+            if sounds and not self.transcribing():
+                if added not in self.inbox_left:
+                    self.inbox_left.add(added)
+                    self.say(f"  The quick-add request of {added} holds a recording: left for a loop that transcribes.", "DarkGray")
+                continue
+            heard: list[tuple[dict, str, dict, session.SessionResult]] = []
+            if sounds:
+                got = self._hear_request(request, folder, heard)
+                if got is None:
+                    return bool(heard)
+                if isinstance(got, str):
+                    self._request_failed(added, got)
+                    # What was written into it is kept: the request is changed all the same.
+                    return bool(heard)
+                listed = self._inbox(folder, fetch=False)
+                request = next((q for q in (listed or {}).get("requests") or [] if q.get("added") == added), None)
+                if request is None:
+                    self.say(f"  The quick-add request of {added} is gone since it was transcribed.", "DarkYellow")
+                    return True
+            filed = self._file_request(request, listed, folder, heard)
+            if filed is None:
+                return bool(heard)
+            if isinstance(filed, str):
+                self._request_failed(added, filed)
+                return bool(heard)
+            return True
+        return False
+
+    def _hear_request(self, request: dict, folder: Path, heard: list) -> str | None | bool:
+        """The recordings in a request transcribed, cleaned up and written into it, each appended to
+        `heard` as (heard, text, route, result). True when all were; why not, when one failed; None
+        when a kill ended a wait for a usage limit."""
+        setting = dict(self._s("transcribe"))
+        added = str(request.get("added"))
+        author = str(request.get("owner") or "someone")
+        people: list[dict] | None = None
+        for sound in request.get("sounds") or []:
+            if not sound.get("file"):
+                return f"the server has no recording {sound.get('path')}"
+            self.say(f"  The quick-add request of {added}: transcribing its recording with {setting.get('engine')}", "Cyan")
+            try:
+                words = voice.transcribe(Path(str(sound["file"])), setting)
+            except voice.VoiceError as error:
+                return str(error)
+            except OSError as error:
+                return f"the engine could not be run ({type(error).__name__})"
+            if not str(words.get("text") or "").strip():
+                return "the engine heard no words in its recording"
+            if people is None:
+                listed = self.read_tracker("people")
+                people = listed if isinstance(listed, list) else []
+            route = self.routes["voice"]
+            prompt = voice.request_cleanup_prompt(description=self.project_def.description, people=people,
+                                                  heard=words, author=author, text=str(request.get("text") or ""))
+            r = self._one_turn(prompt, route, folder, "quick-add", f"  The quick-add request of {added} waits")
+            if r is None:
+                return None
+            if isinstance(r, str):
+                return f"claude could not be run for the cleanup ({r})"
+            text = str((r.final or {}).get("result") or "").strip()
+            if not r.final or r.final.get("is_error") or not text:
+                return f"the cleanup call failed ({(r.final or {}).get('subtype') or 'no result'})"
+            transcript = folder / f"heard-{uuid.uuid4().hex}.md"
+            transcript.write_bytes(voice.transcript_text(text).encode("utf-8"))
+            try:
+                written = self._tracker("inbox-heard", added, str(sound.get("path") or ""), f"@{_slashes(transcript)}")
+            finally:
+                remove(transcript)
+            if written.returncode != 0:
+                return f"tracker.py would not write its transcript: {self._said(written)}"
+            heard.append((words, text, route, r))
+        return True
+
+    def _file_request(self, request: dict, listed: dict | None, folder: Path, heard: list) -> str | None | bool:
+        """The filing call for a request, its answer checked and filed by take: True once filed;
+        why not, when it failed; None when a kill ended a wait for a usage limit."""
+        added = str(request.get("added"))
+        items = (listed or {}).get("items") or []
+        labels = self.read_tracker("tag", "--json")
+        if not isinstance(labels, dict):
+            return "tracker.py could not list the project's tags"
+        route = self.routes["file"]
+        prompt = voice.filing_prompt(description=self.project_def.description, labels=labels, items=items,
+                                     text=str(request.get("text") or ""), author=str(request.get("owner") or "someone"))
+        self.say(f"  The quick-add request of {added}: working out its item on {route_name(route)}", "Cyan")
+        r = self._one_turn(prompt, route, folder, "quick-add", f"  The quick-add request of {added} waits")
+        if r is None:
+            return None
+        if isinstance(r, str):
+            return f"claude could not be run for the filing ({r})"
+        self._count(r)
+        answer = str((r.final or {}).get("result") or "")
+        if not r.final or r.final.get("is_error") or not answer.strip():
+            return f"the filing call failed ({(r.final or {}).get('subtype') or 'no result'})"
+        try:
+            item = voice.parse_filing(answer, taken=set((listed or {}).get("taken") or []), labels=set(labels),
+                                      open_items={str(i.get("handle")) for i in items})
+        except ValueError as error:
+            return f"the filing call answered badly: {error}"
+        args = ["take", added, item["handle"], item["title"]]
+        if item["labels"]:
+            args += ["--labels", ",".join(item["labels"])]
+        if item["parent"]:
+            args += ["--parent", item["parent"]]
+        if item["after"]:
+            args += ["--after", ",".join(item["after"])]
+        done = self._tracker(*args)
+        if done.returncode != 0:
+            return f"tracker.py would not file it: {self._said(done)}"
+        try:
+            took = json.loads(done.stdout.decode("utf-8", errors="replace"))
+        except ValueError:
+            took = {"handle": item["handle"], "filed": True}
+        handle = str(took.get("handle") or item["handle"])
+        if not took.get("filed"):
+            self.say(f"  The quick-add request of {added} was filed already, as {handle}: taken off the list.", "DarkGray")
+            return True
+        self.say(f"  The quick-add request of {added} is filed as {handle}: {item['title']}", "Green")
+        for words, text, voice_route, result in heard:
+            self._voice_record(handle, words, text, voice_route, result)
+        self._record_call(handle, "file", route, r)
+        return True
+
+    def _count(self, r: session.SessionResult) -> None:
+        self.run_cost += r.spent.cost
+        self._status(cost=round(self.run_cost, 4))
+
+    def _record_call(self, handle: str, kind: str, route: dict, r: session.SessionResult) -> None:
+        """A one-turn call recorded on an item as a work record of its kind, so what it cost shows in
+        Stats - as _voice_record records a clean-up."""
+        record = self._tracker("work", handle, "--kind", kind, "--model", signature(r.model or route["model"], route),
+                               "--cost", figure(round(r.spent.cost, 2)), "--read", str(round((r.spent.read + r.spent.input) / 1000)),
+                               "--written", str(round(r.spent.write / 1000)), "--output", str(round(r.spent.output / 1000)),
+                               "--turns", str(r.turns), "--minutes", figure(round(r.ms / 60000, 1)))
+        if record.returncode != 0:
+            said = (record.stdout + record.stderr).decode("utf-8", errors="replace").strip()
+            self.say(f"  The {kind} call's record could not be written to the tracker: {said}", "DarkYellow")
 
     # The whole run
 
@@ -1764,7 +1981,7 @@ class Run:
             self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, state="running", pid=os.getpid(),
                          started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0,
                          usage=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
-                         transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(), unheard=0, voiceProblem=None,
+                         transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(), unheard=0, voiceProblem=None, quickAddProblem=None,
                          leftFiles=None, heldFor=None)
             code = 1
             error = None

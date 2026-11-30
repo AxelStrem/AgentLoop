@@ -9,7 +9,7 @@
 
 // What each run setting does, in a line (docs/settings.md, "Run settings").
 const SETTINGS = {
-  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript.",
+  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request.",
   escalation: "The route a build moves to once its route's model has had its go at the item.",
   buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
@@ -33,7 +33,7 @@ const SETTINGS = {
 };
 const ENGINES = ["off", "whisper", "openai"];
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
-const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice"];
+const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice", "file"];
 const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo"];
 // The SGR codes colours.py writes, by the class the page draws each in.
 const SGR = {
@@ -317,6 +317,7 @@ function renderLoops() {
       }
     }
     if (s.voiceProblem) stateCell.push(h("span", { class: "problem", text: `voice message not transcribed: ${s.voiceProblem}` }));
+    if (s.quickAddProblem) stateCell.push(h("span", { class: "problem", text: `quick-add request not filed: ${s.quickAddProblem}` }));
     // The project's setup script (item project-setup): a failed run with the end of its output,
     // and one still to run said, for no session runs until it has succeeded.
     const setupState = (loop.setup || {}).state;

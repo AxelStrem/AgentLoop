@@ -31,7 +31,9 @@ file, so the owner can check the setup.
 
 What the loop does with a transcript (item voice-loop) is here too: `cleanup_prompt`, the prompt
 of the one-turn call that makes it clear English instructions, and `transcript_text`, what is
-written under the recording.
+written under the recording. And what it does with a quick-add request (item quick-add):
+`request_cleanup_prompt`, the same clean-up for a request's recording, and `filing_prompt` with
+`parse_filing`, the call that works out the item a request is and the check of its answer.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -339,3 +342,119 @@ def transcript_text(english: str) -> str:
     word is not kept beside them (item voice-tweaks): the cleanup is there to give the session clear
     instructions, and the raw words under them would bring back what it left out."""
     return english.strip()
+
+
+# What the loop does with a quick-add request (item quick-add): a request recorded is cleaned up as
+# a comment's voice message is, with nothing of an item around it, and then one one-turn call on the
+# `file` route works out the item it is - handle, title, labels, parent, what it waits on - which
+# tracker.py's take files.
+
+REQUEST_CLEANUP_RULES = CLEANUP_RULES.replace(
+    "A person recorded it in a comment on one of the items",
+    "A person recorded it as a quick-add request - a task told in free words, from which an agent files a new item")
+
+FILING_RULES = """\
+You file a new item in a project's tracker from a request a person left in its quick-add box: a task told in free \
+words. Work out the item it is, from the project, its open items and its tags below:
+- handle: short, lower case, letters, digits, - and _, starting with a letter or a digit; saying what the item is, \
+as the project's handles do, and none an open item has.
+- title: one sentence saying what is to be done or what is wrong, as the project's titles do, in English.
+- labels: the tags of the parts it reaches, from the tags below only; none if no tag fits.
+- parent: the open item it is a part of, if the request says or plainly means it is one; otherwise null.
+- after: the open items it cannot be worked before, if the request says so; otherwise none.
+
+Do not answer the request, plan it or say anything else. Answer with one JSON object alone, no code fence:
+{"handle": "...", "title": "...", "labels": ["..."], "parent": null, "after": []}"""
+
+
+def request_cleanup_prompt(*, description: str, people: list[dict], heard: dict, author: str, text: str) -> str:
+    """The prompt of the call that cleans up a quick-add request's recording: the rules, the project,
+    the request's text, the recording and all, and who may be named, then what the engine heard."""
+    parts = [REQUEST_CLEANUP_RULES, "", "## The project", "", description.strip() or "(no description)", "",
+             f"## The request, by {author}", "", text.strip(), ""]
+    if people:
+        parts += ["## The people of the project's server (username: display name)", ""]
+        parts += [f"- {p.get('username')}: {p.get('name') or p.get('username')}" for p in people]
+        parts.append("")
+    language = heard.get("language") or "not said"
+    parts += [f"## The voice message, as the engine heard it (language: {language})", "", str(heard.get("text") or "").strip(), ""]
+    return "\n".join(parts)
+
+
+def filing_prompt(*, description: str, labels: dict, items: list[dict], text: str, author: str) -> str:
+    """The prompt of the call that works out the item a request is. `labels` is tracker.py tag
+    --json's answer, `items` the open items as {handle, title, labels, parent}, and `text` the
+    request's own, its transcripts in it."""
+    parts = [FILING_RULES, "", "## The project", "", description.strip() or "(no description)", "", "## Its tags", ""]
+    if labels:
+        for tag, said in labels.items():
+            about = " ".join(str((said or {}).get("about") or "").split())
+            parts.append(f"- {tag} ({(said or {}).get('name') or tag})" + (f": {about}" if about else ""))
+    else:
+        parts.append("The project has no tags.")
+    parts += ["", "## Its open items (handle | title | labels | parent)", ""]
+    if items:
+        parts += [f"- {i.get('handle')} | {i.get('title', '')} | {i.get('labels') or '-'} | {i.get('parent') or '-'}"
+                  for i in items]
+    else:
+        parts.append("It has none.")
+    parts += ["", f"## The request, by {author}", "", text.strip(), ""]
+    return "\n".join(parts)
+
+
+HANDLE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+def parse_filing(answer: str, *, taken: set[str], labels: set[str], open_items: set[str]) -> dict:
+    """The filing call's answer, checked: {handle, title, labels, parent, after}. `taken` is every
+    handle the tracker has or had, `open_items` the open items' handles; a handle taken is given a
+    number, `-2` and on, until it is free. A ValueError says what is
+    wrong with it, naming none of the request's words."""
+    text = answer.strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fenced:
+        text = fenced.group(1).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("the answer holds no JSON object")
+    try:
+        got = json.loads(text[start:end + 1])
+    except ValueError:
+        raise ValueError("the answer's JSON does not parse") from None
+    if not isinstance(got, dict):
+        raise ValueError("the answer is no JSON object")
+    handle = got.get("handle")
+    if not isinstance(handle, str) or not HANDLE.fullmatch(handle) or len(handle) > 40:
+        raise ValueError("the handle it gave is not one")
+    # A handle a closed item had is not one the call was shown: the first free one after it is
+    # taken instead, rather than failing the request at every pass.
+    base, n = handle, 1
+    while handle in taken or handle in open_items:
+        n += 1
+        handle = f"{base}-{n}"
+    title = got.get("title")
+    if not isinstance(title, str) or not title.strip() or "\n" in title.strip():
+        raise ValueError("the title it gave is empty or not one line")
+
+    def names(key: str) -> list[str]:
+        value = got.get(key) or []
+        if isinstance(value, str):
+            value = [v.strip() for v in value.split(",") if v.strip()]
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError(f"its {key} are not a list of names")
+        return list(dict.fromkeys(v.strip() for v in value if v.strip()))
+
+    tags = names("labels")
+    unknown = [t for t in tags if t not in labels]
+    if unknown:
+        raise ValueError(f"it gave tags the project has not: {', '.join(unknown)}")
+    after = names("after")
+    closed = [h for h in after if h not in open_items]
+    if closed:
+        raise ValueError(f"it would wait on items that are not open: {', '.join(closed)}")
+    parent = got.get("parent") or None
+    if parent is not None and (not isinstance(parent, str) or parent not in open_items):
+        raise ValueError("the parent it gave is no open item")
+    if parent is not None and parent in after:
+        raise ValueError("it gave its parent as an item it waits on")
+    return {"handle": handle, "title": title.strip(), "labels": tags, "parent": parent, "after": after}

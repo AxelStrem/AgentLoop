@@ -35,8 +35,9 @@ RESERVED = ("tools", "bundle", "python")
 
 COMPLEXITIES = ("trivial", "low", "medium", "high", "unassigned")
 # `voice` is no session on an item but the call that cleans up a voice message's transcript
-# (item voice-loop).
-ROUTE_KEYS = ("triage", *COMPLEXITIES, "voice")
+# (item voice-loop), and `file` the call that works out the item a quick-add request is (item
+# quick-add).
+ROUTE_KEYS = ("triage", *COMPLEXITIES, "voice", "file")
 
 # The app's run settings: the script's values, as run-agent-loop.ps1 sets them and its parameters'
 # defaults. The trial's `until` is a date, compared as the script compares `[datetime]"2026-10-29"`.
@@ -49,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
         "high": {"model": "opus", "effort": "high"},
         "unassigned": {"model": "opus", "effort": "medium"},
         "voice": {"model": "sonnet", "effort": "medium"},
+        "file": {"model": "sonnet", "effort": "medium"},
     },
     "escalation": {"model": "opus", "effort": "medium"},
     "buildAfterTriage": ["medium", "high"],

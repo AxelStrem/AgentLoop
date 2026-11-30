@@ -1,0 +1,391 @@
+"""Quick-add requests (item quick-add): the loop files an item from each entry of the template's
+Inbox list. The check of the filing call's answer on its own; tracker.py's inbox, inbox-heard,
+take and inbox-drop on a tracker served by overseer-server on loopback; and the loop's pass over
+the requests, on a bare Run whose Claude calls are stubbed, as test_voice_limit's are, with its
+tracker.py calls going to that server. Skipped where no overseer-server is found."""
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agentloop import colours, config, loop, session, voice
+
+TOOL = Path(__file__).resolve().parents[1] / "src" / "agentloop" / "tools" / "tracker.py"
+DOC = "agent/proj.os"
+TYPED = "2026-11-29T10:00:00.123456+00:00"
+RECORDED = "2026-11-29T11:00:00+00:00"
+EMPTY_OLD = "2026-11-01T09:00:00+00:00"
+SOUND = "sounds/proj/memo.webm"
+
+TRACKER = r'''<projects/project_template.os/project> project (label="Proj") {
+    - name = "Proj"
+    - description = "A project for tests."
+    - Items {
+        - {
+            - added = "2026-11-01T00:00:00+00:00"
+            - handle = "alpha"
+            - title = "The first item"
+            - labels = "core"
+        }
+    }
+    - History {
+        - {
+            - added = "2026-10-01T00:00:00+00:00"
+            - handle = "button"
+            - title = "An old item"
+            - stage = "finished"
+        }
+    }
+    - Labels {
+        - {
+            - tag = "core"
+            - name = "core"
+        }
+        - {
+            - tag = "ui"
+            - name = "UI"
+        }
+    }
+    - Inbox {
+        - {
+            - added = "2026-11-29T10:00:00.123456+00:00"
+            - owner = "owner"
+            - text = "Make the \"go\" button\nbigger"
+        }
+        - {
+            - added = "2026-11-29T11:00:00+00:00"
+            - owner = "owner"
+            - text = "![transcribe](sounds/proj/memo.webm)"
+        }
+        - {
+            - added = "2026-11-01T09:00:00+00:00"
+            - owner = "owner"
+            - text = ""
+        }
+    }
+}
+'''
+
+
+# The parser of the filing call's answer
+
+def parse(answer, taken=("alpha", "button"), labels=("core", "ui"), open_items=("alpha",)):
+    return voice.parse_filing(answer, taken=set(taken), labels=set(labels), open_items=set(open_items))
+
+
+def test_a_good_answer_is_read_fenced_or_not():
+    plain = parse('{"handle": "go-size", "title": "Make the go button bigger", "labels": ["ui"], "parent": "alpha", "after": []}')
+    assert plain == {"handle": "go-size", "title": "Make the go button bigger", "labels": ["ui"], "parent": "alpha", "after": []}
+    fenced = parse('Here:\n```json\n{"handle": "go-size", "title": "T", "labels": "ui, core", "parent": null}\n```')
+    assert fenced["labels"] == ["ui", "core"] and fenced["parent"] is None and fenced["after"] == []
+
+
+def test_a_taken_handle_is_numbered_until_it_is_free():
+    assert parse('{"handle": "button", "title": "T"}')["handle"] == "button-2"
+    assert parse('{"handle": "alpha", "title": "T"}', taken=("alpha", "alpha-2"))["handle"] == "alpha-3"
+
+
+@pytest.mark.parametrize("answer,why", [
+    ("no json here", "no JSON object"),
+    ('{"handle": "x", "title": "T"', "no JSON object"),
+    ('{"handle": "Not A Handle", "title": "T"}', "handle"),
+    ('{"handle": "x", "title": ""}', "title"),
+    ('{"handle": "x", "title": "T", "labels": ["nope"]}', "tags the project has not: nope"),
+    ('{"handle": "x", "title": "T", "parent": "button"}', "parent"),
+    ('{"handle": "x", "title": "T", "after": ["button"]}', "not open: button"),
+    ('{"handle": "x", "title": "T", "labels": 3}', "not a list"),
+])
+def test_a_bad_answer_is_refused_saying_why(answer, why):
+    with pytest.raises(ValueError, match=why):
+        parse(answer)
+
+
+def test_the_filing_prompt_gives_the_tags_the_items_and_the_request():
+    prompt = voice.filing_prompt(description="A project.", labels={"ui": {"name": "UI", "about": "The page."}},
+                                 items=[{"handle": "alpha", "title": "The first", "labels": "core", "parent": ""}],
+                                 text="Make it bigger", author="owner")
+    assert "- ui (UI): The page." in prompt
+    assert "- alpha | The first | core | -" in prompt
+    assert prompt.rstrip().endswith("Make it bigger")
+
+
+# A tracker on overseer-server
+
+def _server_binary() -> str | None:
+    named = os.environ.get("AGENTLOOP_OVERSEER_SERVER")
+    if named and Path(named).is_file():
+        return named
+    return shutil.which("overseer-server")
+
+
+@pytest.fixture
+def served(tmp_path):
+    """overseer-server on loopback, serving TRACKER as agent/proj.os with the recording beside it,
+    to an account `agent` reached with a key - the environment tracker.py is run with."""
+    binary = _server_binary()
+    if not binary:
+        pytest.skip("no overseer-server: set AGENTLOOP_OVERSEER_SERVER")
+    root = tmp_path / "root"
+    (root / "agent" / "sounds" / "proj").mkdir(parents=True)
+    (root / "agent" / "proj.os").write_text(TRACKER, encoding="utf-8")
+    (root / "agent" / SOUND).write_bytes(b"\x1aE\xdf\xa3 not really a recording")
+    key = "osk_quickaddtest"
+    (tmp_path / "agent.key").write_text(key, encoding="utf-8")
+    (tmp_path / "service").write_text("service-token-for-tests", encoding="utf-8")
+    (tmp_path / "accounts.json").write_text(json.dumps({"accounts": [
+        {"username": "agent", "name": "Agent", "password": "x", "bot": True,
+         "keys": [{"name": "tests", "hash": hashlib.sha256(key.encode()).hexdigest(), "made": "2026-01-01T00:00:00Z"}]},
+        {"username": "owner", "name": "Owner", "password": "x"}]}), encoding="utf-8")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    log = open(tmp_path / "server.log", "wb")
+    child = subprocess.Popen([binary, "--root", str(root), "--bind", "127.0.0.1", "--port", str(port),
+                              "--token-file", str(tmp_path / "service"), "--accounts", str(tmp_path / "accounts.json")],
+                             stdout=log, stderr=subprocess.STDOUT)
+    url = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(urllib.request.Request(f"{url}/account/me", headers={"Authorization": f"Bearer {key}"}), timeout=2)
+                break
+            except (urllib.error.URLError, ConnectionError):
+                time.sleep(0.1)
+        else:
+            pytest.fail("overseer-server did not start")
+        env = {"OVERSEER_URL": url, "OVERSEER_KEY_FILE": str(tmp_path / "agent.key")}
+        yield SimpleNamespace(root=root, env=env, doc=root / DOC, tmp=tmp_path)
+    finally:
+        child.terminate()
+        child.wait(timeout=10)
+        log.close()
+
+
+def tool(served, *args, scratch=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OVERSEER_", "AGENT"))}
+    env.update(served.env, AGENT_SCRATCH=str(scratch or served.tmp / "scratch"))
+    return subprocess.run([sys.executable, str(TOOL), "--doc", DOC, *args], capture_output=True, text=True,
+                          encoding="utf-8", env=env)
+
+
+def shown(served, handle):
+    done = tool(served, "show", handle, "--json")
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_inbox_lists_what_waits_and_next_names_it(served):
+    done = tool(served, "inbox", "--fetch")
+    assert done.returncode == 0, done.stderr
+    listed = json.loads(done.stdout)
+    assert [r["added"] for r in listed["requests"]] == [EMPTY_OLD, TYPED, RECORDED]
+    typed = listed["requests"][1]
+    assert typed["text"] == 'Make the "go" button\nbigger' and typed["owner"] == "owner" and typed["sounds"] == []
+    recorded = listed["requests"][2]
+    assert recorded["sounds"][0]["path"] == SOUND and Path(recorded["sounds"][0]["file"]).is_file()
+    assert listed["requests"][0]["empty"] is True
+    assert {"handle": "alpha", "title": "The first item", "labels": "core", "parent": ""} in listed["items"]
+    assert {"alpha", "button"} <= set(listed["taken"])
+    nxt = json.loads(tool(served, "next").stdout)
+    assert nxt["inbox"] == [EMPTY_OLD, TYPED, RECORDED]
+
+
+def test_take_files_the_item_with_the_request_and_takes_it_off(served):
+    done = tool(served, "take", TYPED, "go-size", "The go button is bigger", "--labels", "ui", "--parent", "alpha")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"handle": "go-size", "filed": True}
+    item = shown(served, "go-size")
+    assert item["owner"] == "owner" and item["parent"] == "alpha" and item["labels"] == "ui"
+    assert "auto" not in (item.get("flags") or "")
+    body = item["comments"][0]["body"]
+    assert body == f'From the quick-add request of {TYPED}, by owner:\n\nMake the "go" button\nbigger'
+    assert TYPED not in [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]]
+    # Gone, so a second take is refused, and files nothing.
+    again = tool(served, "take", TYPED, "other", "Other")
+    assert again.returncode != 0 and "no quick-add request" in again.stderr
+
+
+def test_take_of_a_request_filed_already_only_takes_it_off(served):
+    # Another loop filed it, and was cut off before it took the request off the list.
+    text = served.doc.read_text(encoding="utf-8")
+    first = (f'            div Talk {{\n                list Comments {{\n                    - {{\n'
+             f'                        - at = "2026-11-29T12:00:00+00:00"\n                        - author = "agent"\n'
+             f'                        - body = "From the quick-add request of {TYPED}, by owner:\\n\\nMake it"\n'
+             f'                    }}\n                }}\n            }}\n')
+    text = text.replace('            - labels = "core"\n        }\n    }\n    - History',
+                        '            - labels = "core"\n        }\n        - {\n            - added = "2026-11-29T12:00:00+00:00"\n'
+                        '            - handle = "go-size"\n            - title = "Filed"\n' + first + '        }\n    }\n    - History', 1)
+    served.doc.write_text(text, encoding="utf-8")
+    time.sleep(0.3)
+    done = tool(served, "take", TYPED, "go-size-again", "Again")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"handle": "go-size", "filed": False}
+    assert tool(served, "show", "go-size-again").returncode != 0
+    assert TYPED not in [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]]
+
+
+def test_take_refuses_what_file_refuses_and_leaves_the_request(served):
+    done = tool(served, "take", TYPED, "alpha", "Taken")
+    assert done.returncode != 0 and "taken" in done.stderr
+    done = tool(served, "take", TYPED, "fresh", "Fresh", "--labels", "nope")
+    assert done.returncode != 0 and "no such tag" in done.stderr
+    assert TYPED in [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]]
+
+
+def test_inbox_heard_writes_the_transcript_into_the_request(served, tmp_path):
+    words = tmp_path / "words.md"
+    words.write_text("Make the go button bigger, @owner says.", encoding="utf-8")
+    done = tool(served, "inbox-heard", RECORDED, SOUND, f"@{words.as_posix()}")
+    assert done.returncode == 0, done.stderr
+    recorded = next(r for r in json.loads(tool(served, "inbox").stdout)["requests"] if r["added"] == RECORDED)
+    assert recorded["text"] == f"![transcribed]({SOUND})\n> Make the go button bigger, `@owner` says."
+    assert recorded["sounds"] == []
+    again = tool(served, "inbox-heard", RECORDED, SOUND, f"@{words.as_posix()}")
+    assert again.returncode != 0 and "marked for transcription" in again.stderr
+
+
+def test_inbox_drop_takes_only_an_empty_request_off(served):
+    assert tool(served, "inbox-drop", TYPED).returncode != 0
+    assert tool(served, "inbox-drop", EMPTY_OLD).returncode == 0
+    assert [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]] == [TYPED, RECORDED]
+
+
+def test_a_tracker_with_no_inbox_has_no_requests(served):
+    text = served.doc.read_text(encoding="utf-8")
+    start = text.index("    - Inbox {")
+    served.doc.write_text(text[:start] + "}\n", encoding="utf-8")
+    time.sleep(0.3)
+    done = tool(served, "inbox")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"requests": []}
+    assert "inbox" not in json.loads(tool(served, "next").stdout)
+
+
+# The loop's pass
+
+def answered(text: str) -> session.SessionResult:
+    return session.SessionResult(final={"is_error": False, "result": text, "subtype": "success"},
+                                 rate={"status": "allowed"}, model="claude-sonnet-5-5")
+
+
+FILING = {TYPED: '{"handle": "go-size", "title": "The go button is bigger", "labels": ["ui"], "parent": "alpha"}',
+          RECORDED: '{"handle": "spoken", "title": "A spoken request", "labels": [], "parent": null}'}
+
+
+def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
+    """A Run with only what quick_add reads, its tracker.py calls going to the served tracker. The
+    clean-up call answers with clear words; the filing call with `filing`'s answer for the request
+    its prompt holds. Each prompt is kept in `run.prompts`."""
+    run = object.__new__(loop.Run)
+    folder = served.tmp / "loop"
+    folder.mkdir()
+    run.project = "proj"
+    run.loop_dir = folder
+    run.log_dir = folder
+    run.status_file = folder / "status.json"
+    run.stop_file = folder / "stop"
+    run.kill_file = folder / "kill"
+    run.status = {"state": "running"}
+    run.settings = {**config.DEFAULTS, "transcribe": {"engine": "whisper" if transcribe else "off"}}
+    run.lines = []
+    run.out = run.lines.append
+    run.paint = colours.plain
+    run.killed = False
+    run.variables = {}
+    run.clock = SimpleNamespace(now=time.time, sleep=lambda seconds: None)
+    run.inbox_failed = {}
+    run.inbox_left = set()
+    run.run_cost = 0.0
+    run.started_at = "20261129-000000"
+    run.claude = "claude"
+    run.tracker = DOC
+    run.tracker_env = dict(served.env)
+    run.overseer = None
+    run.project_env = {}
+    run.on_start = None
+    run.project_def = SimpleNamespace(description="A project for tests.")
+    run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login")
+    run.prompts = []
+    answers = {**FILING, **(filing or {})}
+
+    def run_session(spec, on_event=None, on_start=None):
+        run.prompts.append(spec.prompt)
+        if spec.prompt.startswith(voice.FILING_RULES):
+            return answered(answers[TYPED] if 'Make the "go" button' in spec.prompt else answers[RECORDED])
+        return answered("Please file a spoken request.")
+
+    monkeypatch.setattr(session, "run_session", run_session)
+    monkeypatch.setattr(session, "remove_transcript", lambda *a, **k: None)
+    monkeypatch.setattr(session, "session_variables", lambda **k: {})
+    monkeypatch.setattr(voice, "transcribe", lambda path, setting: {"text": "file a spoken request", "language": "en"})
+    return run
+
+
+def test_the_loop_drops_the_old_empty_request_then_files_one_a_pass(served, monkeypatch):
+    run = bare_run(served, monkeypatch)
+    assert run.quick_add() is True
+    assert [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]] == [TYPED, RECORDED]
+    assert run.prompts == []
+    # The typed request: one filing call, filed with what it answered, its text the first comment.
+    assert run.quick_add() is True
+    item = shown(served, "go-size")
+    assert item["title"] == "The go button is bigger" and item["owner"] == "owner" and item["parent"] == "alpha"
+    assert item["comments"][0]["body"].endswith('Make the "go" button\nbigger')
+    assert [w["kind"] for w in item.get("work") or []] == ["file"]
+    assert len(run.prompts) == 1 and "- ui (UI)" in run.prompts[0] and "- alpha | The first item" in run.prompts[0]
+    # The recorded one: transcribed, cleaned up, written into it, then filed with the transcript.
+    assert run.quick_add() is True
+    spoken = shown(served, "spoken")
+    body = spoken["comments"][0]["body"]
+    assert f"![transcribed]({SOUND})" in body and "> Please file a spoken request." in body
+    assert sorted(w["kind"] for w in spoken.get("work") or []) == ["file", "voice"]
+    assert json.loads(tool(served, "inbox").stdout)["requests"] == []
+    assert run.quick_add() is False
+    assert not list((run.loop_dir / "quick-add" / "tracker-sounds").rglob("*.webm"))
+
+
+def test_a_bad_answer_leaves_the_request_for_the_next_run(served, monkeypatch):
+    run = bare_run(served, monkeypatch, filing={TYPED: '{"handle": "go-size", "title": "T", "labels": ["nope"]}'})
+    tool(served, "inbox-drop", EMPTY_OLD)
+    assert run.quick_add() is False
+    assert "nope" in run.inbox_failed[TYPED]
+    assert any("was not filed - the filing call answered badly" in line for line in run.lines)
+    assert TYPED in [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]]
+    assert tool(served, "show", "go-size").returncode != 0
+    # Not tried again this run: the next pass goes on to the recorded one.
+    assert run.quick_add() is True
+    assert tool(served, "show", "spoken").returncode == 0
+
+
+def test_a_loop_that_does_not_transcribe_leaves_the_recorded_request(served, monkeypatch):
+    run = bare_run(served, monkeypatch, transcribe=False)
+    tool(served, "inbox-drop", EMPTY_OLD)
+    assert run.quick_add() is True
+    assert tool(served, "show", "go-size").returncode == 0
+    assert run.quick_add() is False
+    assert run.inbox_left == {RECORDED}
+    assert RECORDED in [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]]
+    assert sum("left for a loop that transcribes" in line for line in run.lines) == 1
+
+
+def test_hear_files_a_request_before_the_pick_and_asks_again(served, monkeypatch):
+    run = bare_run(served, monkeypatch, transcribe=False)
+    asked = []
+    run.read_next = lambda *args: asked.append(args) or {"handle": "go-size", "inbox": [RECORDED]}
+    got = run.hear({"signal": "empty", "inbox": [EMPTY_OLD, TYPED, RECORDED]})
+    assert got == {"handle": "go-size", "inbox": [RECORDED]}
+    assert asked == [()]
+    # What is left is one this loop leaves: next time it asks nothing more.
+    run.inbox_left.add(RECORDED)
+    run.quick_add = lambda: pytest.fail("filed again")
+    assert run.hear({"signal": "empty", "inbox": [RECORDED]}) == {"signal": "empty", "inbox": [RECORDED]}

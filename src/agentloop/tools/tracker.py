@@ -79,6 +79,17 @@
                                                entry's address
     python tracker.py people                   the people the server keeps an account for, as
                                                JSON: [{"username", "name"}]
+    python tracker.py inbox [--fetch]          the quick-add requests waiting to be filed, as
+                                               JSON - each with its sounds marked for
+                                               transcription; with --fetch, fetched too
+    python tracker.py inbox-heard <added> <path> <text>
+                                               a transcript written under a sound in the request
+                                               of <added>, as heard writes one in a comment
+    python tracker.py take <added> <handle> <title> [--labels a,b] [--parent h] [--after a,b]
+                                               the request of <added> filed as an item - the
+                                               request's owner its owner, the request's text its
+                                               first comment - and taken off the list; as JSON
+    python tracker.py inbox-drop <added>       an empty request taken off the list
 
 A sound in a comment marked for transcription - ![transcribe](sounds/<doc>/<time>.webm), the
 page's box ticked on its player, as it is on a recording made there - holds its item back until
@@ -116,6 +127,12 @@ claiming at once cannot both have it. The press also records the account whose k
 draws that account's chip beside the model while the item is worked; release takes both out.
 An item for no one - its `for` column, `assignee`, empty - is then given that account, which
 release leaves: the item stays that bot's, and only its loops take it again.
+
+A quick-add request (item quick-add) is an entry of the template's Inbox list, keyed by its
+`added`: an `owner` and a `text`, which may hold a recording as a comment does. A loop files each
+as an item and takes it off the list (take); its sounds are transcribed into it first, so that a
+filing that fails is not paid for twice. The first comment of an item so filed names the request,
+and take refuses one already filed, so two loops cannot file it twice.
 
 A comment names an item as <#handle>, which the page draws as the item's chip; show adds the
 item's title after it - <#handle> (Its title) - so it reads without asking, and leaves code alone.
@@ -163,7 +180,9 @@ claim, release and work: it refuses anything else, or an item with open parts, a
 refuses finished to everyone.
 """
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -1163,7 +1182,10 @@ def next_item(t, args):
         {'unheard': [f['handle'] for _, f in q.unheard]} if q.unheard else {}) | (
         # And the questions answered by a click, for the loop to lift their asked flags before it
         # takes an item (`answered`) - on the signal too, since those items may be all there is.
-        {'answered': handles} if (handles := [h for h, _ in answered_by_click(t)]) else {})
+        {'answered': handles} if (handles := [h for h, _ in answered_by_click(t)]) else {}) | (
+        # And the quick-add requests waiting to be filed, or dropped (item quick-add), by their
+        # `added`, for the loop to file before it takes an item.
+        {'inbox': waiting} if (waiting := [f.get('added', '') for f in waiting_requests(t)]) else {})
     if q.signal:
         print(json.dumps({'signal': q.signal} | bot))
         return
@@ -1493,6 +1515,140 @@ def heard(t, args):
         sys.exit(f'the comments on {args.handle} moved while the transcript was written: the one at {where} '
                  'may not be the one meant - look at it')
     print(f'{args.handle}: transcript written under {args.path}, {len(transcript)} characters')
+
+
+INBOX = 'Inbox'
+# The first line of an item filed from a quick-add request, naming the request: what take reads to
+# refuse a request filed already.
+FROM_REQUEST = 'From the quick-add request of {added}, by {owner}:'
+
+
+def requests(t):
+    """The quick-add requests, as (first line, last line, fields), oldest first - none in a tracker
+    whose template declares no Inbox, or that holds the whole project itself."""
+    if t.header(INBOX) is None and not t.declares(INBOX):
+        return []
+    return sorted(t.entries(INBOX), key=lambda e: instant(e[2].get('added')) or datetime.max.replace(tzinfo=timezone.utc))
+
+
+def request_at(t, added):
+    """The fields of the request whose `added` is that moment, read now; it stops if there is none."""
+    at = instant(added)
+    if at is None:
+        sys.exit(f'{added} is no timestamp: give the `added` of the request, as tracker.py inbox lists it')
+    found = next((f for *_, f in requests(t) if instant(f.get('added')) == at), None)
+    if found is None:
+        sys.exit(f'no quick-add request of {added} - it may have been filed or taken back')
+    return found
+
+
+def request_address(t, f):
+    """A request's address: the list is keyed by `added`, as the request writes it."""
+    start = t.header(INBOX)
+    root = t.root() if start is None else t.root_of(start)
+    return f'{root}/{INBOX}/[{f.get("added")}]'
+
+
+# How long an empty request is left before it is dropped: its writer may still be at the editor
+# the request opened, and Save writes its text.
+EMPTY_REQUEST_HOURS = 24
+
+
+def empty_and_old(f):
+    """Whether a request says nothing and has said nothing for EMPTY_REQUEST_HOURS."""
+    at = instant(f.get('added'))
+    return (not f.get('text', '').strip() and at is not None
+            and (datetime.now(timezone.utc) - at).total_seconds() >= EMPTY_REQUEST_HOURS * 3600)
+
+
+def waiting_requests(t):
+    """The requests a loop has something to do with: those that say something, to file, and those
+    empty for long enough, to drop."""
+    return [f for *_, f in requests(t) if f.get('text', '').strip() or empty_and_old(f)]
+
+
+def inbox(t, args):
+    """For a loop: the quick-add requests it has something to do with, as one line of JSON, oldest
+    first - each with the sounds in its text marked for transcription, and with --fetch each of
+    those fetched as sounds fetches; `empty` on one to drop. With them, what the filing call is
+    told and its answer checked against: the open items, as {handle, title, labels, parent}, and
+    `taken`, every handle an item or a topic has or had."""
+    found = []
+    for f in waiting_requests(t):
+        sounds_ = [{'path': path} for path in unheard_sounds(f.get('text', ''))]
+        if args.fetch:
+            for s in sounds_:
+                here = fetched_sound(t, s['path'])
+                s['file'] = here.as_posix() if here else None
+        found.append({'added': f.get('added', ''), 'owner': f.get('owner', ''), 'text': f.get('text', ''),
+                      'empty': not f.get('text', '').strip(), 'sounds': sounds_})
+    answer = {'requests': found}
+    if any(not r['empty'] for r in found):
+        answer['items'] = [{k: f.get(k, '') for k in ('handle', 'title', 'labels', 'parent')} for *_, f in t.items()]
+        answer['taken'] = sorted(t.handles() | {f.get('handle') for *_, f in t.topics()} - {None, ''})
+    print(json.dumps(answer, ensure_ascii=False))
+
+
+def inbox_heard(t, args):
+    """A transcript written under a sound in a request's text, as heard writes one in a comment:
+    the request read again first, so a sound taken out meanwhile, or transcribed, is refused."""
+    transcript = unmentioning(text_of(args.text))
+    if not transcript:
+        sys.exit('a transcript with nothing in it')
+    f = request_at(t, args.added)
+    text = f.get('text', '')
+    waiting = [m for m in sounds_in(text) if m.group(3) == args.path and m.group(2).strip() == REQUESTED]
+    if not waiting:
+        sys.exit(f'the request of {args.added} holds no {args.path} marked for transcription')
+    t.server.set(t.name, f'{request_address(t, f)}/text', {'String': with_transcript(text, waiting[0], transcript)})
+    print(f'request of {args.added}: transcript written under {args.path}, {len(transcript)} characters')
+
+
+def filed_from(t, added):
+    """The open item filed from the request of `added` already, or None."""
+    at = instant(added)
+    line = re.compile(re.escape(FROM_REQUEST.split('{added}')[0]) + r'(\S+),')
+    for top, bottom, f in t.items():
+        for c in t.nested(top, bottom, TALK)[:1]:
+            m = line.match(c.get('body', ''))
+            if m and instant(m.group(1)) == at:
+                return f.get('handle')
+    return None
+
+
+def take(t, args):
+    """The request of <added> filed as an item, as file files one, and taken off the list. Its owner
+    is the request's, and it is not flagged auto: a person asked for it. Its first comment names the
+    request, then gives its whole text - a recording and its transcript as the page shows them. A
+    request filed already - by another loop, say - is taken off the list and nothing is filed. Prints
+    {"handle", "filed"} as JSON."""
+    f = request_at(t, args.added)
+    text = f.get('text', '').strip()
+    if not text:
+        sys.exit(f'the request of {args.added} says nothing: an empty one is dropped, not filed')
+    t.reload()
+    there = filed_from(t, args.added)
+    if there is None:
+        owner = f.get('owner') or None
+        note_ = FROM_REQUEST.format(added=f.get('added'), owner=owner or 'someone not signed in') + '\n\n' + text
+        given = argparse.Namespace(handle=args.handle, title=args.title, labels=args.labels, parent=args.parent,
+                                   after=args.after, points=1, ask=None, review=False, note=None)
+        # The note is given whole, past text_of: a request's text may begin with an @.
+        with contextlib.redirect_stdout(io.StringIO()):
+            file_in(t, given, owner=owner, auto=False)
+        add_comment(t, args.handle, note_, literal=True)
+    # Keyed by `added`, so the address cannot have gone stale.
+    t.server.call('POST', '/v1/remove', {'document': t.name, 'address': request_address(t, f)})
+    print(json.dumps({'handle': there or args.handle, 'filed': there is None}))
+
+
+def inbox_drop(t, args):
+    """An empty request taken off the list: one whose writer cancelled the editor it opened."""
+    f = request_at(t, args.added)
+    if f.get('text', '').strip():
+        sys.exit(f'the request of {args.added} says something: it is filed, not dropped')
+    t.server.call('POST', '/v1/remove', {'document': t.name, 'address': request_address(t, f)})
+    print(f'request of {args.added} dropped')
 
 
 def find_any(t, handle):
@@ -1973,7 +2129,7 @@ def owner_of(t, handle):
     return None
 
 
-def file_in(t, args, origin=None, into=False, owner=None):
+def file_in(t, args, origin=None, into=False, owner=None, auto=None):
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', args.handle):
         sys.exit('a handle is short, lower case: letters, digits, - and _')
     if args.handle in t.handles():
@@ -2012,7 +2168,9 @@ def file_in(t, args, origin=None, into=False, owner=None):
         fields['labels'] = quoted(', '.join(labels))
     # Filed by an agent of its own accord: the loop says so in the environment it runs sessions
     # in, so the flag is right whether or not the agent remembers it.
-    auto = bool(os.environ.get('AGENTIC_LOOP'))
+    # A quick-add request is a person's, not an agent's own accord: take says so (auto=False).
+    if auto is None:
+        auto = bool(os.environ.get('AGENTIC_LOOP'))
     flags = (['auto'] if auto else []) + (['asked'] if question else []) + ([REVIEW] if getattr(args, 'review', False) else [])
     if flags:
         fields['flags'] = quoted(', '.join(flags))
@@ -2404,6 +2562,11 @@ def main():
     p = command('heard'); p.add_argument('handle'); p.add_argument('at'); p.add_argument('path')
     p.add_argument('text')
     command('people')
+    p = command('inbox'); p.add_argument('--fetch', action='store_true')
+    p = command('inbox-heard'); p.add_argument('added'); p.add_argument('path'); p.add_argument('text')
+    p = command('take'); p.add_argument('added'); p.add_argument('handle'); p.add_argument('title')
+    p.add_argument('--labels'); p.add_argument('--parent'); p.add_argument('--after')
+    p = command('inbox-drop'); p.add_argument('added')
     command('projects')
     p = command('append'); p.add_argument('list'); p.add_argument('record')
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
@@ -2411,7 +2574,7 @@ def main():
     run = {'queue': queue, 'next': next_item, 'claim': claim, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
            'note': note, 'ask': ask, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
-           'append': append,
+           'append': append, 'inbox': inbox, 'inbox-heard': inbox_heard, 'take': take, 'inbox-drop': inbox_drop,
            'projects': lambda t, a: print('\n'.join(t.neighbours()))}[args.command]
     run(open_tracker(args.doc), args)
 
