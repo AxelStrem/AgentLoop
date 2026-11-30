@@ -155,6 +155,11 @@ pip install -e .[test]
 python -m pytest -q
 ```
 
+In the loop's container, the repository's `Brewfile` installs Homebrew's `pytest`, which runs the
+suite with nothing installed into the image's Python: `pytest -q` from the repository, or `pytest -q
+tests/test_<part>.py` for one part. It finds the package because `pyproject.toml` sets `pythonpath =
+["src"]`.
+
 The suite is kept small, and runs in seconds: it checks what would break an install or a loop
 outright. The package imports and each command starts; settings are read, written and refused where
 they are wrong; tracker.py reads a tracker and its project template from the files in
