@@ -63,7 +63,10 @@ Differences from the script, each deliberate:
 - With the run setting `push` on, each session's clones are pulled before it and its commit pushed
   after it (item git-sync, sync.py); the script never pushes. A push whose replay conflicts resumes
   the session with a prompt of its own, `merge`, and the loop stops if it is not resolved, saying
-  which repository and files, and what to do (item push-conflict). That
+  which repository and files, and what to do (item push-conflict). A pull that finds commits an
+  earlier push left local replays and pushes them before the session; a conflict there goes to a
+  session of its own on the item's model, `premerge`, before the item is claimed, and the loop
+  stops the same way if it is not resolved (item merge-conflicts). Either
   phase is a line of attempts.jsonl of kind `merge`, and no work record on the item. A commit's
   hash in attempts.jsonl is the one it was made with, before any replay.
 - A run has no limit on its items, and the queue none on the items flagged asked (item no-limits):
@@ -891,6 +894,8 @@ class Run:
         h = item["handle"]
         if kind == "merge":
             return self.merge_prompt(h)
+        if kind == "premerge":
+            return self.premerge_prompt(h)
         if kind == "resume":
             return self.resume_prompt(h)
         if from_:
@@ -976,9 +981,29 @@ class Run:
         """What a session is told when its commit conflicts with what was pushed since (item
         git-sync). The script has no such prompt: it never pushes."""
         c = self.conflict
-        files = ", ".join(c.files)
         return (
             f"Your work on {h} has been committed, but {c.upstream} has moved on since, and replaying the commit onto it to push it conflicts. "
+            + self.conflict_paragraph(c)
+        )
+
+    def premerge_prompt(self, h: str) -> str:
+        """What a session is told when, before the work on an item, replaying the commits an earlier
+        push left local conflicts with what was pushed since (item merge-conflicts). The script has
+        no such prompt: it never pulls."""
+        c = self.conflict
+        return (
+            f"Before work on {h} begins, in the tracker {self.tracker}, the repositories are brought up to date: "
+            f"{_slashes(c.repo)} has commits an earlier push left local, {c.upstream} has moved on since, and replaying them onto it conflicts. "
+            f"This session is only to resolve that conflict: do not work on {h} itself - that comes after, once the commits are pushed. "
+            + self.conflict_paragraph(c)
+        )
+
+    @staticmethod
+    def conflict_paragraph(c: sync.Conflict) -> str:
+        """Where a replay stopped at a conflict, and how a session is to resolve it - after the
+        session that made the commit, or before one."""
+        files = ", ".join(c.files)
+        return (
             f"The replay is stopped in a worktree of its own, {_slashes(c.worktree)}, of the repository {_slashes(c.repo)}, at the commit {c.commit}; "
             f"the files left conflicted there are: {files}. "
             "Resolve them in that worktree: edit each so that it keeps what both sides meant, with no conflict markers left, and check the result as the brief says if it can be checked there. "
@@ -1243,14 +1268,10 @@ class Run:
                          resume: bool, from_: str | None, resumed: Resume | None = None) -> bool:
         """Runs one session's work on an item, records it, and commits what it changed
         (`Complete-Session`). False when the loop has to stop: the session failed, a commit did, or
-        the agent found nothing on the project can be worked, or a pushed commit's conflict was
-        not resolved. `resumed` is the cut-off session it takes up again (item smart-resume): its
+        the agent found nothing on the project can be worked, or a conflict replaying commits
+        onto their upstream - before the session or after it - was not resolved. `resumed` is the cut-off session it takes up again (item smart-resume): its
         commit is reckoned from the snapshot taken before that one, so that what it changed is
         committed as the session's own."""
-        # Pulled before the snapshot, so that what the pull brings is not taken for the session's.
-        if self._s("push"):
-            sync.pull(self.repos, self.say)
-        before = resumed.before if resumed is not None else commits.snapshot(self.repos)
         self.commits = []
         self.went_on_from = from_
         self.suggested = None
@@ -1259,6 +1280,18 @@ class Run:
         # since which model that stands for is known only once the session says. The claim shows
         # it on the item too, as the agent at work.
         author = signature(route["model"], route)
+        # The session's variables: that author, and where an item it files into another project
+        # came from. Set before the pull, whose conflict a session of its own may resolve.
+        self.variables = session.session_variables(
+            author=author, scratch=self.scratch, tracker=self.tracker,
+            item=f"{Path(self.tracker).stem}:{item['handle']}", claude=self.worker.claude,
+            overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
+        )
+        # Pulled before the snapshot, so that what the pull brings is not taken for the session's,
+        # and before the claim, so that a pull that stops the loop leaves nothing claimed.
+        if self._s("push") and not self.pull(item, route):
+            return False
+        before = resumed.before if resumed is not None else commits.snapshot(self.repos)
         # Claimed once the snapshot is taken, and let go of before the commit.
         held = self.claim(item["handle"], author)
         if held is None:
@@ -1275,13 +1308,6 @@ class Run:
             "route": route, "session": session_id, "scratch": _slashes(self.scratch) if self.scratch else None,
             "started": self._now(), "resumes": self.resumes_of(resumed), "before": commits.snapshot_record(before),
         })
-        # The session's variables: that author, and where an item it files into another project
-        # came from.
-        self.variables = session.session_variables(
-            author=author, scratch=self.scratch, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item['handle']}", claude=self.worker.claude,
-            overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
-        )
         self.resuming = resumed
         try:
             final = self.run_phase(prompt_kind, item, route, session_id, resume, from_)
@@ -1373,11 +1399,37 @@ class Run:
         self.say(f"  {self.resume_command(session_id)}", "Yellow")
         return False
 
+    def pull(self, item: dict, route: dict) -> bool:
+        """The clones brought up to their upstreams before a session on an item, a conflict
+        replaying a clone's unpushed commits resolved by a session of its own on the item's model
+        (item merge-conflicts). False when the loop has to stop, before the item is claimed."""
+        # One session for every conflict of this pull: begun at the first, resumed at the next.
+        merger: list[str] = []
+
+        def resolve(conflict: sync.Conflict) -> str | None:
+            resume = bool(merger)
+            if not merger:
+                merger.append(str(uuid.uuid4()))
+            return self.resolve_conflict(conflict, item, route, merger[0], kind="premerge", resume=resume)
+
+        stopped = sync.pull(self.repos, self.worktrees, resolve, self.say, tries=self._s("pushTries"))
+        if stopped is None:
+            return True
+        if self.killed:
+            remove(self.kill_file)
+            self.say(f"Stopped at once, as asked, while the commits not yet pushed were replayed before {item['handle']}: they are left local.", "Yellow")
+        else:
+            for line in self.stopped_lines(stopped, item["handle"], before=True):
+                self.say(line, "Red")
+        if merger:
+            self.say(f"  {self.resume_command(merger[0])}", "Yellow")
+        return False
+
     @staticmethod
-    def stopped_lines(stopped: sync.Stopped, handle: str) -> list[str]:
-        """What the owner is told when a push stops the loop (item push-conflict): which
-        repository, which files, why, and what to do. The script has no such message: it never
-        pushes."""
+    def stopped_lines(stopped: sync.Stopped, handle: str, before: bool = False) -> list[str]:
+        """What the owner is told when a push stops the loop (item push-conflict), or a pull
+        before a session (`before`, item merge-conflicts): which repository, which files, why, and
+        what to do. The script has no such message: it never pushes."""
         repo = _slashes(stopped.repo)
         if stopped.files:
             files = ", ".join(stopped.files)
@@ -1386,15 +1438,24 @@ class Run:
         else:
             what = f"replaying its commits onto {stopped.upstream} could not be finished: {stopped.why}."
             fix = "resolve what it stops at"
+        if before:
+            left = f"The commits are left local, and {handle} is not begun."
+            # A replay that failed with no conflict had no session to carry on.
+            carry = " Or carry the session that tried to resolve it on with:" if stopped.files else " Then start the loop again."
+        else:
+            left = f"The commit is left local, and {handle} where the session left it."
+            carry = " Or carry the session on with:"
         return [
-            f"Stopping: {stopped.repo.name} could not be pushed - {what} The commit is left local, and {handle} where the session left it.",
+            f"Stopping: {stopped.repo.name} could not be pushed - {what} {left}",
             f"To finish it by hand, in {repo}: stash any changes of your own, git pull --rebase, {fix}, check the result as the brief says, "
-            "git add the files and git rebase --continue, then git push. Or carry the session on with:",
+            f"git add the files and git rebase --continue, then git push.{carry}",
         ]
 
-    def resolve_conflict(self, conflict: sync.Conflict, item: dict, route: dict, session_id: str) -> str | None:
-        """The session that made a commit resumed to resolve the conflict replaying it: None once
-        it did, or why not."""
+    def resolve_conflict(self, conflict: sync.Conflict, item: dict, route: dict, session_id: str,
+                         kind: str = "merge", resume: bool = True) -> str | None:
+        """A session resolving the conflict replaying a commit: None once it did, or why not. After
+        a session (`merge`), the session that made the commit, resumed; before one (`premerge`,
+        item merge-conflicts), a session of its own on the item's model."""
         # The session may change the item: what complete_session read of it is stale.
         self.last_shown = None
         self.say(f"  {conflict.repo.name}: replaying {conflict.commit} onto {conflict.upstream} conflicts in {', '.join(conflict.files)}; the session resolves it.", "Yellow")
@@ -1402,7 +1463,7 @@ class Run:
         before = {repo: commits.changed(repo) for repo in self.repos}
         made = self.commits
         try:
-            final = self.run_phase("merge", item, route, session_id, True, None)
+            final = self.run_phase(kind, item, route, session_id, resume, None)
         finally:
             self.conflict = None
         killed = self.killed or self._killed()

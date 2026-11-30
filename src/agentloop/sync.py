@@ -8,7 +8,11 @@ several machines work one project from one branch:
 - Before a session, `pull` fetches the branch's upstream and fast-forwards a clone that is only
   behind it, so the session starts from everyone's work. `git merge --ff-only` carries the owner's
   uncommitted changes along, and refuses - changing nothing - when one of them is in a file the
-  pull would change; the clone is then left as it is, and said so.
+  pull would change; the clone is then left as it is, and said so: the owner's work in progress is
+  no agent's to touch. A clone that has commits of its own its upstream has not - an earlier push
+  left them local - is replayed onto it and pushed there and then, as after a session (item
+  merge-conflicts): otherwise the session would start without everyone else's work, and the
+  conflict would only show at its push.
 - After the session's commit, `push` fetches again, replays the clone's own commits onto the
   upstream when it has moved on, and pushes, never with --force. A push refused because another
   loop pushed first is fetched and replayed again, `pushTries` times in all.
@@ -19,11 +23,12 @@ runs in a worktree of its own, detached, under the loop's folder, and the clone 
 result with `git reset --keep`, which changes only the files that differ between the two commits,
 and refuses, changing nothing, if one of them has local changes.
 
-A replay that conflicts is handed to `resolve`: the loop resumes the session that made the commit,
-which resolves the files in the worktree and says MERGED, or leaves them and says UNMERGED. The
-replay goes on only when it said MERGED and no conflict markers are left; otherwise it is aborted,
-the commit is left local, and the loop stops: `push` returns a `Stopped` that says which clone,
-which files and why, and the loop tells the owner what to do (item push-conflict).
+A replay that conflicts is handed to `resolve`: after a session, the loop resumes the session that
+made the commit; before one, it runs a session of its own on the item's model. It resolves the
+files in the worktree and says MERGED, or leaves them and says UNMERGED. The replay goes on only
+when it said MERGED and no conflict markers are left; otherwise it is aborted, the commit is left
+local, and the loop stops: `push` and `pull` return a `Stopped` that says which clone, which files
+and why, and the loop tells the owner what to do (item push-conflict).
 
 A fetch or push that fails on a GitHub remote in the form this machine does not sign in with,
 HTTPS or SSH, has the remote switched to the other form and is tried once more (gitauth.py).
@@ -162,9 +167,11 @@ def _plural(n: int, word: str) -> str:
 
 # Before a session
 
-def pull(repos: list[Path], say: Say, *, lock: Path | None = None) -> None:
-    """Each clone fast-forwarded to its upstream when it is only behind it. Nothing here stops the
-    loop: a clone that cannot be pulled is said so, and the session starts from what it has."""
+def pull(repos: list[Path], worktrees: Path, resolve: Resolve, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
+    """Each clone brought up to its upstream: fast-forwarded when it is only behind it, and its own
+    commits replayed onto it and pushed when both have moved on. None when the session can start -
+    a clone that cannot be fetched or fast-forwarded is said so, and the session starts from what
+    it has; what stopped it when a replay's conflict was not resolved, or a replay failed."""
     for repo in repos:
         up = upstream(repo)
         if up is None:
@@ -176,8 +183,12 @@ def pull(repos: list[Path], say: Say, *, lock: Path | None = None) -> None:
         if not behind:
             continue
         if ahead:
-            # Replayed onto the upstream once the session's commit is made, with it.
-            say(f"  {repo.name}: has {_plural(ahead, 'commit')} {up} has not, and {up} {_plural(behind, 'commit')} it has not; they are replayed onto it after the session.", "DarkYellow")
+            # An earlier push left these local. Replayed and pushed now, so that the session starts
+            # from everyone's work, with any conflict resolved before it rather than at its push.
+            say(f"  {repo.name}: has {_plural(ahead, 'commit')} {up} has not, and {up} {_plural(behind, 'commit')} it has not; they are replayed onto it before the session.", "DarkYellow")
+            stopped = _push_one(repo, up, worktrees / repo.name, resolve, say, max(1, tries), lock)
+            if stopped is not None:
+                return stopped
             continue
         with commits.commit_lock(lock):
             done = _git(repo, "merge", "-q", "--ff-only", "@{u}")
@@ -185,6 +196,7 @@ def pull(repos: list[Path], say: Say, *, lock: Path | None = None) -> None:
             say(f"  pulled in {repo.name}: {_plural(behind, 'commit')} from {up}", "DarkGreen")
         else:
             say(f"  {repo.name}: not pulled - changes here are in files {up} has changed since. They are left as they are.", "DarkYellow")
+    return None
 
 
 # After a session

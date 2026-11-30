@@ -633,7 +633,10 @@ fails leaves the loop for `serve` to start again as it starts.
 
 With `push` on (item git-sync), loops on several machines work one branch. Before each session the
 loop fetches each clone's upstream and fast-forwards a clone that is only behind it; a clone whose
-uncommitted changes are in files the pull would change is left as it is. After the session's
+uncommitted changes are in files the pull would change is left as it is. A clone that has commits
+of its own the upstream has not - an earlier push left them local - is replayed onto the upstream
+and pushed there and then, as after a session, so that the session starts from everyone's work
+(item merge-conflicts). After the session's
 commit it fetches again, replays the clone's commits onto the upstream if it has moved on, and
 pushes `HEAD` to the upstream's branch, never with `--force`; a push refused because another loop
 pushed first is fetched, replayed and tried again, `pushTries` times in all. A clone with no
@@ -643,8 +646,9 @@ clone has that the upstream has not, the owner's own included.
 The replay runs in a worktree of its own, `logs/<project>/loops/<loop>/sync/<repository>`, never in
 the clone's working tree, which may hold the owner's uncommitted work; the clone is then moved to
 its result with `git reset --keep`, which refuses, changing nothing, if a file it would change has
-local changes - the commits are then left local, and said so. A replay that conflicts resumes the
-session that made the commit, with a prompt of its own: it resolves the files in that worktree and
+local changes - the commits are then left local, and said so. A replay after a session that
+conflicts resumes the session that made the commit, with a prompt of its own; one before a session
+is given to a session of its own on the item's model, before the item is claimed. Either resolves the files in that worktree and
 ends with `MERGED: <how>`, or leaves them and ends with `UNMERGED: <why>`. Unresolved - or with
 conflict markers left, or anything changed in the clone itself - the replay is aborted, the commit
 left local, and the loop stops. A push that fails otherwise - the remote out of reach - leaves the
