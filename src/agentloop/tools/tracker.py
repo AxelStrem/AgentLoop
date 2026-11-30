@@ -1571,8 +1571,9 @@ def inbox(t, args):
     """For a loop: the quick-add requests it has something to do with, as one line of JSON, oldest
     first - each with the sounds in its text marked for transcription, and with --fetch each of
     those fetched as sounds fetches; `empty` on one to drop. With them, what the filing call is
-    told and its answer checked against: the open items, as {handle, title, labels, parent}, and
-    `taken`, every handle an item or a topic has or had."""
+    told and its answer checked against: the open items, as {handle, title, labels, milestones,
+    parent}; the project's milestones, as {tag: {name, title, about}}, as tag --json gives its tags;
+    and `taken`, every handle an item or a topic has or had."""
     found = []
     for f in waiting_requests(t):
         sounds_ = [{'path': path} for path in unheard_sounds(f.get('text', ''))]
@@ -1584,7 +1585,10 @@ def inbox(t, args):
                       'empty': not f.get('text', '').strip(), 'sounds': sounds_})
     answer = {'requests': found}
     if any(not r['empty'] for r in found):
-        answer['items'] = [{k: f.get(k, '') for k in ('handle', 'title', 'labels', 'parent')} for *_, f in t.items()]
+        answer['items'] = [{k: f.get(k, '') for k in ('handle', 'title', 'labels', 'milestones', 'parent')}
+                           for *_, f in t.items()]
+        answer['milestones'] = {k: {'name': n, 'title': ti, 'about': a}
+                                for k, (n, ti, a) in label_texts(t, 'Milestones').items()}
         answer['taken'] = sorted(t.handles() | {f.get('handle') for *_, f in t.topics()} - {None, ''})
     print(json.dumps(answer, ensure_ascii=False))
 
@@ -1631,7 +1635,8 @@ def take(t, args):
     if there is None:
         owner = f.get('owner') or None
         note_ = FROM_REQUEST.format(added=f.get('added'), owner=owner or 'someone not signed in') + '\n\n' + text
-        given = argparse.Namespace(handle=args.handle, title=args.title, labels=args.labels, parent=args.parent,
+        given = argparse.Namespace(handle=args.handle, title=args.title, labels=args.labels,
+                                   milestones=args.milestones, parent=args.parent,
                                    after=args.after, points=1, ask=None, review=False, note=None)
         # The note is given whole, past text_of: a request's text may begin with an @.
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1785,8 +1790,18 @@ def about(t, args):
 def tag_texts(t):
     """Each tag with its name and what the project says about it - its `About` text, empty if
     nothing is said."""
+    return {k: (name, about) for k, (name, _, about) in label_texts(t, 'Labels').items()}
+
+
+def label_texts(t, name):
+    """Each entry of a label list - Labels, or Milestones - as tag: (name, title, about): its name,
+    the line shown when a pointer rests on its chip, and its `About` text, empty where nothing is
+    said. Empty for a tracker whose template declares no such list, as an older one has no
+    Milestones."""
+    if t.header(name) is None and not t.declares(name):
+        return {}
     out = {}
-    for top, bottom, f in t.entries('Labels'):
+    for top, bottom, f in t.entries(name):
         block = t.block(top, bottom, 'div About')
         text = ''
         if block and block[0] != block[1]:
@@ -1795,15 +1810,15 @@ def tag_texts(t):
                 m = FIELD.match(line)
                 if m and m.group(1) == own and m.group(2) == 'about':
                     text = value_of(m.group(3))
-        out[f.get('tag')] = (f.get('name') or f.get('tag'), text.strip())
+        out[f.get('tag')] = (f.get('name') or f.get('tag'), (f.get('title') or '').strip(), text.strip())
     return out
 
 
 def tag(t, args):
-    texts = tag_texts(t)
     if args.json:
-        print(json.dumps({k: {'name': n, 'about': a} for k, (n, a) in texts.items()}))
+        print(json.dumps({k: {'name': n, 'title': ti, 'about': a} for k, (n, ti, a) in label_texts(t, 'Labels').items()}))
         return
+    texts = tag_texts(t)
     if not args.tag:
         for k, (name, text) in texts.items():
             print(f'{k:14} {name:20} {"says something - tracker.py tag " + k if text else ""}')
@@ -2138,6 +2153,12 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
     unknown = [l for l in labels if l not in t.labels()]
     if unknown:
         sys.exit(f'no such tag {", ".join(unknown)} in {t.project}; its tags are {", ".join(t.labels())}')
+    milestones = split(getattr(args, 'milestones', None))
+    known = list(label_texts(t, 'Milestones'))
+    unknown = [m for m in milestones if m not in known]
+    if unknown:
+        sys.exit(f'no such milestone {", ".join(unknown)} in {t.project}; '
+                 + (f'its milestones are {", ".join(known)}' if known else 'it has none'))
     after_ = [own_name(t, h) for h in split(args.after)]
     for h in after_ + ([args.parent] if args.parent else []):
         if not t.knows(h):
@@ -2166,6 +2187,8 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
         fields['after'] = quoted(', '.join(after_))
     if labels:
         fields['labels'] = quoted(', '.join(labels))
+    if milestones:
+        fields['milestones'] = quoted(', '.join(milestones))
     # Filed by an agent of its own accord: the loop says so in the environment it runs sessions
     # in, so the flag is right whether or not the agent remembers it.
     # A quick-add request is a person's, not an agent's own accord: take says so (auto=False).
@@ -2545,7 +2568,7 @@ def main():
     p = command('answered'); p.add_argument('handles', nargs='*')
     p = command('after'); p.add_argument('handle'); p.add_argument('handles', nargs='+')
     p = command('file'); p.add_argument('handle'); p.add_argument('title')
-    p.add_argument('--labels'); p.add_argument('--points', default=1); p.add_argument('--parent')
+    p.add_argument('--labels'); p.add_argument('--milestones'); p.add_argument('--points', default=1); p.add_argument('--parent')
     p.add_argument('--after'); p.add_argument('--note'); p.add_argument('--ask'); p.add_argument('--into')
     p.add_argument('--review', action='store_true',
                    help='flag it review: a person checks it at testing before it closes - with a --note saying what')
@@ -2565,7 +2588,7 @@ def main():
     p = command('inbox'); p.add_argument('--fetch', action='store_true')
     p = command('inbox-heard'); p.add_argument('added'); p.add_argument('path'); p.add_argument('text')
     p = command('take'); p.add_argument('added'); p.add_argument('handle'); p.add_argument('title')
-    p.add_argument('--labels'); p.add_argument('--parent'); p.add_argument('--after')
+    p.add_argument('--labels'); p.add_argument('--milestones'); p.add_argument('--parent'); p.add_argument('--after')
     p = command('inbox-drop'); p.add_argument('added')
     command('projects')
     p = command('append'); p.add_argument('list'); p.add_argument('record')

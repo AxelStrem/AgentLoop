@@ -1948,9 +1948,11 @@ class Run:
         labels = self.read_tracker("tag", "--json")
         if not isinstance(labels, dict):
             return "tracker.py could not list the project's tags"
+        milestones = (listed or {}).get("milestones") or {}
         route = self.routes["file"]
         prompt = voice.filing_prompt(description=self.project_def.description, labels=labels, items=items,
-                                     text=str(request.get("text") or ""), author=str(request.get("owner") or "someone"))
+                                     milestones=milestones, text=str(request.get("text") or ""),
+                                     author=str(request.get("owner") or "someone"))
         self.say(f"  The quick-add request of {added}: working out its item on {route_name(route)}", "Cyan")
         r = self._one_turn(prompt, route, folder, "quick-add", f"  The quick-add request of {added} waits")
         if r is None:
@@ -1963,12 +1965,14 @@ class Run:
             return f"the filing call failed ({(r.final or {}).get('subtype') or 'no result'})"
         try:
             item = voice.parse_filing(answer, taken=set((listed or {}).get("taken") or []), labels=set(labels),
-                                      open_items={str(i.get("handle")) for i in items})
+                                      milestones=set(milestones), open_items={str(i.get("handle")) for i in items})
         except ValueError as error:
             return f"the filing call answered badly: {error}"
         args = ["take", added, item["handle"], item["title"]]
         if item["labels"]:
             args += ["--labels", ",".join(item["labels"])]
+        if item["milestones"]:
+            args += ["--milestones", ",".join(item["milestones"])]
         if item["parent"]:
             args += ["--parent", item["parent"]]
         if item["after"]:

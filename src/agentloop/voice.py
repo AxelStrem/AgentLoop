@@ -346,8 +346,9 @@ def transcript_text(english: str) -> str:
 
 # What the loop does with a quick-add request (item quick-add): a request recorded is cleaned up as
 # a comment's voice message is, with nothing of an item around it, and then one one-turn call on the
-# `file` route works out the item it is - handle, title, labels, parent, what it waits on - which
-# tracker.py's take files.
+# `file` route works out the item it is - handle, title, tags, milestones, parent, what it waits on -
+# which tracker.py's take files. The call is given every tag and milestone with what the project says
+# of each (item quick-task-check): choosing them is its to do, and nobody's after it.
 
 REQUEST_CLEANUP_RULES = CLEANUP_RULES.replace(
     "A person recorded it in a comment on one of the items",
@@ -355,16 +356,19 @@ REQUEST_CLEANUP_RULES = CLEANUP_RULES.replace(
 
 FILING_RULES = """\
 You file a new item in a project's tracker from a request a person left in its quick-add box: a task told in free \
-words. Work out the item it is, from the project, its open items and its tags below:
+words. Work out the item it is, from the project, its open items, its tags and its milestones below:
 - handle: short, lower case, letters, digits, - and _, starting with a letter or a digit; saying what the item is, \
 as the project's handles do, and none an open item has.
 - title: one sentence saying what is to be done or what is wrong, as the project's titles do, in English.
-- labels: the tags of the parts it reaches, from the tags below only; none if no tag fits.
+- labels: choose yourself every tag that fits it - the parts of the project it reaches - going by what each tag \
+below says of itself; from those tags only, and none if no tag fits.
+- milestones: choose yourself the milestone it belongs to - usually one - going by what each milestone below says \
+of itself; from those milestones only, and none if none fits or the project has none.
 - parent: the open item it is a part of, if the request says or plainly means it is one; otherwise null.
 - after: the open items it cannot be worked before, if the request says so; otherwise none.
 
 Do not answer the request, plan it or say anything else. Answer with one JSON object alone, no code fence:
-{"handle": "...", "title": "...", "labels": ["..."], "parent": null, "after": []}"""
+{"handle": "...", "title": "...", "labels": ["..."], "milestones": ["..."], "parent": null, "after": []}"""
 
 
 def request_cleanup_prompt(*, description: str, people: list[dict], heard: dict, author: str, text: str) -> str:
@@ -381,21 +385,31 @@ def request_cleanup_prompt(*, description: str, people: list[dict], heard: dict,
     return "\n".join(parts)
 
 
-def filing_prompt(*, description: str, labels: dict, items: list[dict], text: str, author: str) -> str:
+def _label_lines(labels: dict) -> list[str]:
+    """A tag or a milestone a line: its handle, its name, then what the project says of it - the
+    line its chip shows and its About text, each folded onto the one line."""
+    lines = []
+    for tag, said in labels.items():
+        said = said or {}
+        told = [" ".join(str(said.get(k) or "").split()) for k in ("title", "about")]
+        told = [t for i, t in enumerate(told) if t and t not in told[:i]]
+        lines.append(f"- {tag} ({said.get('name') or tag})" + (f": {' - '.join(told)}" if told else ""))
+    return lines
+
+
+def filing_prompt(*, description: str, labels: dict, items: list[dict], text: str, author: str,
+                  milestones: dict | None = None) -> str:
     """The prompt of the call that works out the item a request is. `labels` is tracker.py tag
-    --json's answer, `items` the open items as {handle, title, labels, parent}, and `text` the
-    request's own, its transcripts in it."""
+    --json's answer and `milestones` inbox's of the same shape, `items` the open items as {handle,
+    title, labels, milestones, parent}, and `text` the request's own, its transcripts in it."""
     parts = [FILING_RULES, "", "## The project", "", description.strip() or "(no description)", "", "## Its tags", ""]
-    if labels:
-        for tag, said in labels.items():
-            about = " ".join(str((said or {}).get("about") or "").split())
-            parts.append(f"- {tag} ({(said or {}).get('name') or tag})" + (f": {about}" if about else ""))
-    else:
-        parts.append("The project has no tags.")
-    parts += ["", "## Its open items (handle | title | labels | parent)", ""]
+    parts += _label_lines(labels) if labels else ["The project has no tags."]
+    parts += ["", "## Its milestones", ""]
+    parts += _label_lines(milestones) if milestones else ["The project has no milestones."]
+    parts += ["", "## Its open items (handle | title | labels | milestones | parent)", ""]
     if items:
-        parts += [f"- {i.get('handle')} | {i.get('title', '')} | {i.get('labels') or '-'} | {i.get('parent') or '-'}"
-                  for i in items]
+        parts += [f"- {i.get('handle')} | {i.get('title', '')} | {i.get('labels') or '-'} | {i.get('milestones') or '-'}"
+                  f" | {i.get('parent') or '-'}" for i in items]
     else:
         parts.append("It has none.")
     parts += ["", f"## The request, by {author}", "", text.strip(), ""]
@@ -405,8 +419,9 @@ def filing_prompt(*, description: str, labels: dict, items: list[dict], text: st
 HANDLE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
-def parse_filing(answer: str, *, taken: set[str], labels: set[str], open_items: set[str]) -> dict:
-    """The filing call's answer, checked: {handle, title, labels, parent, after}. `taken` is every
+def parse_filing(answer: str, *, taken: set[str], labels: set[str], open_items: set[str],
+                 milestones: set[str] = frozenset()) -> dict:
+    """The filing call's answer, checked: {handle, title, labels, milestones, parent, after}. `taken` is every
     handle the tracker has or had, `open_items` the open items' handles; a handle taken is given a
     number, `-2` and on, until it is free. A ValueError says what is
     wrong with it, naming none of the request's words."""
@@ -448,6 +463,10 @@ def parse_filing(answer: str, *, taken: set[str], labels: set[str], open_items: 
     unknown = [t for t in tags if t not in labels]
     if unknown:
         raise ValueError(f"it gave tags the project has not: {', '.join(unknown)}")
+    marks = names("milestones")
+    unknown = [m for m in marks if m not in milestones]
+    if unknown:
+        raise ValueError(f"it gave milestones the project has not: {', '.join(unknown)}")
     after = names("after")
     closed = [h for h in after if h not in open_items]
     if closed:
@@ -457,4 +476,5 @@ def parse_filing(answer: str, *, taken: set[str], labels: set[str], open_items: 
         raise ValueError("the parent it gave is no open item")
     if parent is not None and parent in after:
         raise ValueError("it gave its parent as an item it waits on")
-    return {"handle": handle, "title": title.strip(), "labels": tags, "parent": parent, "after": after}
+    return {"handle": handle, "title": title.strip(), "labels": tags, "milestones": marks, "parent": parent,
+            "after": after}

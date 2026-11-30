@@ -80,15 +80,18 @@ a loop looks for an item to take, it first deals with one request, the oldest:
    then the clean-up call on the `voice` route, as for a comment, but with only the project and the
    request to go on. `tracker.py inbox-heard` writes the result under the recording in the request
    itself, so a filing call that fails later does not pay for the transcription again. A loop
-   with `transcribe` off leaves such a request for a loop that transcribes, and files the typed
-   ones.
+   with `transcribe` off leaves such a request where it is, says so once, and goes on to the
+   requests after it: the typed ones are filed and taken off the list, the recorded ones wait for a
+   loop that transcribes.
 2. A one-turn Claude call with no tools, on the `file` route (sonnet/medium unless the settings say
-   otherwise), is given the project's description, its tags and what each says, its open items
-   (handle, title, labels, parent) and the request. It answers with the item as JSON: handle,
-   title, labels, parent, and what it waits on. The answer is checked: a handle that is taken gets
-   `-2` and on, labels must be the project's own, and the parent and what it waits on must be
+   otherwise), is given the project's description, every tag and every milestone with what the
+   project says of each (the line its chip shows and its About text), its open items (handle,
+   title, labels, milestones, parent) and the request. It is told to choose the tags and the
+   milestone that fit itself. It answers with the item as JSON: handle, title, labels, milestones,
+   parent, and what it waits on. The answer is checked: a handle that is taken gets `-2` and on,
+   labels and milestones must be the project's own, and the parent and what it waits on must be
    open items.
-3. `tracker.py take` files the item. Its owner is the request's, it is not flagged `auto`, and its
+3. `tracker.py take` files the item, with its tags and milestones. Its owner is the request's, it is not flagged `auto`, and its
    first comment names the request and then gives its whole text, with any recording and its
    transcript as the page shows them. The request is then taken off the list. A request that an
    open item already names was filed by another loop, and is only taken off.

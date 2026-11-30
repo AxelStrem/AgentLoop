@@ -54,6 +54,20 @@ TRACKER = r'''<projects/project_template.os/project> project (label="Proj") {
         - {
             - tag = "ui"
             - name = "UI"
+            - title = "The page"
+            div About {
+                - about = "The local web page and what it draws."
+            }
+        }
+    }
+    - Milestones {
+        - {
+            - tag = "v1"
+            - name = "First release"
+            - title = "What the first release holds"
+            div About {
+                - about = "Everything a first user needs."
+            }
         }
     }
     - Inbox {
@@ -79,15 +93,18 @@ TRACKER = r'''<projects/project_template.os/project> project (label="Proj") {
 
 # The parser of the filing call's answer
 
-def parse(answer, taken=("alpha", "button"), labels=("core", "ui"), open_items=("alpha",)):
-    return voice.parse_filing(answer, taken=set(taken), labels=set(labels), open_items=set(open_items))
+def parse(answer, taken=("alpha", "button"), labels=("core", "ui"), open_items=("alpha",), milestones=("v1",)):
+    return voice.parse_filing(answer, taken=set(taken), labels=set(labels), open_items=set(open_items),
+                              milestones=set(milestones))
 
 
 def test_a_good_answer_is_read_fenced_or_not():
     plain = parse('{"handle": "go-size", "title": "Make the go button bigger", "labels": ["ui"], "parent": "alpha", "after": []}')
-    assert plain == {"handle": "go-size", "title": "Make the go button bigger", "labels": ["ui"], "parent": "alpha", "after": []}
-    fenced = parse('Here:\n```json\n{"handle": "go-size", "title": "T", "labels": "ui, core", "parent": null}\n```')
-    assert fenced["labels"] == ["ui", "core"] and fenced["parent"] is None and fenced["after"] == []
+    assert plain == {"handle": "go-size", "title": "Make the go button bigger", "labels": ["ui"], "milestones": [],
+                     "parent": "alpha", "after": []}
+    fenced = parse('Here:\n```json\n{"handle": "go-size", "title": "T", "labels": "ui, core", "milestones": "v1", "parent": null}\n```')
+    assert fenced["labels"] == ["ui", "core"] and fenced["milestones"] == ["v1"]
+    assert fenced["parent"] is None and fenced["after"] == []
 
 
 def test_a_taken_handle_is_numbered_until_it_is_free():
@@ -101,6 +118,8 @@ def test_a_taken_handle_is_numbered_until_it_is_free():
     ('{"handle": "Not A Handle", "title": "T"}', "handle"),
     ('{"handle": "x", "title": ""}', "title"),
     ('{"handle": "x", "title": "T", "labels": ["nope"]}', "tags the project has not: nope"),
+    ('{"handle": "x", "title": "T", "milestones": ["v9"]}', "milestones the project has not: v9"),
+    ('{"handle": "x", "title": "T", "milestones": 3}', "not a list"),
     ('{"handle": "x", "title": "T", "parent": "button"}', "parent"),
     ('{"handle": "x", "title": "T", "after": ["button"]}', "not open: button"),
     ('{"handle": "x", "title": "T", "labels": 3}', "not a list"),
@@ -110,13 +129,27 @@ def test_a_bad_answer_is_refused_saying_why(answer, why):
         parse(answer)
 
 
-def test_the_filing_prompt_gives_the_tags_the_items_and_the_request():
-    prompt = voice.filing_prompt(description="A project.", labels={"ui": {"name": "UI", "about": "The page."}},
-                                 items=[{"handle": "alpha", "title": "The first", "labels": "core", "parent": ""}],
+def test_the_filing_prompt_gives_the_tags_the_milestones_the_items_and_the_request():
+    prompt = voice.filing_prompt(description="A project.",
+                                 labels={"ui": {"name": "UI", "title": "The page", "about": "What it\n draws."},
+                                         "core": {"name": "core", "about": ""}},
+                                 milestones={"v1": {"name": "First release", "title": "", "about": "All a user needs."}},
+                                 items=[{"handle": "alpha", "title": "The first", "labels": "core", "milestones": "v1",
+                                         "parent": ""}],
                                  text="Make it bigger", author="owner")
-    assert "- ui (UI): The page." in prompt
-    assert "- alpha | The first | core | -" in prompt
+    assert "- ui (UI): The page - What it draws." in prompt
+    assert "- core (core)\n" in prompt
+    assert "## Its milestones\n\n- v1 (First release): All a user needs." in prompt
+    # The model is told to choose both itself, and how to answer with them.
+    assert "milestones: choose yourself" in prompt and "labels: choose yourself" in prompt
+    assert '"milestones": ["..."]' in prompt
+    assert "- alpha | The first | core | v1 | -" in prompt
     assert prompt.rstrip().endswith("Make it bigger")
+
+
+def test_the_filing_prompt_says_when_there_are_no_milestones():
+    prompt = voice.filing_prompt(description="", labels={}, items=[], text="Do it", author="owner")
+    assert "The project has no tags." in prompt and "The project has no milestones." in prompt
 
 
 # A tracker on overseer-server
@@ -194,18 +227,22 @@ def test_inbox_lists_what_waits_and_next_names_it(served):
     recorded = listed["requests"][2]
     assert recorded["sounds"][0]["path"] == SOUND and Path(recorded["sounds"][0]["file"]).is_file()
     assert listed["requests"][0]["empty"] is True
-    assert {"handle": "alpha", "title": "The first item", "labels": "core", "parent": ""} in listed["items"]
+    assert {"handle": "alpha", "title": "The first item", "labels": "core", "milestones": "", "parent": ""} in listed["items"]
+    assert listed["milestones"] == {"v1": {"name": "First release", "title": "What the first release holds",
+                                           "about": "Everything a first user needs."}}
     assert {"alpha", "button"} <= set(listed["taken"])
     nxt = json.loads(tool(served, "next").stdout)
     assert nxt["inbox"] == [EMPTY_OLD, TYPED, RECORDED]
 
 
 def test_take_files_the_item_with_the_request_and_takes_it_off(served):
-    done = tool(served, "take", TYPED, "go-size", "The go button is bigger", "--labels", "ui", "--parent", "alpha")
+    done = tool(served, "take", TYPED, "go-size", "The go button is bigger", "--labels", "ui", "--milestones", "v1",
+                "--parent", "alpha")
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == {"handle": "go-size", "filed": True}
     item = shown(served, "go-size")
     assert item["owner"] == "owner" and item["parent"] == "alpha" and item["labels"] == "ui"
+    assert item["milestones"] == "v1"
     assert "auto" not in (item.get("flags") or "")
     body = item["comments"][0]["body"]
     assert body == f'From the quick-add request of {TYPED}, by owner:\n\nMake the "go" button\nbigger'
@@ -239,6 +276,8 @@ def test_take_refuses_what_file_refuses_and_leaves_the_request(served):
     assert done.returncode != 0 and "taken" in done.stderr
     done = tool(served, "take", TYPED, "fresh", "Fresh", "--labels", "nope")
     assert done.returncode != 0 and "no such tag" in done.stderr
+    done = tool(served, "take", TYPED, "fresh", "Fresh", "--milestones", "v9")
+    assert done.returncode != 0 and "no such milestone v9" in done.stderr and "v1" in done.stderr
     assert TYPED in [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]]
 
 
@@ -278,7 +317,8 @@ def answered(text: str) -> session.SessionResult:
                                  rate={"status": "allowed"}, model="claude-sonnet-5-5")
 
 
-FILING = {TYPED: '{"handle": "go-size", "title": "The go button is bigger", "labels": ["ui"], "parent": "alpha"}',
+FILING = {TYPED: '{"handle": "go-size", "title": "The go button is bigger", "labels": ["ui"], "milestones": ["v1"], '
+                 '"parent": "alpha"}',
           RECORDED: '{"handle": "spoken", "title": "A spoken request", "labels": [], "parent": null}'}
 
 
@@ -340,9 +380,12 @@ def test_the_loop_drops_the_old_empty_request_then_files_one_a_pass(served, monk
     assert run.quick_add() is True
     item = shown(served, "go-size")
     assert item["title"] == "The go button is bigger" and item["owner"] == "owner" and item["parent"] == "alpha"
+    assert item["labels"] == "ui" and item["milestones"] == "v1"
     assert item["comments"][0]["body"].endswith('Make the "go" button\nbigger')
     assert [w["kind"] for w in item.get("work") or []] == ["file"]
-    assert len(run.prompts) == 1 and "- ui (UI)" in run.prompts[0] and "- alpha | The first item" in run.prompts[0]
+    assert len(run.prompts) == 1 and "- alpha | The first item" in run.prompts[0]
+    assert "- ui (UI): The page - The local web page and what it draws." in run.prompts[0]
+    assert "- v1 (First release): What the first release holds - Everything a first user needs." in run.prompts[0]
     # The recorded one: transcribed, cleaned up, written into it, then filed with the transcript.
     assert run.quick_add() is True
     spoken = shown(served, "spoken")
@@ -376,6 +419,27 @@ def test_a_loop_that_does_not_transcribe_leaves_the_recorded_request(served, mon
     assert run.inbox_left == {RECORDED}
     assert RECORDED in [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]]
     assert sum("left for a loop that transcribes" in line for line in run.lines) == 1
+
+
+def test_a_recorded_request_ahead_of_a_typed_one_does_not_hold_it_up(served, monkeypatch):
+    # A request with a recording older than the typed one: a loop that does not transcribe passes
+    # over it, and files the typed one all the same.
+    earlier = "2026-11-29T09:00:00+00:00"
+    text = served.doc.read_text(encoding="utf-8")
+    text = text.replace('    - Inbox {\n', '    - Inbox {\n        - {\n            - added = "' + earlier + '"\n'
+                        '            - owner = "owner"\n            - text = "Also this ![transcribe](' + SOUND + ')"\n'
+                        '        }\n', 1)
+    served.doc.write_text(text, encoding="utf-8")
+    time.sleep(0.3)
+    run = bare_run(served, monkeypatch, transcribe=False)
+    tool(served, "inbox-drop", EMPTY_OLD)
+    assert [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]] == [earlier, TYPED, RECORDED]
+    assert run.quick_add() is True
+    assert tool(served, "show", "go-size").returncode == 0
+    assert run.quick_add() is False
+    assert run.inbox_left == {earlier, RECORDED}
+    assert [r["added"] for r in json.loads(tool(served, "inbox").stdout)["requests"]] == [earlier, RECORDED]
+    assert all(p.startswith(voice.FILING_RULES) for p in run.prompts) and len(run.prompts) == 1
 
 
 def test_hear_files_a_request_before_the_pick_and_asks_again(served, monkeypatch):
