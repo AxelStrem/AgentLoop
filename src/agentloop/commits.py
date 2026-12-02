@@ -150,7 +150,11 @@ def changed(repo: Path) -> dict[str, str]:
         if len(entry) < 4:
             continue
         if "R" in entry[:2] or "C" in entry[:2]:
-            k += 1   # a rename is followed by the name it had
+            # Followed by the name it had. A rename's old name is a file taken away, and is the
+            # session's to commit with the new one - or the old file stays in the commit beside it.
+            if "R" in entry[:2] and k < len(entries) and entries[k] and not (repo / entries[k]).is_file():
+                found[entries[k]] = "gone"
+            k += 1
         path = entry[3:]
         full = repo / path
         found[path] = hashlib.sha1(full.read_bytes()).hexdigest().upper() if full.is_file() else "gone"
@@ -297,7 +301,13 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                 result.ok = False
                 return result
             concluding = _concluding(repo)
-            _git(repo, "add", "--", *mine)
+            # Only what is still there: git refuses the whole add for one path gone from both the
+            # folder and the index - a file taken away with `git rm` or `git mv` - and the new
+            # files beside it are then unknown to the commit. A gone one needs no adding; the
+            # commit takes it as it stands.
+            there = [path for path in mine if (repo / path).exists()]
+            if there:
+                _git(repo, "add", "--", *there)
             if concluding:
                 # git commits a merge or cherry-pick whole, never some of its files. A session's
                 # own is all its own: git begins one only on an index that matches HEAD, so the

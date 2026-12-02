@@ -59,6 +59,25 @@ def test_only_the_sessions_own_files_are_committed(tmp_path, lock):
     assert [c["repo"] for c in result.commits] == ["repo"]
 
 
+def test_files_taken_away_with_git_rm_and_git_mv_are_committed_with_the_new_ones(tmp_path, lock):
+    # A session that removes and moves files through git leaves the old names in neither the
+    # folder nor the index: adding them was refused, and the new files beside them went with it.
+    repo = make_repo(tmp_path / "repo", {"bg/old.gd": "old\n", "bg/tiles/tile.gd": "tile\n", "keep.txt": "keep\n"})
+    (repo / "staged.txt").write_text("staged by the owner\n")
+    git(repo, "add", "staged.txt")
+    before = commits.snapshot([repo], lock=lock)
+
+    git(repo, "rm", "-q", "bg/old.gd")
+    (repo / "bg" / "themes").mkdir()
+    git(repo, "mv", "bg/tiles/tile.gd", "bg/themes/tile.gd")
+    (repo / "bg" / "director.gd").write_text("new\n")
+    result = commits.commit_session(before, "item: what changed", [repo], lock=lock)
+
+    assert result.ok, result.said
+    assert sorted(committed(repo)) == ["bg/director.gd", "bg/old.gd", "bg/themes/tile.gd", "bg/tiles/tile.gd"]
+    assert git(repo, "status", "--porcelain") == "A  staged.txt\n"
+
+
 def test_a_file_changed_before_and_left_as_it_was_says_nothing(tmp_path, lock):
     repo = make_repo(tmp_path / "repo")
     (repo / "README.md").write_text("owner's\n")
