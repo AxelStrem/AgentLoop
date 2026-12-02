@@ -537,14 +537,33 @@ class Tracker:
                     return m.group(1)
         sys.exit(f'no top-level node above line {at + 1} of {self.path.name}')
 
+    def root_line(self, required=True):
+        """The index of the root's line - `<projects/project_template.os/project> project (...) {` -
+        the first line at column 0 that is not blank, a comment or a closing brace, past any
+        top-level `context <name> { ... }` a document may set before its root, as a backdrop's
+        theme (item trackerbase). None for a document with no root, unless `required`."""
+        i = 0
+        while i < len(self.lines):
+            line = self.lines[i]
+            if not line or line[0].isspace() or line.startswith(('//', '}')):
+                i += 1
+                continue
+            if re.match(r'context\s', line):
+                opens = line.rstrip().endswith('{')
+                if opens:
+                    i = next((k for k in range(i + 1, len(self.lines)) if self.lines[k].rstrip() == '}'),
+                             len(self.lines))
+                i += 1
+                continue
+            return i
+        if not required:
+            return None
+        sys.exit(f'no top-level node in {self.path.name}')
+
     def root(self):
         """The name of the document's top-level node - `project` - where a list the document has not
         written yet is addressed from."""
-        first = next((i for i, l in enumerate(self.lines)
-                      if l and not l[0].isspace() and not l.startswith(('//', '}'))), None)
-        if first is None:
-            sys.exit(f'no top-level node in {self.path.name}')
-        return self.root_of(first)
+        return self.root_of(self.root_line())
 
     def address_at(self, top):
         """The address of the entry whose first line is `top`: `project/Items/[parser]`."""
@@ -661,7 +680,8 @@ class Tracker:
         """The file of the template this tracker inherits - `projects/project_template.os`, from its
         root `<projects/project_template.os/project> project (...) {` - or None if it holds the
         whole project itself."""
-        line = next((l.strip() for l in self.lines if l.strip() and not l.strip().startswith('//')), '')
+        at = self.root_line(required=False)
+        line = self.lines[at] if at is not None else ''
         m = re.match(r'<([^<>]+?\.os)/[^<>]*>', line)
         return m.group(1) if m else None
 
@@ -1778,7 +1798,7 @@ def about(t, args):
         # Inheriting the project template, the tracker sets the root's field: `- description = "..."`
         # one level in from the root. Not set, it says nothing - not the template's placeholder.
         # A `text description` further down is some other template's, as a feature list's is.
-        root = next(l for l in t.lines if l.strip() and not l.strip().startswith('//'))
+        root = t.lines[t.root_line()]
         line = next((l for l in t.lines if l.startswith(indent_of(root) + '    - description = ')), None)
     else:
         line = next((l for l in t.lines if l.lstrip().startswith('text description (')), None)

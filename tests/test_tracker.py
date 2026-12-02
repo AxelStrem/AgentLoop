@@ -343,6 +343,30 @@ def test_a_tracker_whose_template_has_neither_list_still_reads(capsys):
         tracker.show(t, Namespace(handle="nowhere", json=False, doc=DOC))
 
 
+# Item trackerbase: a top-level `context` - a backdrop's theme - may come before the root.
+THEMED = 'context theme {\n    icon backdrop = "drum"\n    div look {\n        - colour = "#123"\n    }\n}\ncontext quiet { }\n'
+
+
+def test_a_context_before_the_root_still_finds_the_template_and_the_root(server, capsys):
+    text = server.texts[DOC]
+    first, rest = text.split("\n", 1)
+    server.texts[DOC] = first + "\n" + THEMED + rest
+    t = tracker.Tracker(DOC, server)
+    assert t.base() == "projects/project_template.os"
+    assert t.root() == "project"
+    assert t.stages()[:3] == ["filed", "planning", "ready"]
+    tracker.about(t, Namespace(doc=DOC))
+    assert capsys.readouterr().out.strip() == "A project for tests."
+
+
+def test_a_document_of_contexts_alone_has_no_root(server):
+    server.texts[DOC] = THEMED
+    t = tracker.Tracker(DOC, server)
+    assert t.base() is None
+    with pytest.raises(SystemExit, match="no top-level node"):
+        t.root()
+
+
 # Item md-controls-agents: a question asked with controls is answered by a click in it, and the
 # loop takes the asked flag off once everything in it is decided by someone other than its author.
 CHOSEN = "Which way?\n\n- ( ) **A** - by hand\n- (x) **B** - the loop (recommended) <@owner>\n- ( ) **C** - the template\n\nAnything else in words."
