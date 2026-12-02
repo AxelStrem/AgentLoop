@@ -77,6 +77,11 @@ Differences from the script, each deliberate:
   in a session - until the window resets or going on past it is approved (`_pause`). The script
   has none; its `-StopAtWeeklyUse` (`Test-WeekUsed`) stopped the loop at a share of the week, and
   is retired here: a worker's weekly limit pauses its loops there instead.
+- A loop's worker may be `auto` (item auto-worker-choice, choose.py): the run picks one of the
+  workers before each item it takes afresh, by the usage each account has left and the other loops
+  at work, and waits only when every one is blocked (`_choose`). A triage's build, an item gone on
+  to in the same session, and a cut-off session taken up stay on the worker their session ran on.
+  Every run says in auto.json which worker it is on. The script runs on one account.
 - With the run setting `transcribe` naming an engine, the voice messages that hold items back are
   transcribed before an item is taken, and in the idle wait as the tracker changes (item
   voice-loop, `hear`) - before the build a triage goes on to and the item a session goes on to as
@@ -138,7 +143,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
-from agentloop import accounts, brew, build, colours, commits, config, definition, session, setup, sync, tools, usage, voice, watch
+from agentloop import accounts, brew, build, choose, colours, commits, config, definition, session, setup, sync, tools, usage, voice, watch
 
 # The pause between clean iterations, in seconds.
 COOLDOWN = 5
@@ -543,6 +548,11 @@ class Resume:
 class Run:
     """One loop on one project, as one run of run-agent-loop.ps1 is."""
 
+    # Whether the loop's worker is `auto`, and whether it says in auto.json which worker it is on
+    # (item auto-worker-choice): both set as a run is made, and off for one a test builds bare.
+    auto = False
+    choosing = False
+
     def __init__(
         self,
         machine: config.Machine,
@@ -576,15 +586,22 @@ class Run:
         self.machine = machine
         self.loop = loop
         worker_name = worker or loop.worker
-        found = machine.settings.worker(worker_name)
+        # An auto loop picks its worker before each item it takes afresh (item auto-worker-choice);
+        # until its first pick it is on the worker it reaches its tracker as.
+        self.auto = worker_name == config.AUTO
+        self.choosing = True
+        found = config.loop_worker(machine.settings, loop, worker_name)
         if found is None:
+            if self.auto:
+                raise LoopError("The loop's worker is auto, but no worker names an Overseer server to reach its tracker with.")
             raise LoopError(f'No worker named "{worker_name}" in the settings.')
         self.worker = found
         self.project = loop.project
         # A token or key the worker names that is not set is refused at the start, not by the
         # first session after a triage's worth of waiting (item claude-container).
         try:
-            session.sign_in_variables(found.sign_in)
+            if not self.auto:
+                session.sign_in_variables(found.sign_in)
         except session.SessionError as error:
             raise LoopError(str(error)) from None
 
@@ -1307,6 +1324,9 @@ class Run:
             "item": item["handle"], "stage": item.get("stage"), "kind": kind, "promptKind": prompt_kind,
             "route": route, "session": session_id, "scratch": _slashes(self.scratch) if self.scratch else None,
             "started": self._now(), "resumes": self.resumes_of(resumed), "before": commits.snapshot_record(before),
+            # The worker the session is on: an auto loop takes it up on the same, whose folder
+            # holds its transcript.
+            "worker": self.worker.name,
         })
         self.resuming = resumed
         try:
@@ -2043,7 +2063,7 @@ class Run:
             self._beside_others(lock.others)
             self.lock = lock
             self.status = {}
-            self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, state="running", pid=os.getpid(),
+            self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, auto=self.auto, state="running", pid=os.getpid(),
                          started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0,
                          usage=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
                          transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(), unheard=0, voiceProblem=None, quickAddProblem=None,
@@ -2069,6 +2089,7 @@ class Run:
                 for handle in sorted(self.claimed):
                     self.release(handle)
                 remove(self.state_file)
+                self._leave_choice()
                 self._status(state="stopped" if code == 0 and not error else "failed", ended=self._now(),
                              exit=None if error else code, error=error, killed=self.killed, until=None, limit=None,
                              item=None, title=None, kind=None, session=None, endedBy=self._ended_by(code, error))
@@ -2175,6 +2196,12 @@ class Run:
                         status = ended
                         break
                     self._begin_again()
+                    # The usage of every account may have changed in it too: an auto loop picks
+                    # again, keeping the worker it has when none is free now.
+                    if self.auto:
+                        self._choose(wait=False)
+                    else:
+                        self._note_choice(busy=True)
                 # A kill while a voice message waited out a usage limit: no item is taken after it.
                 if self._killed():
                     remove(self.kill_file)
@@ -2324,6 +2351,8 @@ class Run:
 
         self.say(f" Nothing to work: looking again every {figure(self._s('autoStartMinutes'))} minutes, and as the tracker changes.", "Cyan")
         self._status(item=None, title=None, kind=None, session=None, watching=False)
+        # Waiting for work does not count as being at work on the account (choose.py).
+        self._note_choice(busy=False)
         look_at = wait()
         failing = False
         heard: list[str] = []
@@ -2727,6 +2756,12 @@ class Run:
             self.say(" interrupted.json does not say which session was cut off, and is let go of.", "DarkYellow")
             remove(self.interrupted_file)
             return None
+        if self.auto and record.get("worker") and record["worker"] != self.worker.name:
+            on = self._settings_now().worker(str(record["worker"]))
+            if on is not None:
+                self.say(f" Auto: back on {on.name}, which the cut-off session on {handle} ran on.", "Cyan")
+                self._take_worker(on)
+                self._note_choice(busy=True)
         now = self.read_tracker("show", handle, "--json")
         if now is None:
             self.say(f" A session on {handle} was cut off before its commit, but tracker.py cannot read the item now; it is looked at again later.", "DarkYellow")
@@ -2885,6 +2920,92 @@ class Run:
         self._status(state="running", heldFor=None)
         return None
 
+    # The auto worker (item auto-worker-choice, choose.py)
+
+    def _settings_now(self) -> config.Settings:
+        """The settings as they are now, so that a worker added or changed on the page is one a
+        pick sees; the run's own when they cannot be read just now."""
+        try:
+            return config.load_settings()
+        except (config.ConfigError, OSError):
+            return self.machine.settings
+
+    def _alive_other(self, name: str, entry: dict) -> bool:
+        """Whether another loop's line in auto.json is of a loop still running: its run lock held."""
+        project = str(entry.get("project") or "")
+        return bool(config.NAME.match(project)) and bool(config.NAME.match(name)) and lock_held(lock_path(project, name))
+
+    def _note_choice(self, busy: bool) -> None:
+        """This loop's line in auto.json, which auto loops pick by - a loop on a worker of its own
+        writes one too. A line that cannot be written only leaves the picks the less informed."""
+        if not self.choosing:
+            return
+        try:
+            choose.note(self.loop.name, self.project, self.tracker, self.worker.name, busy, self.clock.now())
+        except OSError:
+            pass
+
+    def _leave_choice(self) -> None:
+        if not self.choosing:
+            return
+        try:
+            choose.leave(self.loop.name)
+        except OSError:
+            pass
+
+    def _take_worker(self, worker: config.Worker) -> None:
+        """The run on another worker from its next session: its sessions' Claude folder, sign-in,
+        limits and manager are the worker's, and its last usage the one the worker last reported.
+        The tracker is reached as before: every worker a pick may take reaches it so."""
+        changed = worker.name != self.worker.name
+        self.worker = worker
+        if changed:
+            last = accounts.last_usage(worker.name)
+            self.last_rate = last[1] if last else None
+            self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, usage.account_name(worker.claude)))
+
+    def _choose(self, wait: bool = True, busy: bool = True) -> int | None:
+        """An auto loop's pick of the worker for its next item (choose.pick), said with why. When
+        every worker it may be on is blocked it waits, as `_pause` does, until one is free - or,
+        without `wait`, stays on the worker it has. None to go on; 0 when a stop or a kill ended
+        the wait."""
+        told = None
+        paused = False
+        while True:
+            try:
+                picked = choose.pick(self._settings_now(), self.loop, self.tracker, alive=self._alive_other,
+                                     last=self.worker.name if self.iteration > 0 else None, now=self.clock.now(), busy=busy)
+            except OSError as error:
+                self.say(f" Auto: who works where could not be read ({type(error).__name__}); staying on {self.worker.name}.", "DarkYellow")
+                return None
+            if picked.worker is not None:
+                before = self.worker.name
+                self._take_worker(picked.worker)
+                # Said for each item; while waiting for work, only when it moves to another worker.
+                if busy or picked.worker.name != before:
+                    self.say(f" {picked.line()}", "Cyan")
+                if paused:
+                    self._status(state="running", until=None, limit=None, over=None)
+                return None
+            if not wait:
+                self.say(f" {picked.line()}. Staying on {self.worker.name} for now.", "DarkYellow")
+                return None
+            seen = tuple((j.worker.name, j.blocked, j.until) for j in picked.judged)
+            if seen != told:
+                told = seen
+                paused = True
+                until = usage.local(picked.until).isoformat(timespec="seconds") if picked.until else None
+                if not picked.judged:
+                    self.say(" Auto: no worker reaches this loop's tracker with a sign-in to use. Waiting until one does.", "Yellow")
+                else:
+                    self.say(f" {picked.line()}. Waiting until one is free.", "Yellow")
+                self._status(item=None, title=None, kind=None, session=None)
+                self._status(state="paused", until=until, limit="auto", over=None)
+            if self._stop_asked("paused at a usage limit"):
+                self._status(over=None)
+                return 0
+            self.clock.sleep(usage.POLL_SECONDS)
+
     def _over(self) -> usage.Over | None:
         """The window the worker is past its own limit in, unapproved (item h87x). Its limits are
         read from the settings each time, so that the page's Edit reaches a loop already running;
@@ -2904,7 +3025,17 @@ class Run:
         approve-limit` - as `_hold` waits for a definition's Accept. A session already running is
         never ended for it, so one may go a little past. None to go on; 0 when a stop or a kill
         ended the wait. `between` items, no item is at work; before a build, its item still is. The
-        script has nothing like it."""
+        script has nothing like it.
+
+        An auto loop picks its worker here between items instead (`_choose`), and waits only when
+        every worker it may be on is blocked; before a build, it stays on the worker of the triage,
+        whose session the build carries on."""
+        if between:
+            # Looked at while waiting for work too, which is not being at work on the account.
+            busy = self.status.get("state") != "idle"
+            if self.auto:
+                return self._choose(busy=busy)
+            self._note_choice(busy=busy)
         over = self._over()
         if over is None:
             return None

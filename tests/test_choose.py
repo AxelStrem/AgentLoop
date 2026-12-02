@@ -1,0 +1,293 @@
+"""The auto worker (item auto-worker-choice): how a worker is judged and picked, the record of
+which loop is on which worker, the settings that allow `auto`, and an auto loop moving to another
+worker between items but not before a build. Driven on usage reports written as sessions keep
+them, and on a bare Run as test_resume drives one; no claude is run."""
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agentloop import accounts, choose, config, loop, session
+
+from test_resume import bare_run, done, repo  # noqa: F401 - repo is a fixture
+
+NOW = 1_800_000_000.0
+DAY = 86400.0
+
+
+def rate(used5: float | None = None, used7: float | None = None, days7: float = 3.5, status: str = "allowed",
+         resets5: float | None = None) -> dict:
+    windows = {}
+    if used5 is not None:
+        windows["five_hour"] = {"utilization": used5, "resetsAt": resets5 or NOW + 2 * 3600}
+    if used7 is not None:
+        windows["seven_day"] = {"utilization": used7, "resetsAt": NOW + days7 * DAY}
+    return {"status": status, "unifiedWindows": windows}
+
+
+def worker(name: str, **more) -> config.Worker:
+    return config.Worker(name, more.pop("claude", None), more.pop("overseer", None), **more)
+
+
+def judged(rate_: dict | None, **more) -> choose.Judged:
+    w = more.pop("w", None) or worker("w", limits=more.pop("limits", None))
+    return choose.judge(w, (NOW - 60, rate_) if rate_ is not None else None, more.pop("approved", {}), NOW, **more)
+
+
+# Judging one worker
+
+def test_a_used_up_five_hour_window_blocks_it():
+    j = judged(rate(used5=1.0, used7=0.2))
+    assert j.blocked and "5-hour" in j.blocked and j.until == NOW + 2 * 3600
+
+
+def test_a_window_whose_reset_has_passed_counts_as_unused():
+    j = judged(rate(used5=1.0, used7=0.2, resets5=NOW - 10))
+    assert j.blocked is None and j.left5 == 1.0
+
+
+def test_its_own_limit_blocks_it_unless_approved():
+    limits = {"seven_day": 0.5}
+    assert judged(rate(used5=0.1, used7=0.6), limits=limits).blocked.startswith("past its own weekly limit")
+    assert judged(rate(used5=0.1, used7=0.6), limits=limits, approved={"seven_day": NOW + 100}).blocked is None
+
+
+def test_a_refusal_holds_until_its_reset():
+    refused = dict(rate(used5=0.2, used7=0.2), status="rejected", resetsAt=NOW + 600)
+    assert judged(refused).until == NOW + 600
+    assert judged(dict(refused, resetsAt=NOW - 1)).blocked is None
+
+
+def test_little_five_hour_usage_left_lowers_it():
+    assert judged(rate(used5=0.9, used7=0.5)).score < judged(rate(used5=0.2, used7=0.5)).score
+
+
+def test_weekly_usage_left_is_weighed_against_the_week_left():
+    # The same share left, one resetting tomorrow: that one is used first.
+    assert judged(rate(used5=0.1, used7=0.5, days7=1)).score > judged(rate(used5=0.1, used7=0.5, days7=6)).score
+    # More left, the same reset: more wins.
+    assert judged(rate(used5=0.1, used7=0.2)).score > judged(rate(used5=0.1, used7=0.6)).score
+
+
+def test_an_idle_account_wins_over_a_busy_one_of_about_the_same_usage():
+    assert judged(rate(used5=0.1, used7=0.4)).score > judged(rate(used5=0.1, used7=0.4), running=1).score
+
+
+def test_a_large_imbalance_still_wins_over_an_idle_account():
+    # Much weekly usage left and room for several tasks, two at work on it already, against
+    # an idle account with half as much left.
+    busy = judged(rate(used5=0.1, used7=0.2), running=2)
+    idle = judged(rate(used5=0.1, used7=0.6))
+    assert busy.score > idle.score
+
+
+def test_an_account_never_reported_is_tried_without_beating_a_good_one():
+    unknown = judged(None)
+    assert unknown.blocked is None and not unknown.reported
+    assert judged(rate(used5=0.0, used7=0.1)).score > unknown.score > judged(rate(used5=0.9, used7=0.9)).score
+
+
+def test_the_last_account_counts_a_little_less():
+    assert judged(rate(used5=0.1, used7=0.5), was_last=True).score < judged(rate(used5=0.1, used7=0.5)).score
+
+
+# Picking among the settings' workers
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("AGENTLOOP_HOME", str(tmp_path / "home"))
+    key = tmp_path / "agents.key"
+    key.write_text("k")
+    return tmp_path
+
+
+def settings_of(home: Path, *workers: config.Worker) -> config.Settings:
+    return config.Settings(home / "settings.json", {}, list(workers))
+
+
+def reach(home: Path, server: str = "http://127.0.0.1:1") -> dict:
+    return {"server": server, "keyFile": str(home / "agents.key")}
+
+
+def a_loop(name: str = "l", tracker: str = "a/projects/proj.os", overseer: dict | None = None) -> config.Loop:
+    return config.Loop(name, "proj", config.AUTO, {}, {}, tracker=tracker, overseer=overseer)
+
+
+def folders(home: Path, *names: str) -> dict[str, str]:
+    made = {}
+    for name in names:
+        (home / name).mkdir(exist_ok=True)
+        made[name] = str(home / name)
+    return made
+
+
+def everyone_alive(name, entry):
+    return True
+
+
+def test_it_picks_the_worker_with_more_left_and_says_why(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.7), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.1, used7=0.2), NOW - 60)
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW)
+    assert picked.worker.name == "w2"
+    assert picked.line().startswith("Auto: picked w2: weekly 80% left with 3.5 of 7 days to go")
+    assert choose._read()["loops"]["l"]["worker"] == "w2"
+
+
+def test_only_workers_that_reach_the_tracker_as_it_does_and_can_sign_in(home, monkeypatch):
+    f = folders(home, "c1", "c2")
+    monkeypatch.delenv("NO_SUCH_TOKEN", raising=False)
+    s = settings_of(home,
+                    worker("w1", claude=f["c1"], overseer=reach(home)),
+                    worker("other", claude=f["c2"], overseer=reach(home, "http://127.0.0.1:2")),
+                    worker("gone", claude=str(home / "missing"), overseer=reach(home)),
+                    worker("token", claude=None, overseer=reach(home), sign_in={"token": "NO_SUCH_TOKEN"}),
+                    worker("none", claude=f["c2"]))
+    assert [w.name for w in choose.candidates(s, a_loop())] == ["w1"]
+    # A loop that names its own server takes every worker that can sign in.
+    assert [w.name for w in choose.candidates(s, a_loop(overseer=reach(home)))] == ["w1", "other", "none"]
+
+
+def test_an_account_another_loop_works_this_tracker_with_is_left_out_unless_it_is_the_only_free_one(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    accounts.save_usage("w1", rate(used5=0.0, used7=0.1), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.0, used7=0.8), NOW - 60)
+    choose.note("other", "proj", "a/projects/proj.os", "w1", busy=False, now=NOW)
+    assert choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW).worker.name == "w2"
+    # On another tracker it does not count.
+    choose.note("other", "proj", "a/projects/else.os", "w1", busy=False, now=NOW)
+    assert choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW).worker.name == "w1"
+    # The only free one is taken all the same.
+    choose.note("other", "proj", "a/projects/proj.os", "w1", busy=False, now=NOW)
+    accounts.save_usage("w2", rate(used5=1.0, used7=0.8), NOW - 60)
+    assert choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW).worker.name == "w1"
+
+
+def test_a_loop_that_is_gone_is_not_counted(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    accounts.save_usage("w1", rate(used5=0.0, used7=0.1), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.0, used7=0.5), NOW - 60)
+    choose.note("dead", "proj", "a/projects/proj.os", "w1", busy=True, now=NOW)
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=lambda name, e: name != "dead", now=NOW)
+    assert picked.worker.name == "w1"
+    choose.leave("dead")
+    assert "dead" not in choose._read()["loops"]
+
+
+def test_loops_at_work_on_an_account_spread_the_next_pick(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.4), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.1, used7=0.45), NOW - 60)
+    one = choose.pick(s, a_loop("one"), "a/projects/x.os", alive=everyone_alive, now=NOW)
+    two = choose.pick(s, a_loop("two"), "a/projects/y.os", alive=everyone_alive, now=NOW)
+    assert (one.worker.name, two.worker.name) == ("w1", "w2")
+
+
+def test_two_workers_on_one_account_share_its_report_and_its_loops(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("a", claude=f["c1"], overseer=reach(home)), worker("b", claude=f["c1"], overseer=reach(home)),
+                    worker("c", claude=f["c2"], overseer=reach(home)))
+    # b's report is the newer: the account is used up, so neither a nor b is picked.
+    accounts.save_usage("a", rate(used5=0.0, used7=0.1), NOW - 600)
+    accounts.save_usage("b", rate(used5=1.0, used7=0.1), NOW - 60)
+    accounts.save_usage("c", rate(used5=0.5, used7=0.9), NOW - 60)
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW)
+    assert picked.worker.name == "c"
+    assert [j.worker.name for j in picked.judged if j.blocked] == ["a", "b"]
+
+
+def test_every_worker_blocked_picks_none_and_says_when_one_is_free(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    accounts.save_usage("w1", rate(used5=1.0, used7=0.1, resets5=NOW + 900), NOW - 60)
+    accounts.save_usage("w2", rate(used5=1.0, used7=0.1, resets5=NOW + 300), NOW - 60)
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW)
+    assert picked.worker is None and picked.until == NOW + 300
+    assert picked.line().startswith("Auto: every worker is blocked")
+    assert "l" not in choose._read()["loops"]
+
+
+# The settings
+
+def test_auto_is_a_loops_worker_and_no_workers_name(home):
+    w = {"name": "w1", "claude": None, "overseer": reach(home)}
+    looped = {"name": "l", "tracker": "a/projects/proj.os", "worker": "auto"}
+    path = home / "s.json"
+    config.save_settings({"format": 1, "workers": [w], "loops": [looped], "defaults": {}}, path)
+    s = config.load_settings(path)
+    assert s.loops[0].worker == config.AUTO
+    assert config.loop_worker(s, s.loops[0]).name == "w1"
+    assert config.overseer_for(s, s.loops[0]) == reach(home)
+    with pytest.raises(config.ConfigError):
+        config.save_settings({"format": 1, "workers": [dict(w, name="auto")], "loops": [], "defaults": {}}, path)
+
+
+def test_auto_base_is_the_default_worker_with_a_server_else_the_first():
+    s = config.Settings(Path("s.json"), {}, [worker("bare"), worker("served", overseer={"server": "x", "keyFile": "k"})])
+    assert config.auto_base(s, a_loop()).name == "served"
+    assert config.auto_base(s, a_loop(overseer={"server": "x", "keyFile": "k"})).name == "bare"
+
+
+# An auto loop
+
+def auto_run(tmp_path, monkeypatch, repo, home, sessions, picks: list[dict]) -> loop.Run:
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    monkeypatch.setattr(config, "load_settings", lambda path=None: s)
+    run = bare_run(tmp_path / "run", monkeypatch, repo, sessions, {p["handle"]: dict(p, stage="testing") for p in picks})
+    run.auto = run.choosing = True
+    run.loop = a_loop(tracker=run.tracker)
+    run.machine = SimpleNamespace(settings=s)
+    run.worker = s.workers[0]
+    run._pause = lambda between=True: loop.Run._pause(run, between)
+    run.claudes = []
+    monkeypatch.setattr(session, "session_variables", lambda **k: run.claudes.append(k["claude"]) or {"AGENT_SCRATCH": str(k["scratch"])})
+    queue = list(picks)
+    run.read_next = lambda *args: dict(queue.pop(0)) if queue else {"signal": "Nothing to work."}
+    return run
+
+
+def test_an_auto_loop_picks_again_for_each_item(tmp_path, monkeypatch, repo, home):
+    (tmp_path / "run").mkdir()
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.5), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.1, used7=0.5), NOW - 60)
+
+    def work(spec):
+        return done()
+
+    items = [{"handle": "one", "stage": "ready", "complexity": "low", "title": "T"},
+             {"handle": "two", "stage": "ready", "complexity": "low", "title": "T"}]
+    run = auto_run(tmp_path, monkeypatch, repo, home, [work, work], items)
+    assert run._loop() == 0
+    # The two are about equal: the second item goes to the one the first did not have.
+    assert run.claudes == [str(home / "c1"), str(home / "c2")]
+    assert any(line.startswith(" Auto: picked w1") for line in run.lines)
+    assert any(line.startswith(" Auto: picked w2") for line in run.lines)
+
+
+def test_before_a_build_an_auto_loop_stays_on_its_worker(tmp_path, monkeypatch, repo, home):
+    (tmp_path / "run").mkdir()
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.9), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.1, used7=0.1), NOW - 60)
+    run = auto_run(tmp_path, monkeypatch, repo, home, [], [])
+    assert run._pause(between=False) is None
+    assert run.worker.name == "w1"
+    assert run._pause() is None
+    assert run.worker.name == "w2"
+
+
+def test_a_cut_off_session_is_taken_up_on_the_worker_it_ran_on(tmp_path, monkeypatch, repo, home):
+    (tmp_path / "run").mkdir()
+    run = auto_run(tmp_path, monkeypatch, repo, home, [], [])
+    item = {"handle": "item", "stage": "ready", "complexity": "low", "title": "T"}
+    run.read_tracker = lambda *args: dict(item) if args[0] == "show" else None
+    loop.write_json(run.interrupted_file, {"item": "item", "kind": "build", "route": {"model": "opus"}, "session": "s1",
+                                           "before": {}, "ended": "killed", "worker": "w2"})
+    monkeypatch.setattr(session, "find_transcript", lambda sid, claude=None: Path(sid) if claude == str(home / "c2") else None)
+    taken = run.take_interrupted()
+    assert run.worker.name == "w2" and taken is not None and taken.resume

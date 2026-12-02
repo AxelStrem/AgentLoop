@@ -49,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run one loop in the terminal, as run-agent-loop.ps1 does")
     run.add_argument("loop", help="the loop's name, in the settings; add names it after its project")
     run.add_argument("--model", help="every session on this model, at its default effort (model)")
-    run.add_argument("--worker", help="this run on another worker of the settings: another Claude account")
+    run.add_argument("--worker", help="this run on another worker of the settings: another Claude account, or auto to pick one before each item")
     run.add_argument("--colour", choices=["auto", "always", "never"], default="auto",
                      help="the script's colours, as ANSI codes: auto gives them to a terminal unless NO_COLOR is set")
     run.add_argument("--dry", action="store_true",

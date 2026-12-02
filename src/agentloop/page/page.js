@@ -264,11 +264,15 @@ function renderLoops() {
     const stateCell = [h("span", { class: "state" }, h("span", { class: `dot ${s.state}` }), s.state)];
     if (s.until) stateCell.push(h("span", { class: "sub", text: s.state === "idle" ? `${s.watching ? "on any change, else " : ""}next look ${s.until}` : `until ${s.until}` }));
     // Paused at its worker's own limit (item h87x): why, and the approval that lets it go on.
+    // An auto loop's limit is the worker it is on now's (item auto-worker-choice).
+    const onWorker = loop.worker === "auto" && s.worker ? s.worker : loop.worker;
     if (s.state === "paused" && s.over) {
       stateCell.push(h("span", { class: "sub", text: overText(s.over) }),
         h("button", { type: "button", class: "small", "aria-label": `Go on past the limit, ${loop.name}`,
-          title: `Lets every loop on ${loop.worker} go on past its ${s.over.name} limit until the window resets`,
-          onclick: () => approveLimit(loop.worker, s.over.window) }, "Go on past the limit"));
+          title: `Lets every loop on ${onWorker} go on past its ${s.over.name} limit until the window resets`,
+          onclick: () => approveLimit(onWorker, s.over.window) }, "Go on past the limit"));
+    } else if (s.state === "paused" && s.limit === "auto") {
+      stateCell.push(h("span", { class: "sub", text: "every worker it may pick is blocked; its output says why" }));
     }
     if (s.state === "failed" && s.error) stateCell.push(h("span", { class: "problem", text: s.error }));
     // Started again by serve as it started, or not, and why (item autoloops-start).
@@ -331,7 +335,7 @@ function renderLoops() {
     if (!s.alive && loop.missing && loop.missing.length) {
       stateCell.push(h("span", { class: "problem", text: `${loop.missing.length === 1 ? "one thing" : loop.missing.length + " things"} to set before it starts` }));
     }
-    const worker = workerOf(loop.worker);
+    const worker = workerOf(onWorker);
     const login = worker && worker.login.state !== "in" ? h("span", { class: "problem", text: worker.login.line }) : null;
     const canStart = !s.alive && !s.busy;
     const row = h("tr", {},
@@ -350,7 +354,10 @@ function renderLoops() {
       h("td", { "data-label": "state" }, stateCell),
       h("td", { "data-label": "item at work" }, item),
       h("td", { "data-label": "cost", text: s.alive || s.cost ? money(s.cost) : "" }),
-      h("td", { "data-label": "worker" }, loop.worker, login),
+      h("td", { "data-label": "worker" }, loop.worker === "auto"
+        ? h("span", { title: "Picks a worker before each item it takes afresh, by the usage each has left and the other loops at work" },
+          s.alive && s.worker ? `auto → ${s.worker}` : "auto")
+        : loop.worker, login),
       h("td", { class: "actions" },
         h("button", { type: "button", class: "small primary", "aria-label": `Start ${loop.name}`, disabled: !canStart, onclick: () => startLoop(loop.name) }, "Start"),
         h("button", { type: "button", class: "small", "aria-label": `Stop ${loop.name}`, disabled: !s.alive || s.state === "stopping", title: "Stop once the item at work is done", onclick: () => stopLoop(loop.name) }, "Stop"),
@@ -1022,6 +1029,17 @@ function markInputs(root, field) {
   }
 }
 
+// The worker select's "auto" (item auto-worker-choice): not a worker, but the loop picking one
+// before each item it takes afresh, among those that reach its tracker as it does. It needs a
+// server to reach the tracker with: the loop's own, or a worker's.
+function autoOption(selected, ownServer) {
+  const usable = !!ownServer || (state.settings.workers || []).some((w) => w.overseer);
+  return h("option", {
+    value: "auto", selected, disabled: !usable,
+    title: "Picks a worker before each item, by the 5-hour and weekly usage each has left, the other loops at work and on this tracker, spreading the work",
+  }, "auto - picks among the workers" + (usable ? "" : " (no server)"));
+}
+
 // A loop's settings: project, worker, where each repository and place is, and its run settings.
 // A copy of a loop (`like`, made with `copyOf`) shows what it takes from that loop greyed, and
 // keeps only what is set here.
@@ -1059,7 +1077,7 @@ async function editLoop(name, problems, copyOf) {
 
   const draw = () => {
     const named = shown && shown.definition;
-    worker.replaceChildren(...(state.settings.workers || []).map((w) => h("option", {
+    worker.replaceChildren(autoOption(raw.worker === "auto", raw.overseer), ...(state.settings.workers || []).map((w) => h("option", {
       value: w.name, selected: w.name === raw.worker, disabled: !w.overseer && !raw.overseer,
     }, w.name + (!w.overseer && !raw.overseer ? " (no server)" : ""))));
     placesBox.replaceChildren();
@@ -1345,6 +1363,7 @@ function editCopy(name, raw, base, problems) {
   const nameInput = h("input", { value: raw.name, required: true, pattern: "[a-z0-9_-]+" });
   const worker = h("select", {},
     h("option", { value: "", selected: raw.worker === undefined }, `as ${base.name}: ${base.worker}`),
+    autoOption(raw.worker === "auto", ownServer(raw, base)),
     (state.settings.workers || []).map((w) => h("option", {
       value: w.name, selected: w.name === raw.worker, disabled: !w.overseer && !ownServer(raw, base),
     }, w.name + (!w.overseer && !ownServer(raw, base) ? " (no server)" : ""))));

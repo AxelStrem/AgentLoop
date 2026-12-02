@@ -307,6 +307,8 @@ def add_worker(name: str, claude: str | None, path: Path | None = None) -> confi
         raise config.ConfigError(where, "workers", f'"{name}" is not a name: lower case letters, digits, - and _')
     if settings.worker(name):
         raise config.ConfigError(where, "workers", f'there is a worker named "{name}" already')
+    if name == config.AUTO:
+        raise config.ConfigError(where, "workers", f'"{config.AUTO}" is kept for a loop that has its worker picked for it: give the worker another name')
     claude = normalize(claude)
     other = next((w for w in settings.workers if same_account(w.claude, claude)), None)
     if other:

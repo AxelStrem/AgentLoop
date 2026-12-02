@@ -102,6 +102,11 @@ class LoopStatus:
     cost: float = 0.0
     usage: str | None = None
     until: str | None = None
+    # The worker it is on: an auto loop's changes from item to item (item auto-worker-choice); and
+    # what it is paused for when not a window of that worker's - "auto", every worker it may pick
+    # blocked.
+    worker: str | None = None
+    limit: str | None = None
     # Idle, and hearing its tracker's changes as they are made (item instant-auto).
     watching: bool = False
     # Paused: the window past its worker's limit - its key and name, the share used and the limit,

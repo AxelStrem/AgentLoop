@@ -545,12 +545,36 @@ class Loop:
     overseer: dict | None = None
 
 
+# What a loop's `worker` names to have its worker picked for it, before each item it takes afresh,
+# among the workers that reach its tracker as it does (item auto-worker-choice, choose.py).
+AUTO = "auto"
+
+
+def auto_base(settings: "Settings", loop: Loop) -> "Worker | None":
+    """The worker an auto loop reaches its tracker as, and starts on until its first pick: any, when
+    the loop names its own server and key file - the default one then - else the default worker if
+    it names a server, else the first worker that does. None when no worker would do."""
+    default = settings.default_worker
+    if loop.overseer:
+        return default
+    if default is not None and default.overseer:
+        return default
+    return next((w for w in settings.workers if w.overseer), None)
+
+
+def loop_worker(settings: "Settings", loop: Loop, worker: str | None = None) -> "Worker | None":
+    """The worker a loop - or a run of it on the worker named in place of its own - is on: for
+    `auto`, its base worker (`auto_base`)."""
+    name = worker or loop.worker
+    return auto_base(settings, loop) if name == AUTO else settings.worker(name)
+
+
 def overseer_for(settings: "Settings", loop: Loop, worker: str | None = None) -> dict | None:
     """The server and key file a loop reaches its tracker with: its own, else its worker's - or
     the worker's named in place of it, for a run on another worker. None when neither names one."""
     if loop.overseer:
         return loop.overseer
-    found = settings.worker(worker or loop.worker)
+    found = loop_worker(settings, loop, worker)
     return found.overseer if found else None
 
 
@@ -683,6 +707,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             raise ConfigError(where, f"{at}.name", "missing, or not lower case letters, digits, - and _")
         if any(other.name == name for other in workers):
             raise ConfigError(where, f"{at}.name", f'a second worker named "{name}"')
+        if name == AUTO:
+            raise ConfigError(where, f"{at}.name", f'"{AUTO}" is not a worker name: a loop names it to have its worker picked for it')
         claude = w.get("claude")
         if claude is not None and not _text(claude):
             raise ConfigError(where, f"{at}.claude", "the Claude config folder, or null for the default account")
@@ -726,7 +752,7 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             if not isinstance(l.get("tracker"), str) or tracker_project(l["tracker"]) is None:
                 raise ConfigError(where, f"{at}.tracker", "the tracker's name on the server, e.g. alice/projects/x.os")
         if like is None or "worker" in l:
-            if not any(w.name == l.get("worker") for w in workers):
+            if l.get("worker") != AUTO and not any(w.name == l.get("worker") for w in workers):
                 raise ConfigError(where, f"{at}.worker", f'no worker named "{l.get("worker")}"')
         repos = l.get("repos", {})
         if not isinstance(repos, dict):

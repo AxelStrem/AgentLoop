@@ -451,6 +451,44 @@ Overseer is needed on the machine.
   kept in `<data>/workers/<name>/usage.json`, so the page can show it before a loop runs. Nothing
   asks for it outside a session: that would be a model call.
 
+### The auto worker
+
+A loop's `worker` may be `auto` (item `auto-worker-choice`, `choose.py`): it is not a worker, and
+no worker may be named so. The loop picks one of the workers itself, before each item it takes
+afresh - once the item before is done and committed - and again after a wait for work. A triage
+going on to its build, an item a session goes on to (`NEXT:`), a merge, and a session cut off and
+taken up at the next start stay on the worker their session ran on, whose folder holds its
+transcript. Choosing a worker by hand is still there: `auto` is one more choice in the select.
+
+The workers it may pick are those that reach its tracker with the same server and key file - the
+loop's own `overseer`, else the default worker's (the first with a server, if the default has
+none) - and whose sign-in is there: a `signIn` variable set, or a `claude` folder that exists. The
+bot the claims are made as is so the same whichever it picks. Two workers on one Claude folder are
+one account, judged on the newest usage report either kept.
+
+From each account's last usage report, as the page shows it:
+
+- **Blocked, never picked:** its 5-hour or weekly usage used up, a report refusing it until a reset
+  still ahead, or past a limit of the worker's own that is not approved. When every worker is,
+  the loop waits, paused, until one is free, and says why for each.
+- **Weekly:** the weekly share left (to the worker's own `seven_day` limit, if it has one) per
+  share of the week left before it resets - an account that resets tomorrow with much left is used
+  first - capped at 3.
+- **5-hour:** each loop of this machine at work on the account is taken to use 15% of the window;
+  what is left after them below 30% lowers the score in proportion.
+- **Spreading:** the score is divided by 1 + 0.35 for each loop at work on the account, and the
+  account the loop had for its last item counts 90%, so that two about equal take turns. A large
+  imbalance still wins: 80% of the week left with two loops at work beats 40% left and idle.
+- **Another loop on this tracker:** an account another loop of this machine works the same tracker
+  with is left out, unless every free account is.
+- An account that has never reported is taken as half used.
+
+Every loop of the machine says which worker it is on, its tracker and whether it is at work in
+`<data>/workers/auto.json`, under `auto.lock` beside it; a loop whose run lock is not held is
+gone, and not counted. Only this machine's loops are seen there: another machine's use of a shared
+account shows only in its usage reports. Each pick is said in the loop's output with every
+worker's figures, and the page's row shows `auto → <worker>` while it runs.
+
 ### Loops
 
 | field | what it is | today |
@@ -458,7 +496,7 @@ Overseer is needed on the machine.
 | `name` | unique on this machine; the page's name for it | |
 | `tracker` | the tracker's name on the server, e.g. `alice/projects/x.os`, whose definition the loop reads; the project is `x` | the script's `$Project` |
 | `overseer` | absent for the worker's, or `{"server": address, "keyFile": path}`: the server and key file this loop reaches its tracker with in place of its worker's - a tracker on another server. A copy takes the loop's | |
-| `worker` | a worker's name | |
+| `worker` | a worker's name, or `auto` to have the loop pick one before each item (below) | |
 | `repos` | a map from each repository the definition names, the tracker's included, to a folder on this PC | `Repos` |
 | `places` | a map from each place the definition names to a folder on this PC; never checked with git, never committed | |
 | `settings` | this loop's overrides of the run settings | the script's parameters |

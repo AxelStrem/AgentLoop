@@ -529,10 +529,12 @@ class Handler(BaseHTTPRequestHandler):
                 config.check_system(project)
             except config.ConfigError as error:
                 problems.append(error)
-        worker = machine.settings.worker(found.worker)
+        # An auto loop is judged on the worker it reaches its tracker as (config.auto_base).
+        worker = config.loop_worker(machine.settings, found)
         overseer = config.overseer_for(machine.settings, found)
         if worker is None:
-            problems.append(config.ConfigError(f'loop "{found.name}"', "worker", f"no worker named {found.worker}"))
+            said = "no worker names a server to reach its tracker with" if found.worker == config.AUTO else f"no worker named {found.worker}"
+            problems.append(config.ConfigError(f'loop "{found.name}"', "worker", said))
         elif found.overseer and not config.expand(found.overseer["keyFile"]).is_file():
             problems.append(config.ConfigError(f'loop "{found.name}"', "overseer.keyFile",
                                                f"{found.project}'s tracker is on a server, and the loop's key file is not there"))
