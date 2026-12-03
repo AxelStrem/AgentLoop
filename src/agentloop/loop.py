@@ -2053,8 +2053,25 @@ class Run:
                                         project_env=setup.env_dir(self.project) if self.project_env is not None else None,
                                         brewfile=brew.brewfile(self.workdir) if brew.enabled() else None),
             values=session.placeholders(self.project_def.files, folders, places),
+            uses=session.builds_on(self._uses(), folders, places),
         )
         session.write_session_settings(self.session_settings)
+
+    def _uses(self) -> list[dict]:
+        """What the projects this one uses say of themselves (item uses), read once for each
+        version of the definition: a change to one of them reaches a run when it starts, or when
+        its own definition changes."""
+        wanted = self.project_def.raw.get("uses") or []
+        if not wanted:
+            return []
+        if getattr(self, "uses_read_for", None) != self.project_def.version:
+            self.uses_found = definition.read_uses(str(self.overseer["server"]), config.expand(self.overseer["keyFile"]),
+                                                   self.loop.tracker, wanted, self.loop_dir)
+            self.uses_read_for = self.project_def.version
+            for use in self.uses_found:
+                if use["problem"]:
+                    self.say(f" {use['name']}, which {self.project} uses: {use['problem']}.", "DarkYellow")
+        return self.uses_found
 
     def run(self) -> int:
         """The main loop. 0 when it ended as a loop ends - the queue empty, a stop asked for, its

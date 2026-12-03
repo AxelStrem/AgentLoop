@@ -198,7 +198,8 @@ the comment why they changed.
 ## Other projects
 
 The trackers in one folder are open to each other, and the prompt names the ones beside yours.
-An item of another project is named `<project>:<handle>` - `engine:physics`, the project
+The projects yours builds on are described at the end of this prompt, under "Projects this one
+builds on". An item of another project is named `<project>:<handle>` - `engine:physics`, the project
 being its tracker's name without `.os`:
 
 - **Read it:** `tracker.py show engine:physics`, with what is around it there.

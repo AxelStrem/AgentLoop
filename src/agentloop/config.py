@@ -414,6 +414,15 @@ def check_project(raw: dict, where: str) -> None:
                 raise ConfigError(where, f"places[{index}]", f'"{place}" is a repository\'s name, or one the app fills in itself')
         if len(set(place_names)) != len(place_names):
             raise ConfigError(where, "places", "names a place twice")
+    if raw.get("summary") is not None and not isinstance(raw["summary"], str):
+        raise ConfigError(where, "summary", "what the project is to the projects that use it, as text")
+    uses = raw.get("uses")
+    if uses is not None:
+        if not isinstance(uses, list):
+            raise ConfigError(where, "uses", "a list of the projects this one uses, each named as its tracker is")
+        used = _check_entries(where, "uses", uses, "project")
+        if len(set(used)) != len(used):
+            raise ConfigError(where, "uses", "names a project twice")
     check_tools(raw.get("tools"), where)
     check_run_settings(where, "settings", raw.get("settings"))
     # Whether a changed definition runs before anyone has looked is for the person running the

@@ -191,8 +191,44 @@ def where_you_are(files: Path | None, folders: dict[str, Path], places: dict[str
     return "\n".join(lines) + "\n"
 
 
+def builds_on(uses: list[dict], folders: dict[str, Path], places: dict[str, Path]) -> str:
+    """The section of system.md naming the projects this one uses (item uses): what each says of
+    itself, with its repositories - this machine's folder where this project places one of the same
+    name, else where it is cloned from - and how to file work there. Empty when it uses none."""
+    if not uses:
+        return ""
+    here = {name: _slashes(folder.resolve()) for name, folder in {**folders, **places}.items()}
+    lines = [
+        "# Projects this one builds on",
+        "",
+        "This project uses the projects below. Their documents describe them more fully; read what a",
+        "task needs from them. Work that belongs to one of them - a bug in it, something it lacks - is",
+        "filed into its tracker, `tracker.py file --into <project> ...`, as AUTOTASK.md says under",
+        "Other projects, and not done in its code from here.",
+    ]
+    for use in uses:
+        lines += ["", f"## {use['name']}", ""]
+        if use.get("problem"):
+            lines.append(f"(What it says of itself is missing: {use['problem']}.)")
+        elif use.get("summary"):
+            lines.append(use["summary"].replace("\r\n", "\n").strip())
+        else:
+            lines.append("(Its definition says nothing of itself for other projects yet.)")
+        if use.get("note"):
+            lines += ["", f"For this project: {use['note'].strip()}"]
+        repos = []
+        for repo in use.get("repos") or []:
+            if repo["name"] in here:
+                repos.append(f"  - `{repo['name']}`: `{here[repo['name']]}` on this machine")
+            elif repo.get("url"):
+                repos.append(f"  - `{repo['name']}`: {repo['url']}")
+        if repos:
+            lines += ["", "Its repositories:", *repos]
+    return "\n".join(lines) + "\n"
+
+
 def write_system_file(dest: Path, autotask: str, described: str, *, where: str = "",
-                      values: dict[str, str] | None = None) -> Path:
+                      values: dict[str, str] | None = None, uses: str = "") -> Path:
     """AUTOTASK.md, then what the project is, with where the session is after AUTOTASK.md, and this
     machine's folders filled in where AUTOTASK.md and the project's text name them. Given to every
     session as part of its system prompt, so sessions of a project share that start in the prompt
@@ -207,7 +243,11 @@ def write_system_file(dest: Path, autotask: str, described: str, *, where: str =
         text += where + "\n---\n\n"
     dest.parent.mkdir(parents=True, exist_ok=True)
     # UTF-8 without a BOM.
-    dest.write_bytes((text + fill(f"# What the project is\n\n{described.strip()}\n", values)).encode("utf-8"))
+    text += fill(f"# What the project is\n\n{described.strip()}\n", values)
+    if uses:
+        # Not filled in: another project's text names its own folders, not this one's.
+        text += "\n---\n\n" + uses
+    dest.write_bytes(text.encode("utf-8"))
     return dest
 
 

@@ -197,7 +197,68 @@ def from_node(node: dict, where: str) -> dict:
     # read, so a loop's copy is no change after an upgrade.
     if tools:
         raw["tools"] = tools
+    # What the project is to the projects that use it, and the projects it uses (item uses): the
+    # same, only when given.
+    summary = _value(_child(node, "summary")).strip()
+    if summary:
+        raw["summary"] = summary
+    uses = _entries(_child(node, "Uses"))
+    if uses:
+        raw["uses"] = uses
     return raw
+
+
+# The projects a project uses (item uses)
+
+# The file in a loop's folder that keeps what each used project last said of itself, for a run that
+# starts while the server cannot be reached.
+USES = "uses.json"
+
+
+def neighbour(tracker: str, name: str) -> str:
+    """The tracker of the project `name`, beside `tracker` in its folder on the server."""
+    folder = tracker.replace("\\", "/").rstrip("/").rpartition("/")[0]
+    return f"{folder}/{name}.os" if folder else f"{name}.os"
+
+
+def read_uses(server: str, key_file: Path, tracker: str, uses: list[dict], loop_dir: Path,
+              timeout: float = 30.0) -> list[dict]:
+    """What each project this one uses says of itself, in the order the definition lists them:
+    {"name", "note", "summary", "repos", "problem"}. Read from each one's own definition and taken
+    as it is, with no acceptance: those definitions are kept by the same people. A server that
+    cannot be reached gives what was read last; a project with no definition, or one the key may not
+    read, gives a problem to say instead."""
+    copy_path = loop_dir / USES
+    try:
+        kept = json.loads(copy_path.read_text(encoding="utf-8"))
+        kept = kept if isinstance(kept, dict) else {}
+    except (OSError, ValueError):
+        kept = {}
+    found = []
+    for use in uses:
+        name = use.get("name") or ""
+        entry = {"name": name, "note": use.get("about") or "", "summary": "", "repos": [], "problem": None}
+        try:
+            raw = fetch(server, key_file, neighbour(tracker, name), timeout)
+        except Unreachable as why:
+            before = kept.get(name)
+            if isinstance(before, dict):
+                entry.update(summary=before.get("summary") or "", repos=before.get("repos") or [])
+            else:
+                entry["problem"] = f"its definition could not be read ({why})"
+        except config.ConfigError as error:
+            entry["problem"] = f"its definition could not be read: {error.message}"
+        else:
+            entry.update(summary=raw.get("summary") or "",
+                         repos=[{"name": r["name"], "url": r.get("url") or ""} for r in raw.get("repos") or [] if isinstance(r, dict)])
+            kept[name] = {"summary": entry["summary"], "repos": entry["repos"]}
+        found.append(entry)
+    try:
+        loop_dir.mkdir(parents=True, exist_ok=True)
+        copy_path.write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return found
 
 
 def version(raw: dict) -> str:

@@ -61,6 +61,8 @@ tracker gives the lot. [`examples/quill.project.os`](examples/quill.project.os) 
 | `systems` | the systems the project runs on, from `windows`, `macos` and `linux`, comma-separated; empty for every one |
 | `settings` | the project's overrides of the run settings (below), as JSON text; may be empty |
 | `Tools` | the project's own scripts: each `file` with its `sha256` and the `systems` it is for (empty for every one) |
+| `summary` | what the project is to the projects that use it: what it offers, where its documents and skills are, what to file there; may be empty |
+| `Uses` | the projects this one builds on, each named as its tracker is, with an optional `about` saying what is particular to this project; may be empty |
 
 The project's name is the tracker's, without `.os` - `quill` for `quill.os` - because
 `<project>:<handle>` names depend on it. The tracker itself is never a file in a repository: every
@@ -72,6 +74,17 @@ named like a repository, and is neither a repository's name nor `tools`, `bundle
 (below). A loop on a project whose `systems` leaves out this OS is refused on start, saying which
 systems the project runs on. An error names the field: `alice/projects/x.os definition:
 settings.nope: no such setting`.
+
+### The projects it uses
+
+Each project in `Uses` is a tracker beside this one, whose own definition is read when a run starts
+and whenever this project's definition changes. Its `summary`, the use's `about`, and its repositories go
+to sessions as `# Projects this one builds on`, after `# What the project is`: a repository at
+this machine's folder where this project places one of the same name, else at its `url`. A summary
+is taken as it is, with no acceptance, and is not filled in with this machine's `{name}`s. When the
+server cannot be reached the summaries last read are used, kept in `uses.json` in the loop's folder;
+a project with no definition, or one the key cannot read, is named with what went wrong. Only the
+projects listed are read, not the ones they use in turn.
 
 Not in the definition: the server's address and the key file (the worker's), and the
 repositories' folders (the loop's).
@@ -761,6 +774,7 @@ They stay on this machine: they hold transcripts of the owner's code.
                             reach the server
         definition-pending.json   a changed definition waiting to be accepted (acceptDefinition ask)
         definition-previous.json  the definition a change used at once replaced, until dismissed
+        uses.json           what each project in Uses last said of itself
         project/tools/      the project's tools fetched from its tracker for definition.json;
                             project-pending/ and project-previous/ for the other two
         session-settings.json  the settings file each session's --settings names
