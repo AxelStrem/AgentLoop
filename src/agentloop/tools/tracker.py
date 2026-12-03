@@ -61,8 +61,9 @@
                          [--read k] [--written k] [--output k] [--turns n] [--minutes m] [--lines n]
                                                the loop's record of a session on an item
     python tracker.py check                    ask the server for its open list: does it parse
-    python tracker.py attach <picture>         keep a picture on the server, and print the
-                                               path a comment shows it by: ![what it shows](path)
+    python tracker.py attach <file>            keep a picture or a sound on the server, and print
+                                               the path a comment shows or plays it by:
+                                               ![what it is](path)
     python tracker.py projects                 the other projects beside this one, a line each
     python tracker.py sounds [--fetch]         the sounds on open items marked for transcription,
                                                as JSON - with --fetch, each fetched into the
@@ -2405,17 +2406,39 @@ def finish(t, args):
         t.reload()
 
 
+#: The pictures attach keeps, by extension, and the type each is sent as.
+PICTURE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+                 '.webp': 'image/webp'}
+#: The sounds attach keeps - every one of SOUND - and the type each is sent as: Overseer keeps a
+#: sound by its type alone, and names the file from it (AUDIO_TYPES in its app_api.rs).
+SOUND_TYPES = {'.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg',
+               '.oga': 'audio/ogg', '.opus': 'audio/opus', '.webm': 'audio/webm', '.wav': 'audio/wav',
+               '.flac': 'audio/flac'}
+#: The most a sound kept with a document may weigh: Overseer's AUDIO_MOST_BYTES. Checked here too,
+#: so that a file too large is refused before megabytes of it are sent only to be turned away.
+SOUND_MOST_BYTES = 16 * 1024 * 1024
+
+
 def attach(t, args):
-    """A picture kept with the tracker, for a comment to show: prints the path to write in it as
-    `![what it shows](path)`. It is sent to the server, which names it."""
+    """A picture or a sound kept with the tracker, for a comment to show or play: prints the path
+    to write in it as `![what it is](path)`. It is sent to the server, which names it - a picture
+    under `images/<project>/`, a sound under `sounds/<project>/`."""
     import base64
-    picture = Path(args.file)
-    kinds = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'}
-    if not picture.is_file() or picture.suffix.lower() not in kinds:
-        sys.exit(f'no picture {picture}: a .png, .jpg, .gif or .webp file')
-    where = t.server.bridge(t.name, 'save_overseer_image', {
-        'path': t.name, 'mime': kinds[picture.suffix.lower()],
-        'data': base64.b64encode(picture.read_bytes()).decode('ascii')})['result']
+    file = Path(args.file)
+    kind = file.suffix.lower()
+    if not file.is_file() or kind not in PICTURE_TYPES and kind not in SOUND_TYPES:
+        sys.exit(f'no picture or sound {file}: a .png, .jpg, .gif or .webp file, '
+                 f'or one of .{", .".join(SOUND)}')
+    if kind in SOUND_TYPES:
+        size = file.stat().st_size
+        if size > SOUND_MOST_BYTES:
+            sys.exit(f'{file} is too large to keep: {size / 2**20:.1f} MB, and a sound may be at most '
+                     f'{SOUND_MOST_BYTES / 2**20:.0f} MB')
+        command, mime = 'save_overseer_audio', SOUND_TYPES[kind]
+    else:
+        command, mime = 'save_overseer_image', PICTURE_TYPES[kind]
+    where = t.server.bridge(t.name, command, {
+        'path': t.name, 'mime': mime, 'data': base64.b64encode(file.read_bytes()).decode('ascii')})['result']
     print(where)
 
 

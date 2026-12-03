@@ -281,7 +281,11 @@ one, `Stages`, `Labels` and `Flags` the vocabularies. An open item looks like th
   would not, keep it with `tracker.py attach <file>`, which prints the path to write, and write it
   in the comment as `![what it shows](<that path>)` - never the path `show` prints, which only
   this machine can open - with a line saying what it shows. A result that is plain from the words
-  alone needs no picture. A `![transcribed](sounds/...)` with a quote under it is a voice message
+  alone needs no picture. A sound you made - a patch's render, a recording of what you built - is
+  kept the same way: `tracker.py attach <file>` takes mp3, m4a, aac, ogg, oga, opus, webm, wav or
+  flac up to 16 MB, and the comment plays it written `![what it is](<that path>)`. Its alt text is
+  never `transcribe` or `transcribed`, which mark a person's voice message: `transcribe` would hold
+  the item until the loop transcribed it. A `![transcribed](sounds/...)` with a quote under it is a voice message
   of the comment's author, transcribed by the loop: read the quote as their own words - and still
   never edit a comment yourself.
 - **Controls in a comment.** A comment's markdown can hold controls the reader clicks in the page,
