@@ -167,6 +167,10 @@ def served(tmp_path):
     to an account `agent` reached with a key - the environment tracker.py is run with."""
     binary = _server_binary()
     if not binary:
+        # CI fetches the server (tests.yml); there a missing one is a broken run, not a skip, so
+        # these tests cannot quietly stop running.
+        if os.environ.get("CI"):
+            pytest.fail("no overseer-server in CI: AGENTLOOP_OVERSEER_SERVER names no file")
         pytest.skip("no overseer-server: set AGENTLOOP_OVERSEER_SERVER")
     root = tmp_path / "root"
     (root / "agent" / "sounds" / "proj").mkdir(parents=True)

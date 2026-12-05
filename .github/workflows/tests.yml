@@ -5,8 +5,13 @@
 # and every pull request test on Linux alone. A tag is not tested again: it names a commit the push
 # to its branch tested already.
 #
-# The suite is small and needs nothing but Python, pytest and git: no test starts an Overseer
-# server or reaches the network (item prunetests), so a run takes a minute or two on any system.
+# The suite needs Python, pytest, git and overseer-server: the tests of tracker.py against a real
+# tracker (test_quick_add's `served` fixture, test_attach) start one on loopback. Nothing else starts
+# a server or reaches the network (item prunetests). The server is the latest release of Overseer,
+# downloaded for the runner's system (item ciserver): seconds, and no Rust, where a cold build from
+# source takes minutes. A release is also what the loops talk to, since the deployed server is one.
+# In CI those tests fail rather than skip when the binary is missing, so they cannot quietly stop
+# running.
 
 name: tests
 
@@ -47,6 +52,43 @@ jobs:
 
       - name: Install AgentLoop
         run: python -m pip install -e ".[test]"
+
+      # The latest release's overseer-server for this runner, with that release's template library
+      # beside it. A binary built from source finds the library in its checkout, but a release
+      # binary finds it only in a `library` folder beside it (or OVERSEER_LIBRARY, which the tests'
+      # conftest strips). Without it no tracker the tests write inherits its template. Both
+      # repositories are public, so the run's own token reads the release.
+      - name: Fetch overseer-server
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "${{ runner.os }}-${{ runner.arch }}" in
+            Linux-X64) target=x86_64-unknown-linux-gnu ;;
+            Windows-X64) target=x86_64-pc-windows-msvc ;;
+            macOS-ARM64) target=aarch64-apple-darwin ;;
+            macOS-X64) target=x86_64-apple-darwin ;;
+            *) echo "::error::no overseer-server release for ${{ runner.os }}-${{ runner.arch }}"; exit 1 ;;
+          esac
+          repo=AxelStrem/Overseer
+          tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)"
+          echo "overseer-server $tag for $target"
+          dir="$RUNNER_TEMP/overseer"
+          mkdir -p "$dir/source"
+          gh release download "$tag" --repo "$repo" --pattern "overseer-server-*-$target.*" --dir "$dir"
+          gh release download "$tag" --repo "$repo" --archive tar.gz --output "$dir/source.tar.gz"
+          # Git's bash on Windows has GNU tar, which does not read zip; unzip it there.
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            unzip -o "$dir"/overseer-server-*.zip -d "$dir"
+            binary="$dir/overseer-server.exe"
+          else
+            tar -xzf "$dir"/overseer-server-*.tar.gz -C "$dir"
+            binary="$dir/overseer-server"
+            chmod +x "$binary"
+          fi
+          [ -f "$binary" ] || { echo "::error::the release held no $(basename "$binary")"; exit 1; }
+          tar -xzf "$dir/source.tar.gz" -C "$dir/source" --strip-components=1
+          mv "$dir/source/library" "$dir/library"
+          echo "AGENTLOOP_OVERSEER_SERVER=$binary" >> "$GITHUB_ENV"
 
       # -rsfE lists every skipped test and why, and every failed or errored one. Failed tests are
       # also made annotations of the job (tests/conftest.py), which anyone can read through the API,
