@@ -1,0 +1,2 @@
+brew "pytest"
+brew "actionlint"
