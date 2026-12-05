@@ -509,11 +509,12 @@ def _held(path: Path, tracker: str) -> dict | None:
 
 
 def project_for(machine: config.Machine, loop: config.Loop, loop_dir: Path, *, read: bool = True,
-                timeout: float = 30.0, worker: str | None = None) -> Loaded:
+                timeout: float = 30.0, worker: str | None = None, copy_if_away: bool = True) -> Loaded:
     """The project a loop works, read from its tracker: with `read`, the definition read from the server and settled against the copy accepted (`settle`), or the copy
     when the server cannot be reached, saying so; without, only the copy - the page's, which never
     waits on the network - or none. A change waiting to be accepted leaves the project the one
-    accepted before it, with `pending` set.
+    accepted before it, with `pending` set. Without `copy_if_away`, a server that cannot be reached
+    raises Unreachable rather than falling back on the copy.
 
     A definition that the server gives and that fails its checks is a ConfigError even when a copy
     is kept: a wrong definition is not an outage, and is to be put right on the server."""
@@ -541,6 +542,8 @@ def project_for(machine: config.Machine, loop: config.Loop, loop_dir: Path, *, r
         raw = fetch(server, key, tracker, timeout)
         settled = settle(loop_dir, tracker, raw, config.accept_mode(machine, loop), file_getter(server, key, tracker, timeout))
     except Unreachable as why:
+        if not copy_if_away:
+            raise
         if held is None:
             raise config.ConfigError(f"{tracker} definition", "", f"could not be read ({why}), and this loop keeps no copy "
                                      "of it, so the run does not start") from None
@@ -564,6 +567,14 @@ def project_for(machine: config.Machine, loop: config.Loop, loop_dir: Path, *, r
         note = (f"{loop.project}'s definition has changed since this loop last read it, and this run is on the new one "
                 f"(acceptDefinition is auto). agentloop show-definition {loop.name} shows what changed.")
     return Loaded(project(tracker, raw, loop_dir=loop_dir), note, tag=tag)
+
+
+def refresh(machine: config.Machine, loop: config.Loop, loop_dir: Path, timeout: float = 30.0) -> Loaded:
+    """The definition read from the server again and settled against the copy, as a start reads it,
+    for a loop that is not running (item 4rw6): the page judges a start on the copy, so a copy the
+    loop cannot start on - its `systems` leaving this OS out - would otherwise never be read again.
+    Unlike a start it never falls back on the copy: Unreachable is raised for the caller to say."""
+    return project_for(machine, loop, loop_dir, timeout=timeout, copy_if_away=False)
 
 
 # A change, seen and accepted (item doc-change)

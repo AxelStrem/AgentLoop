@@ -80,6 +80,9 @@ def _parser() -> argparse.ArgumentParser:
     show_def.add_argument("loop")
     accept = sub.add_parser("accept", help="accept a loop's changed definition, or dismiss one already used")
     accept.add_argument("loop")
+    read_def = sub.add_parser("read-definition", help="read a stopped loop's definition from its tracker again, as a start "
+                                                      "would, and show what changed")
+    read_def.add_argument("loop")
     approve = sub.add_parser("approve-limit", help="let a worker's loops go on past one of its usage limits until that window resets")
     approve.add_argument("worker")
     approve.add_argument("window", nargs="?", help="five_hour, seven_day, overage, ...; the first it is past when left out")
@@ -576,7 +579,8 @@ def _approve_limit(args: argparse.Namespace) -> int:
 
 def _definition(args: argparse.Namespace) -> int:
     """`show-definition` and `accept` (item doc-change): what a loop on a tracker keeps of its
-    definition, read from its folder, never from the server."""
+    definition, read from its folder, never from the server. `read-definition` reads it from the
+    server first, as a start would, then shows it as `show-definition` does (item 4rw6)."""
     from agentloop import config, definition, loop
 
     try:
@@ -586,6 +590,21 @@ def _definition(args: argparse.Namespace) -> int:
         print(f"agentloop {args.command}: {error}", file=sys.stderr)
         return 2
     folder = loop.loop_dir(found.project, found.name)
+    if args.command == "read-definition":
+        # A running loop reads it itself between sessions; two settling one folder would race.
+        if found.name in loop.alive_loops(found.project):
+            print(f"agentloop read-definition: {found.name} is running, and reads its definition itself between sessions.",
+                  file=sys.stderr)
+            return 1
+        try:
+            definition.refresh(machine, found, folder)
+        except definition.Unreachable as why:
+            print(f"agentloop read-definition: {found.tracker}'s definition could not be read ({why}).", file=sys.stderr)
+            return 1
+        except config.ConfigError as error:
+            print(f"agentloop read-definition: {error}", file=sys.stderr)
+            return 1
+        print(f"Read {found.tracker}'s definition again.")
     if args.command == "accept":
         done = definition.accept(folder, found.tracker)
         print({"accepted": f"The change to {found.project}'s definition is accepted; {found.name} goes on with it.",
@@ -602,6 +621,8 @@ def _definition(args: argparse.Namespace) -> int:
         for e in raw.get(part) or []:
             print(f"  {what} {e['name']}" + (f" - {e['about']}" if e.get("about") else ""))
     print(f"  systems: {', '.join(raw['systems']) if raw.get('systems') else 'every system'}")
+    if raw.get("systems") and config.this_system() not in raw["systems"]:
+        print(f"  (not {config.this_system()}: a run does not start here on this definition)")
     print(f"  settings: {json.dumps(raw.get('settings') or {})}")
     print("")
     print(raw.get("description") or "")
@@ -693,7 +714,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.command == "add":
         return _add(args)
-    if args.command in ("show-definition", "accept"):
+    if args.command in ("show-definition", "accept", "read-definition"):
         return _definition(args)
     if args.command == "approve-limit":
         return _approve_limit(args)

@@ -643,7 +643,12 @@ class Run:
         self.settings.update(self.overrides)
         check_transcribe_only(loop.name, self.settings)
         try:
-            config.check_system(project)
+            # A change waiting to be accepted is the definition the run goes on with once it is,
+            # and the run is held until then: a copy that left this OS out, put right on the
+            # server, must not refuse the start that would show the fix (item 4rw6). `_take`
+            # judges it again when it is accepted.
+            waiting = definition.pending(self.loop_dir, loop.tracker) if loaded.pending else None
+            config.check_system(definition.project(loop.tracker, waiting["definition"]) if waiting else project)
             placed = config.place_repos(loop, project)
         except config.ConfigError as error:
             raise LoopError(str(error)) from None

@@ -495,14 +495,32 @@ function setStatus(name, status) {
   if (pane) pane.setStatus(status);
 }
 
+// The loop with its definition read from the server again, as its start would read it (item 4rw6):
+// what the page judges a start on is otherwise the copy last read, and a copy the loop cannot start
+// on - its systems set wrong, then put right on the server - would never be read again. When it
+// cannot be read, the copy, with why.
+async function readLoopDefinition(name) {
+  const path = `/api/loops/${encodeURIComponent(name)}`;
+  try {
+    return { fresh: await api("POST", `${path}/read-definition`, {}), unread: null };
+  } catch (error) {
+    return { fresh: await api("GET", path), unread: (error.message || String(error)).replace(/\.$/, "") };
+  }
+}
+
 async function startLoop(name) {
   try {
-    const [fresh] = await Promise.all([api("GET", `/api/loops/${encodeURIComponent(name)}`), loadAccounts(false).catch(() => null)]);
+    const [{ fresh, unread }] = await Promise.all([readLoopDefinition(name), loadAccounts(false).catch(() => null)]);
+    const known = loopOf(name);
+    if (known) {
+      Object.assign(known, fresh);
+      renderLoops();
+    }
     const worker = workerOf(fresh.worker);
     const out = worker && (worker.login.state === "out" || worker.login.state === "no-folder");
     const unknown = worker && worker.login.state === "unknown";
     if (fresh.missing.length || out || unknown) {
-      beforeStart(fresh, worker, { blocked: fresh.missing.length > 0 || out });
+      beforeStart(fresh, worker, { blocked: fresh.missing.length > 0 || out, unread });
       return;
     }
     await reallyStart(name);
@@ -524,7 +542,7 @@ async function reallyStart(name) {
 
 // Asks for what a start needs first: the repositories the loop has not placed, a worker that is not
 // logged in.
-function beforeStart(loop, worker, { blocked }) {
+function beforeStart(loop, worker, { blocked, unread = null }) {
   const dialog = $("before-start");
   $("before-title").textContent = `Before ${loop.name} can start`;
   const body = $("before-body");
@@ -532,6 +550,9 @@ function beforeStart(loop, worker, { blocked }) {
   if (loop.missing.length) {
     body.append(h("p", { text: "The loop is missing:" }),
       h("ul", {}, loop.missing.map((m) => h("li", {}, h("code", { text: m.field }), " ", m.message))));
+    body.append(h("p", { class: unread ? "problem" : "", text: unread
+      ? `Its definition could not be read again (${unread}), so this is judged on the copy read ${loop.definitionRead || "before"}.`
+      : "Judged on its definition as just read from the tracker: put it right there, then read it again." }));
   }
   if (worker && worker.login.state !== "in") {
     body.append(h("p", {}, `Its worker ${worker.name} is `, h("strong", { text: worker.login.line }),
@@ -541,6 +562,7 @@ function beforeStart(loop, worker, { blocked }) {
   const buttons = $("before-buttons");
   buttons.replaceChildren(h("span", {},
     h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+    loop.missing.length ? h("button", { type: "button", onclick: () => { dialog.close(); startLoop(loop.name); } }, "Read definition again") : null,
     loop.missing.length ? h("button", { type: "button", onclick: () => { dialog.close(); editLoop(loop.name, loop.missing); } }, "Set them") : null,
     worker && worker.login.state !== "in" ? h("button", { type: "button", onclick: async () => {
       dialog.close();

@@ -224,6 +224,7 @@ ROUTES = [
     ("POST", r"/api/loops/([^/]+)/kill", "kill"),
     ("POST", r"/api/loops/([^/]+)/auto-start", "auto_start"),
     ("POST", r"/api/loops/([^/]+)/accept-definition", "accept_definition"),
+    ("POST", r"/api/loops/([^/]+)/read-definition", "read_loop_definition"),
     ("POST", r"/api/loops/([^/]+)/setup", "setup_again"),
     ("POST", r"/api/output", "output"),
     ("GET", r"/api/settings", "get_settings"),
@@ -731,6 +732,18 @@ class Handler(BaseHTTPRequestHandler):
         self._body()
         _, found = self._machine_loop(name)
         definition.accept(loop_mod.loop_dir(found.project, found.name), found.tracker)
+        self.route_get_loop(name)
+
+    def route_read_loop_definition(self, name: str) -> None:
+        """The page's Start, and its Read definition again: the loop's definition read from the
+        server and settled against its copy, as a start would, so that a copy it cannot start on -
+        `systems` set wrong, then put right on the server - does not keep it from starting (item
+        4rw6). A loop that is running reads it itself between sessions, and is left to."""
+        self._body()
+        machine, found = self._machine_loop(name)
+        with self.server.loop_lock(name):
+            if not self.server.runner.status(name).alive:
+                definition.refresh(machine, found, loop_mod.loop_dir(found.project, found.name))
         self.route_get_loop(name)
 
     def route_setup_again(self, name: str) -> None:

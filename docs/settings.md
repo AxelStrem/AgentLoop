@@ -374,6 +374,16 @@ To see the change and act on it:
 - **In a terminal:** `agentloop show-definition <loop>` prints the definition and the same diff.
   `agentloop accept <loop>` accepts a waiting change, or dismisses one already in use.
 
+A loop that is not running reads its definition only when it starts, and the page judges whether
+it can start on the copy it last read. So the page's **Start** reads the definition from the server
+again first, as the start would, and settles it as above (`POST /api/loops/<loop>/read-definition`);
+the dialog that says what keeps a loop from starting has **Read definition again** for after it is
+put right on the server. `agentloop read-definition <loop>` does the same in a terminal, then shows
+the definition as `show-definition` does. A `systems` set wrong and then put right is picked up so:
+under `auto` at once, under `ask` as a change to accept, which a start judges the system on - the
+run is held for it rather than refused. A running loop reads it itself between sessions, and is
+left to.
+
 A running loop sees what is accepted within a few seconds, and goes on. A loop's JSON gains
 `definitionChange` (`{"pending", "read_at", "diff"}`, or `null`) and `acceptDefinition`. While a
 change waits, `definition` and `missing` are judged on the changed definition, so its paths can be
