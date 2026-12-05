@@ -22,6 +22,12 @@ Differences from the script, each deliberate:
   items once one has been left too long (`overdue`). The script only prints them.
   Only the session's own hunks of such a file are never committed: they were written against the
   owner's uncommitted code, and a commit of them alone may refer to code that is in no commit.
+- The loop's own files - the Brewfile (brew.py) - are committed with a session whenever they are
+  changed, changed before it or not (item ryvw): sessions are told the loop commits it, and they
+  only add lines to it. A session whose commit never ran - one cut off and given up, or a merge
+  session that changed the clone - would otherwise leave it changed for good, every later
+  session's tools would be left out of their commits, and the loop would hold for it. The script
+  has no Brewfile.
 """
 
 from __future__ import annotations
@@ -184,12 +190,27 @@ def repo_status(repos: list[Path]) -> str:
             "work in progress unless they are this item's:\n\n" + "\n\n".join(parts) + "\n\n")
 
 
-def _new(before: Snapshot, repo: Path, now: dict[str, str]) -> list[str]:
+Own = dict[Path, set[str]]
+
+
+def _new(before: Snapshot, repo: Path, now: dict[str, str], own: Own | None = None) -> list[str]:
     was = before.get(repo, {})
-    return [path for path in now if path not in was]
+    mine = (own or {}).get(repo, set())
+    return [path for path in now if path not in was or path in mine]
 
 
-def since(before: Snapshot, repos: list[Path], lock: Path | None = None) -> dict[str, dict[str, list[str]]]:
+def _split(before: Snapshot, repo: Path, now: dict[str, str], own: Own | None) -> tuple[list[str], list[str], list[str]]:
+    """A repository's changed files as a session left them: its own, to commit; the owner's it
+    changed again, to leave; and the owner's it did not touch. A path of the loop's own (`own`) is
+    the session's whenever it is changed, whatever the snapshot said of it."""
+    was = before.get(repo, {})
+    mine = _new(before, repo, now, own)
+    mixed = [path for path in now if path in was and was[path] != now[path] and path not in mine]
+    same = [path for path in now if path in was and was[path] == now[path] and path not in mine]
+    return mine, mixed, same
+
+
+def since(before: Snapshot, repos: list[Path], lock: Path | None = None, *, own: Own | None = None) -> dict[str, dict[str, list[str]]]:
     """What a session has changed so far, by repository name, as `commit_session` would reckon it
     now: `mine`, the files it made or changed that were clean before it, which it would commit,
     and `mixed`, the owner's files it changed again, which it would leave. Only repositories with
@@ -197,10 +218,7 @@ def since(before: Snapshot, repos: list[Path], lock: Path | None = None) -> dict
     found: dict[str, dict[str, list[str]]] = {}
     with commit_lock(lock):
         for repo in repos:
-            now = changed(repo)
-            was = before.get(repo, {})
-            mine = _new(before, repo, now)
-            mixed = [path for path in now if path in was and was[path] != now[path]]
+            mine, mixed, _ = _split(before, repo, changed(repo), own)
             if mine or mixed:
                 found[repo.name] = {"mine": mine, "mixed": mixed}
     return found
@@ -218,14 +236,14 @@ def snapshot_from(record: dict) -> Snapshot:
     return {Path(repo): {str(path): str(hashed) for path, hashed in files.items()} for repo, files in record.items()}
 
 
-def session_lines(before: Snapshot, repos: list[Path], lock: Path | None = None) -> int:
+def session_lines(before: Snapshot, repos: list[Path], lock: Path | None = None, *, own: Own | None = None) -> int:
     """How many lines a session added and took out, in the files it changed - every line of a file
     it made - but any file changed before it began, which is left uncommitted:
     `Measure-SessionLines`. Counted before the commit, so the count can go into it."""
     total = 0
     with commit_lock(lock):
         for repo in repos:
-            for path in _new(before, repo, changed(repo)):
+            for path in _new(before, repo, changed(repo), own):
                 stat = _text(_git(repo, "diff", "--numstat", "HEAD", "--", path).stdout).splitlines()
                 # Nothing to compare against at HEAD: a file the session made, compared with nothing.
                 if not stat:
@@ -274,18 +292,18 @@ def _concluding(repo: Path) -> bool:
                for head in ("MERGE_HEAD", "CHERRY_PICK_HEAD"))
 
 
-def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: Path | None = None) -> Committed:
+def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: Path | None = None,
+                   own: Own | None = None) -> Committed:
     """Commit, in each repository, what changed since `before` was taken - and only that:
     `Commit-Session`. A file already changed before the session, and changed again, holds the
-    owner's work and the agent's together; it is left for the owner, and said so."""
+    owner's work and the agent's together; it is left for the owner, and said so. The loop's own
+    files (`own`, by repository) are committed whenever they are changed."""
     result = Committed()
     with commit_lock(lock):
         for repo in repos:
             now = changed(repo)
             was = before.get(repo, {})
-            mine = _new(before, repo, now)
-            mixed = [path for path in now if path in was and was[path] != now[path]]
-            same = [path for path in now if path in was and was[path] == now[path]]
+            mine, mixed, same = _split(before, repo, now, own)
             if same:
                 result.untouched[repo.name] = same
             if mixed:
@@ -314,7 +332,7 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                 # owner's work is unstaged and stays out. One that holds files changed before the
                 # session was begun before it, and is the owner's to finish.
                 staged = _text(_git(repo, "diff", "--cached", "--name-only", "-z").stdout).split("\0")
-                theirs = [path for path in staged if path in was]
+                theirs = [path for path in staged if path in was and path not in mine]
                 if theirs:
                     result.said.append(f"not committed in {repo.name}: a merge in progress holds files changed before this session: {', '.join(theirs)}")
                     result.ok = False

@@ -370,3 +370,47 @@ def test_since_names_the_sessions_files_and_the_owners_it_changed(tmp_path, repo
     assert commits.snapshot_from(json.loads(json.dumps(commits.snapshot_record(before)))) == before
     with pytest.raises(ValueError):
         commits.snapshot_from({"repo": "not files"})
+
+
+def test_a_brewfile_a_given_up_session_left_is_committed_by_the_next(tmp_path, monkeypatch, repo):
+    # Item ryvw: the cut-off session added a tool and was given up; every later session's own
+    # tools went uncommitted with it, and the loop held for the file.
+    (repo / "owner.txt").write_text("the owner's work\n")
+
+    def adds_a_tool(spec):
+        (repo / "Brewfile").write_text('brew "pytest"\n')
+        raise Cut
+
+    item = {"handle": "item", "stage": "ready", "complexity": "low"}
+    first = bare_run(tmp_path / "first", monkeypatch, repo, [adds_a_tool], {"item": item})
+    first.read_next = lambda *args: {"handle": "item", "title": "T", **item}
+    with pytest.raises(Cut):
+        first._loop()
+    kept, sid = record(first), first.specs[0].session_id
+    assert "Brewfile" not in kept["before"][str(repo)]
+    # Given up: taken up once already.
+    items = {"item": {"handle": "item", "stage": "ready", "title": "T"}}
+    run = again(tmp_path, monkeypatch, repo, dict(kept, resumes=1), [], items, transcripts={sid}, resumeUpTo=1)
+    assert run._loop() == 0
+    assert any("not taken up" in line and "repo/Brewfile" in line for line in run.lines)
+    assert "?? Brewfile" in git(repo, "status", "--porcelain")
+
+    # Each later session adds a tool of its own: each is committed, and nothing is left or held.
+    for n, tool in enumerate(("actionlint", "jq")):
+        def adds_another(spec, tool=tool):
+            path = repo / "Brewfile"
+            path.write_text(path.read_text() + f'brew "{tool}"\n')
+            (repo / f"other{n}.py").write_text("z = 1\n")
+            return done()
+
+        other = {"handle": f"other{n}", "stage": "ready", "complexity": "low", "title": "T"}
+        start = tmp_path / f"later{n}"
+        start.mkdir()
+        run = bare_run(start, monkeypatch, repo, [adds_another], {other["handle"]: dict(other, stage="testing")}, leftSessions=1)
+        picks = [other]
+        run.read_next = lambda *args: dict(picks.pop(0)) if picks else {"signal": "Nothing to work."}
+        assert run._loop() == 0
+        assert sorted(git(repo, "show", "--name-only", "--format=", "HEAD").split()) == ["Brewfile", f"other{n}.py"]
+        assert not run.left_file.exists() and run.clock.now() and not any("Left uncommitted" in line for line in run.lines)
+    assert git(repo, "show", "HEAD:Brewfile") == 'brew "pytest"\nbrew "actionlint"\nbrew "jq"\n'
+    assert " M owner.txt" in git(repo, "status", "--porcelain")

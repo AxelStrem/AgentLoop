@@ -43,6 +43,34 @@ def test_a_file_changed_before_and_not_touched_is_not_left(tmp_path, lock):
     assert result.left == {} and result.untouched == {"repo": ["README.md"]} and result.said == []
 
 
+def test_the_loops_own_file_is_committed_whenever_it_is_changed(tmp_path, lock):
+    # A Brewfile a session whose commit never ran left changed (item ryvw).
+    repo = make_repo(tmp_path / "repo", {"code.py": "x = 1\n"})
+    own = {repo: {"Brewfile"}}
+    (repo / "Brewfile").write_text('brew "jq"\n')
+    (repo / "code.py").write_text("the owner's\n")
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "Brewfile").write_text('brew "jq"\nbrew "ripgrep"\n')
+    (repo / "code.py").write_text("the owner's and the agent's\n")
+    assert commits.since(before, [repo], lock=lock, own=own) == {"repo": {"mine": ["Brewfile"], "mixed": ["code.py"]}}
+    assert commits.session_lines(before, [repo], lock=lock, own=own) == 2
+    result = commits.commit_session(before, "m", [repo], lock=lock, own=own)
+    assert result.ok and result.left == {"repo": ["code.py"]} and result.untouched == {}
+    assert git(repo, "show", "HEAD:Brewfile") == 'brew "jq"\nbrew "ripgrep"\n'
+    # Changed before and not touched: committed all the same, with what the session made.
+    (repo / "Brewfile").write_text('brew "jq"\n')
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "new.py").write_text("y = 1\n")
+    result = commits.commit_session(before, "m", [repo], lock=lock, own=own)
+    assert result.ok and result.untouched == {"repo": ["code.py"]}
+    assert sorted(git(repo, "show", "--name-only", "--format=", "HEAD").split()) == ["Brewfile", "new.py"]
+    # Without `own`, as before: the owner's.
+    (repo / "Brewfile").write_text('brew "jq"\nbrew "fd"\n')
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "Brewfile").write_text('brew "jq"\nbrew "fd"\nbrew "bat"\n')
+    assert commits.commit_session(before, "m", [repo], lock=lock).left == {"repo": ["Brewfile"]}
+
+
 # The record
 
 def test_the_record_counts_sessions_in_a_row_and_drops_what_is_committed():
@@ -90,6 +118,7 @@ def bare_run(tmp_path: Path, repo: Path, clock=None, **settings) -> loop.Run:
     folder = tmp_path / "loop"
     folder.mkdir()
     run.repos = [repo]
+    run.workdir = repo
     run.loop_dir = folder
     run.left_file = folder / "left.json"
     run.status_file = folder / "status.json"
@@ -176,3 +205,13 @@ def test_a_file_changed_before_and_not_touched_is_said_once_and_holds_nothing(tm
     assert run.notes == [] and not run.left_file.exists()
     assert status(run)["leftFiles"] is None
     assert run._left_hold() is None
+
+
+def test_a_record_naming_the_brewfile_holds_nothing(tmp_path):
+    # Left by a build from before item ryvw, when the Brewfile could be left.
+    repo = make_repo(tmp_path / "repo", {"Brewfile": 'brew "jq"\n'})
+    (repo / "Brewfile").write_text('brew "jq"\nbrew "fd"\n')
+    run = bare_run(tmp_path, repo, leftSessions=1)
+    run.left_file.write_text(json.dumps({"repo": {"Brewfile": {"since": run._now(), "sessions": 5}}}), encoding="utf-8")
+    assert run._left_hold() is None
+    assert run.clock.slept == 0 and status(run)["leftFiles"] is None

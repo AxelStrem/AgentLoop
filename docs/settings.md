@@ -614,6 +614,12 @@ a run in the output, and holds nothing up. Only the session's own hunks of such 
 committed: they were written against code that is in no commit, and a commit of them alone may not
 build.
 
+The loop's own file is the exception: the Brewfile at the top of the first repository is committed
+with a session whenever it is changed, changed before the session or not, and never counts as left
+(item ryvw). Sessions only add lines to it, and are told the loop commits it; one whose commit never
+ran - cut off and given up, or a merge session that changed the clone - would otherwise keep every
+later session's tools out of their commits, and hold the loop.
+
 ### A session cut off
 
 A session can end before the loop commits its work: the machine loses power, the container stops,

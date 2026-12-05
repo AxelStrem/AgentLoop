@@ -1099,7 +1099,7 @@ class Run:
             return
         p = self.phase
         model = signature(p.model or route["model"], route)
-        lines = commits.session_lines(before, self.repos)
+        lines = commits.session_lines(before, self.repos, own=self._own())
         record = ["work", item["handle"], "--kind", kind, "--model", model, "--moved", f"{item.get('stage')} > {now.get('stage')}",
                   "--points", str(points_of(now)), "--cost", figure(round(p.cost, 2)),
                   "--read", str(round((p.read + p.input) / 1000)), "--written", str(round(p.write / 1000)),
@@ -1392,7 +1392,7 @@ class Run:
         self.suggested = lines.next
         self.add_work_record(before, item, kind, route, now)
         self.finish_tested(now)
-        done = commits.commit_session(before, message, self.repos)
+        done = commits.commit_session(before, message, self.repos, own=self._own())
         if done.ok:
             remove(self.interrupted_file)
         for said in done.said:
@@ -2798,7 +2798,7 @@ class Run:
             self.add_attempt(picked, kind, route, old_session, "interrupted", now)
             record["ended"] = "interrupted"
             self._write_interrupted(record)
-        files = commits.since(before, self.repos)
+        files = commits.since(before, self.repos, own=self._own())
         resumes = int(record.get("resumes") or 0)
         if now.get("closed"):
             self.give_up_interrupted(handle, "it is closed", None, files)
@@ -2834,7 +2834,7 @@ class Run:
         record = self._read_interrupted() or {}
         if files is None:
             try:
-                files = commits.since(commits.snapshot_from(record.get("before") or {}), self.repos)
+                files = commits.since(commits.snapshot_from(record.get("before") or {}), self.repos, own=self._own())
             except ValueError:
                 files = {}
         names = [f"{repo}/{path}" for repo, found in sorted(files.items()) for path in found.get("mine", [])]
@@ -2858,12 +2858,28 @@ class Run:
 
     # Files left uncommitted (item leftfiles)
 
+    def _own(self) -> commits.Own:
+        """The loop's own files, committed with a session whenever they are changed (item ryvw):
+        the Brewfile, on any machine, since it is the loop's whether brew runs here or not."""
+        return {self.workdir: {brew.BREWFILE}}
+
     def _read_left(self) -> commits.LeftRecord:
         try:
             record = json.loads(self.left_file.read_bytes().decode("utf-8"))
         except (OSError, ValueError):
             return {}
-        return record if isinstance(record, dict) else {}
+        if not isinstance(record, dict):
+            return {}
+        # The loop's own files are never left now; a record an older build wrote may still name
+        # them, and would hold the loop for a file the next session commits.
+        for repo, paths in self._own().items():
+            if isinstance(record.get(repo.name), dict):
+                kept = {path: value for path, value in record[repo.name].items() if path not in paths}
+                if kept:
+                    record[repo.name] = kept
+                else:
+                    del record[repo.name]
+        return record
 
     def _still(self) -> dict[str, set[str]]:
         """What is changed in each repository now, by its name, as the record keeps them."""
