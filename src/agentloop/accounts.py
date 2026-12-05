@@ -406,25 +406,36 @@ def approvals(worker: str) -> dict[str, float]:
 def over_limit(worker: config.Worker, now: float | None = None) -> usage.Over | None:
     """The window of the worker's last report that is past its limit, unapproved, or None."""
     last = last_usage(worker.name)
-    if not last or not worker.limits:
+    if not last or not worker.enforced_limits:
         return None
-    return usage.over_limit(last[1], worker.limits, approvals(worker.name), time.time() if now is None else now)
+    return usage.over_limit(last[1], worker.enforced_limits, approvals(worker.name), time.time() if now is None else now)
+
+
+# Why going on into the extra usage is refused (item 83ys).
+NO_EXTRA_USAGE = ("Going on into extra usage, billed past the plan's allowance, is not approved for a while: "
+                  "{worker}'s loops wait for the window to reset, unless its extraUsage setting allows it.")
 
 
 def approve(worker: config.Worker, window: str | None = None, now: float | None = None) -> usage.Over:
     """Approves going on past the limit the worker is over - `window`'s, or the first - until that
     window resets; the approvals that have lapsed are let go of. A ValueError when it is over none,
-    or not over `window`'s."""
+    or not over `window`'s, and when it is the extra usage (item 83ys): paid usage is never approved
+    for a while, only allowed by the worker's `extraUsage` setting."""
     now = time.time() if now is None else now
+    if window == usage.OVERAGE:
+        raise ValueError(NO_EXTRA_USAGE.format(worker=worker.name))
     over = over_limit(worker, now)
     if window is not None and (over is None or over.window != window):
         # Over another first, perhaps: `window` is asked of alone, as if the others were approved.
         last = last_usage(worker.name)
-        only = {window: worker.limits[window]} if worker.limits and window in worker.limits else None
+        limits = worker.enforced_limits
+        only = {window: limits[window]} if limits and window in limits else None
         over = usage.over_limit(last[1], only, approvals(worker.name), now) if last and only else None
     if over is None:
         said = f"its {usage.window_name(window)} limit" if window else "any of its limits"
         raise ValueError(f"{worker.name} is not past {said}: there is nothing to approve.")
+    if over.window == usage.OVERAGE:
+        raise ValueError(NO_EXTRA_USAGE.format(worker=worker.name))
     kept = {k: v for k, v in approvals(worker.name).items() if v > now}
     kept[over.window] = over.until(now)
     _write_whole(approvals_file(worker.name), kept)

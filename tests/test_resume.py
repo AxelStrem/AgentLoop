@@ -74,7 +74,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     run.overseer = None
     run.project_env = None
     run.claude = "claude"
-    run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login", manager=None)
+    run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login", extra_usage=False, manager=None)
     run.on_start = None
     run.lock = None
     run.iteration = 0

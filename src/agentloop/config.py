@@ -515,6 +515,21 @@ class Worker:
     # or going on past it is approved (item h87x): {"five_hour": 0.8, "seven_day": 0.9}, any window
     # a report names, and "overage", the extra usage, whose one limit is 0.
     limits: dict | None = None
+    # Whether its sessions may go on into extra usage, billed past the plan's allowance (item
+    # 83ys). False by default: a loop pauses, or ends the session at work, once a report says extra
+    # usage is being used, and no approval on the page lets it go on.
+    extra_usage: bool = False
+
+    @property
+    def enforced_limits(self) -> dict | None:
+        """Its limits as the loop holds them: with the extra usage's, 0, unless `extra_usage`
+        allows it, which wins over a `limits.overage` of older settings. The extra usage's comes
+        first, so that a worker on it is said to be past that, which no approval lifts, rather than
+        past a window whose approval would not let it go on."""
+        limits = {k: v for k, v in (self.limits or {}).items() if k != "overage"}
+        if not self.extra_usage:
+            limits = {"overage": 0.0, **limits}
+        return limits or None
 
     @property
     def sign_in_kind(self) -> str | None:
@@ -737,7 +752,12 @@ def parse_settings(raw: dict, path: Path) -> Settings:
                               "null for the folder's login, or {\"token\": VARIABLE} or {\"apiKey\": VARIABLE}: "
                               "the name of the environment variable holding it, never the secret")
         limits = _limits(where, f"{at}.limits", w.get("limits"))
-        workers.append(Worker(name, claude, overseer, manager, sign_in, limits))
+        extra_usage = w.get("extraUsage", False)
+        if extra_usage is None:
+            extra_usage = False
+        if not isinstance(extra_usage, bool):
+            raise ConfigError(where, f"{at}.extraUsage", "true to let its sessions use extra usage, billed past the plan; false or absent for none")
+        workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage))
 
     # Each loop's own keys checked first, then each copy filled in from the loop it is like, which
     # may come after it in the file.

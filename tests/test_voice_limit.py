@@ -70,7 +70,7 @@ def bare_run(tmp_path: Path, monkeypatch, results, clock=None) -> loop.Run:
     run.project_env = {}
     run.on_start = None
     run.project_def = SimpleNamespace(description="A project.")
-    run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login")
+    run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login", extra_usage=False)
     run.states = []
     run.claims = []
     run.heard = []

@@ -77,6 +77,10 @@ Differences from the script, each deliberate:
   in a session - until the window resets or going on past it is approved (`_pause`). The script
   has none; its `-StopAtWeeklyUse` (`Test-WeekUsed`) stopped the loop at a share of the week, and
   is retired here: a worker's weekly limit pauses its loops there instead.
+- A worker allows no extra usage, billed past the plan, unless its `extraUsage` says so (item
+  83ys): a session that reports using it is ended on that report and resumed once the window
+  resets, waited out without asking the account, whose every answer would be billed. The script
+  has nothing like it.
 - A loop's worker may be `auto` (item auto-worker-choice, choose.py): the run picks one of the
   workers before each item it takes afresh, by the usage each account has left and the other loops
   at work, and waits only when every one is blocked (`_choose`). A triage's build, an item gone on
@@ -497,6 +501,44 @@ def run_lock(project: str, path: Path, wait: float = 0.0) -> Iterator[RunLock]:
         if not mutex.held and not others:
             raise LoopError(f"A loop is already working {project}: the script, run-agent-loop.ps1.")
         yield RunLock(project, name, mutex, others)
+
+
+# Extra usage, which a worker may not allow (item 83ys)
+
+class OverageGuard:
+    """Ends a session on its first rate report of extra usage when its worker allows none (item
+    83ys). claude goes on into extra usage by itself once a window runs out, if the account lets
+    it; the loop's limits are looked at only between sessions, so one session could otherwise
+    spend extra usage for as long as it runs. At most what the call that report came with cost is
+    billed. The session's tree is ended as runner ends it on each system."""
+
+    def __init__(self, allowed: bool, on_start: Callable[[subprocess.Popen], None] | None):
+        self.allowed = allowed
+        self.on_start = on_start
+        self.process: subprocess.Popen | None = None
+        self.cut = False
+        self.rate: dict | None = None
+
+    def started(self, process: subprocess.Popen) -> None:
+        self.process = process
+        if self.on_start:
+            self.on_start(process)
+
+    def watch(self, on_event: Callable[[session.Event], None]) -> Callable[[session.Event], None]:
+        def seen(event: session.Event) -> None:
+            on_event(event)
+            if event.kind == "rate" and not self.allowed and not self.cut and usage.using_overage(event.data):
+                self.cut = True
+                self.rate = event.data
+                self.end()
+        return seen
+
+    def end(self) -> None:
+        # runner imports this module, so it is imported only here.
+        from agentloop import runner
+
+        if self.process is not None and self.process.poll() is None:
+            runner.end_tree(self.process.pid)
 
 
 # What a phase used
@@ -1202,7 +1244,8 @@ class Run:
                 system_file=self.system_file, settings=self.session_settings, log=log,
                 variables=dict(self.variables), state_file=self.state_file, item=item["handle"],
             )
-            r = session.run_session(spec, on_event=self._show, on_start=self.on_start)
+            guard = OverageGuard(self._extra_usage_allowed(), self.on_start)
+            r = session.run_session(spec, on_event=guard.watch(self._show), on_start=guard.started)
             final = r.final
             if r.rate:
                 self._took_rate(r.rate)
@@ -1231,17 +1274,22 @@ class Run:
             if final:
                 self.out("")
                 self.say(f"  [{final.get('subtype')}: {r.turns} turns, {figure(round(r.ms / 60000, 1))} min, ${figure(round(share, 2))}]", "DarkGray")
-            if not usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
+            if guard.cut:
+                # Ended on its first report of extra usage, which the worker does not allow (item
+                # 83ys): what it changed stays in the tree, and it is resumed once the window resets.
+                self.say(usage.OVERAGE_CUT_LINE.format(worker=self.worker.name), "DarkYellow")
+                if not self.wait_limit(guard.rate or r.rate, probing=False):
+                    return None
+            elif not usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
                 return final
-
-            if not self.wait_limit(r.rate):
+            elif not self.wait_limit(r.rate):
                 return None
             # A session stopped before claude saved it has nothing to carry on from, and starts again.
             if session.find_transcript(session_id, self.worker.claude):
                 resume = True
                 prompt = usage.resume_prompt(asked)
 
-    def wait_limit(self, rate: dict | None, variables: dict[str, str | None] | None = None) -> bool:
+    def wait_limit(self, rate: dict | None, variables: dict[str, str | None] | None = None, probing: bool = True) -> bool:
         """Waits out the usage limit a call on this worker's account was stopped by, as `Invoke-Phase`
         does: marked waiting on the page until the limit resets, asking every `askEveryMinutes`
         whether it has lifted sooner. False when a kill ended the wait. A session's wait and a
@@ -1250,6 +1298,20 @@ class Run:
         session's to ask in."""
         variables = self.variables if variables is None else variables
         told = []
+        # A worker that allows no extra usage asks no more once an asking was answered on extra
+        # usage, nor at all after a session was ended for using it (item 83ys): each asking would
+        # be billed past the plan. It waits for the reset instead.
+        allowed = self._extra_usage_allowed()
+        asking = [probing or allowed]
+
+        def ask() -> usage.Probe:
+            if not asking[0]:
+                return usage.Probe(False)
+            answer = usage.probe(self.claude, variables, self.session_settings, self.log_dir)
+            if not allowed and usage.using_overage(answer.rate):
+                asking[0] = False
+                return usage.Probe(False, answer.rate)
+            return answer
 
         def on_wait(waiting: usage.Waiting) -> None:
             # Said once, as the wait begins.
@@ -1260,7 +1322,7 @@ class Run:
 
         waited = usage.wait_out(
             rate, ask_every=float(self._s("askEveryMinutes")),
-            probe=lambda: usage.probe(self.claude, variables, self.session_settings, self.log_dir),
+            probe=ask,
             killed=self._killed, clock=self.clock, on_wait=on_wait,
         )
         self._status(state="running", until=None, limit=None)
@@ -3044,24 +3106,32 @@ class Run:
                 return 0
             self.clock.sleep(usage.POLL_SECONDS)
 
-    def _over(self) -> usage.Over | None:
-        """The window the worker is past its own limit in, unapproved (item h87x). Its limits are
-        read from the settings each time, so that the page's Edit reaches a loop already running;
-        settings that cannot be read just now leave them as they were."""
-        worker = self.worker
+    def _worker_now(self) -> config.Worker:
+        """The worker as the settings say now, so that the page's Edit reaches a loop already
+        running; settings that cannot be read just now leave it as it was."""
         try:
-            found = next((w for w in config.load_settings().workers if w.name == worker.name), None)
+            found = next((w for w in config.load_settings().workers if w.name == self.worker.name), None)
             if found is not None:
-                worker = found
+                return found
         except (config.ConfigError, OSError):
             pass
-        return accounts.over_limit(worker, self.clock.now())
+        return self.worker
+
+    def _extra_usage_allowed(self) -> bool:
+        """Whether the worker lets its sessions use extra usage, billed past the plan (item 83ys)."""
+        return self._worker_now().extra_usage
+
+    def _over(self) -> usage.Over | None:
+        """The window the worker is past its own limit in, unapproved (item h87x), its limits read
+        from the settings each time."""
+        return accounts.over_limit(self._worker_now(), self.clock.now())
 
     def _pause(self, between: bool = True) -> int | None:
         """Runs no session while the worker is past one of its own limits (item h87x): until the
         window resets, or going on past it is approved - on the page, or with `agentloop
         approve-limit` - as `_hold` waits for a definition's Accept. A session already running is
-        never ended for it, so one may go a little past. None to go on; 0 when a stop or a kill
+        never ended for it, so one may go a little past - but for extra usage its worker does not
+        allow, which ends it on its first report (`OverageGuard`, item 83ys). None to go on; 0 when a stop or a kill
         ended the wait. `between` items, no item is at work; before a build, its item still is. The
         script has nothing like it.
 

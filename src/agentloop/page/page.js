@@ -266,7 +266,10 @@ function renderLoops() {
     // Paused at its worker's own limit (item h87x): why, and the approval that lets it go on.
     // An auto loop's limit is the worker it is on now's (item auto-worker-choice).
     const onWorker = loop.worker === "auto" && s.worker ? s.worker : loop.worker;
-    if (s.state === "paused" && s.over) {
+    if (s.state === "paused" && s.over && s.over.window === "overage") {
+      // Extra usage is never approved for a while (item 83ys): only the worker's setting allows it.
+      stateCell.push(h("span", { class: "sub", text: overText(s.over) }));
+    } else if (s.state === "paused" && s.over) {
       stateCell.push(h("span", { class: "sub", text: overText(s.over) }),
         h("button", { type: "button", class: "small", "aria-label": `Go on past the limit, ${loop.name}`,
           title: `Lets every loop on ${onWorker} go on past its ${s.over.name} limit until the window resets`,
@@ -456,18 +459,19 @@ function showDefinitionChange(name) {
 const LIMIT_WINDOWS = [["five_hour", "5-hour"], ["seven_day", "weekly"]];
 
 function overText(over) {
-  if (over.window === "overage") return "using extra usage, which its worker allows none of";
+  if (over.window === "overage") return "using extra usage, billed past the plan, which its worker does not allow: it waits for the window to reset";
   return `${over.name} ${Math.round(over.used * 100)}% used, its worker's limit ${Math.round(over.limit * 100)}%`;
 }
 
-function limitsText(limits) {
+// A worker's limits as its card says them: no extra usage unless its extraUsage allows it (item 83ys).
+function limitsText(worker) {
   const parts = [];
-  for (const [key, value] of Object.entries(limits || {})) {
-    if (value === null || value === undefined) continue;
-    if (key === "overage") parts.push("no extra usage");
-    else parts.push(`${(LIMIT_WINDOWS.find(([k]) => k === key) || [key, key.replace(/_/g, " ")])[1]} ${Math.round(value * 100)}%`);
+  for (const [key, value] of Object.entries(worker.limits || {})) {
+    if (value === null || value === undefined || key === "overage") continue;
+    parts.push(`${(LIMIT_WINDOWS.find(([k]) => k === key) || [key, key.replace(/_/g, " ")])[1]} ${Math.round(value * 100)}%`);
   }
-  return parts.join(", ");
+  const extra = worker.extraUsage === true ? "lets them use extra usage, billed past the plan" : "allows no extra usage, billed past the plan";
+  return parts.length ? `pauses its loops at ${parts.join(", ")}; ${extra}` : extra;
 }
 
 async function approveLimit(worker, window) {
@@ -1485,7 +1489,7 @@ async function readUsage() {
     }
     const worker = (state.settings.workers || []).find((w) => w.name === name);
     for (const el of document.querySelectorAll("#workers .limits")) {
-      if (el.dataset.worker === name && worker) el.replaceWith(limitCard(worker, usage) || h("span"));
+      if (el.dataset.worker === name && worker) el.replaceWith(limitCard(worker, usage));
     }
   }
 }
@@ -1534,14 +1538,15 @@ function drawWorkers() {
 // A worker's own limits on its card: what they are, the one it is past, and the button that lets its
 // loops go on past it.
 function limitCard(worker, usage) {
-  const said = limitsText(worker.limits);
-  if (!said) return null;
-  const box = h("div", { class: "sub limits", "data-worker": worker.name }, `pauses its loops at ${said}`);
+  const box = h("div", { class: "sub limits", "data-worker": worker.name }, limitsText(worker));
   if (usage && usage.over) {
-    box.append(h("div", {}, h("span", { class: "problem", text: `past it: ${overText(usage.over)}` }), " ",
-      h("button", { type: "button", class: "small", onclick: () => approveLimit(worker.name, usage.over.window) }, "Go on past the limit")));
+    box.append(h("div", {}, h("span", { class: "problem", text: `past it: ${overText(usage.over)}` }),
+      usage.over.window === "overage" ? null : " ",
+      usage.over.window === "overage" ? null :
+        h("button", { type: "button", class: "small", onclick: () => approveLimit(worker.name, usage.over.window) }, "Go on past the limit")));
   }
   for (const [key, until] of Object.entries((usage && usage.approved) || {})) {
+    if (key === "overage") continue;
     box.append(h("div", { text: `going on past its ${key === "overage" ? "extra usage" : (LIMIT_WINDOWS.find(([k]) => k === key) || [key, key])[1]} limit, approved, until ${new Date(until * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` }));
   }
   return box;
@@ -1652,7 +1657,8 @@ function editWorker(name) {
   const limitInputs = windows.map(([key, label]) => [key, label, h("input", {
     type: "number", class: "short", min: "0", max: "100", step: "1", placeholder: "none",
     value: limits[key] != null ? String(Math.round(limits[key] * 100)) : "" })]);
-  const noOverage = h("input", { type: "checkbox", checked: limits.overage === 0 });
+  // Extra usage, billed past the plan's allowance (item 83ys): none unless ticked here.
+  const extraUsage = h("input", { type: "checkbox", checked: worker.extraUsage === true });
   root.append(
     field("Claude folder", "The account's config folder, CLAUDE_CONFIG_DIR; empty for the default account.", claude, "claude"),
     field("a server", "The Overseer server the trackers are on, and the key its loops sign with.", h("label", { class: "group" }, hasServer, "this worker has one"), "overseer"),
@@ -1666,8 +1672,8 @@ function editWorker(name) {
     ...limitInputs.map(([key, label, input]) => field(`${label} limit`,
       `Its loops pause before a session once this % of the ${label} allowance is used, until it resets or you approve going on past it; empty for none.`,
       h("span", { class: "group" }, input, "%"), "limits")),
-    field("extra usage", "Pause its loops while a session reports using extra usage, past its plan's allowance, until the window that ran out resets or you approve going on.",
-      h("label", { class: "group" }, noOverage, "allow none"), "limits"));
+    field("extra usage", "Whether its sessions may go on into extra usage, billed past the plan's allowance. Unticked, a session that reports using it is ended and resumed once the window resets, and no approval lets it go on.",
+      h("label", { class: "group" }, extraUsage, "allow paid extra usage"), "extraUsage"));
   const body = { el: root, mark: (f) => markInputs(root, f) };
   openEditor(`The worker ${name}`, body, async () => {
     await saveSettings((raw) => {
@@ -1681,9 +1687,10 @@ function editWorker(name) {
       for (const [key, , input] of limitInputs) {
         if (input.value.trim() !== "") set[key] = Number(input.value) / 100;
       }
-      if (noOverage.checked) set.overage = 0;
       if (Object.keys(set).length) w.limits = set;
       else delete w.limits;
+      if (extraUsage.checked) w.extraUsage = true;
+      else delete w.extraUsage;
     });
     await loadAccounts(true);
     drawWorkers();

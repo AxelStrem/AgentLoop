@@ -22,6 +22,8 @@ Differences from the script, each deliberate:
 - A worker's own limits (item h87x): `over_limit` says which window of its last report is past
   the share the worker allows it, so that the loop pauses before its next session. The script has
   nothing like it; its `Test-WeekUsed`, which stopped the loop at a share of the week, is retired.
+- Extra usage, billed past the plan (item 83ys), is a limit of every worker unless its
+  `extraUsage` allows it, and no approval lifts it: `over_limit` honours none for it.
 - The probe's command line is a list, never a shell string. Nothing here was tried on macOS or
   Linux: this machine is Windows.
 """
@@ -58,6 +60,10 @@ RESUME_PROMPT = (
 )
 
 LIFTED_LINE = "The limit has lifted before its time. Resuming."
+
+# Said when a session is ended for using extra usage its worker does not allow (item 83ys).
+OVERAGE_CUT_LINE = ("Ended the session: it began using extra usage, billed past the plan's allowance, which worker "
+                    "{worker} does not allow (its extraUsage setting). Resuming it once the window resets.")
 
 
 def resume_prompt(asked: str) -> str:
@@ -275,17 +281,25 @@ class Over:
 
     def line(self, worker: str) -> str:
         if self.window == OVERAGE:
-            what = f"Paused: worker {worker} is using extra usage, which it allows none of"
+            what = f"Paused: worker {worker} is using extra usage, which it does not allow"
         else:
             what = (f"Paused: worker {worker} is at {round(self.used * 100)}% of its {window_name(self.window)} allowance "
                     f"(its limit {round(self.limit * 100)}%)")
         until = f", until it resets {local(self.resets):%a %H:%M}" if self.resets else ""
+        if self.window == OVERAGE:
+            # Never approved for a while (item 83ys): only the worker's setting allows it.
+            return f"{what}{until}, or until its extraUsage setting allows it."
         return (f"{what}{until}, or until going on past it is approved - on the page, or with "
                 f"agentloop approve-limit {worker} {self.window}.")
 
     def until(self, now: float) -> float:
         """When an approval of it given now lapses: when the window resets."""
         return self.resets if self.resets and self.resets > now else now + APPROVAL_FALLBACK
+
+
+def using_overage(rate: dict | None) -> bool:
+    """Whether a rate report says the session is on extra usage, billed past the plan."""
+    return bool(rate) and rate.get("isUsingOverage") is True
 
 
 def over_limit(rate: dict | None, limits: dict | None, approved: dict | None, now: float) -> Over | None:
@@ -300,10 +314,12 @@ def over_limit(rate: dict | None, limits: dict | None, approved: dict | None, no
         if limit is None:
             continue
         a = _number(approved.get(key))
-        if a is not None and now < a:
+        # The extra usage is never approved (item 83ys): one an older approvals file holds is not
+        # honoured.
+        if a is not None and now < a and key != OVERAGE:
             continue
         if key == OVERAGE:
-            if rate.get("isUsingOverage") is True and float(limit) <= 0:
+            if using_overage(rate) and float(limit) <= 0:
                 # The extra usage is spent once a window ran out; it ends when that window resets.
                 resets = _number(rate.get("resetsAt")) or _number(rate.get("overageResetsAt"))
                 if resets is not None and resets <= now:

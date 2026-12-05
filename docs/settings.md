@@ -418,7 +418,8 @@ folder on the server, as `tracker.py projects` lists them.
 | `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null` | `Server`, `KeyFile` |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
 | `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself | |
-| `limits` | absent or `null` for none, or the share of each usage window its loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window claude's reports name may be given. `overage` is the extra usage past the plan's allowance: reports say whether it is used, never how much, so its one limit is `0`, none of it. See "A worker's limits" below | |
+| `limits` | absent or `null` for none, or the share of each usage window its loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window claude's reports name may be given. `overage`, the extra usage, need not be given: `extraUsage` says whether it is allowed. Settings that still give it `0` load as before. See "A worker's limits" below | |
+| `extraUsage` | absent or `false` (the default): its sessions use no extra usage, billed past the plan's allowance. `true` lets them, as far as the Claude account allows. See "Extra usage" below | |
 
 **A worker's limits** (item `h87x`): before each session - and before a triage goes on to its
 build, or a session to another item - the loop checks the worker's last usage report, which every
@@ -433,6 +434,23 @@ page's **Go on past the limit**, on the loop's row or the worker's card
 then the limit holds again. A stop or a kill ends a pause. The worker's weekly limit takes the place
 of the loop setting `stopAtWeeklyUse`, which stopped a loop at a share of the week and is retired: a
 settings file or a project's definition that still names it loads, and it is ignored.
+
+**Extra usage** (item `83ys`): once a 5-hour or weekly window runs out, claude goes on into the
+account's extra usage by itself, billed past the plan, if the Claude account has it turned on. A
+worker allows none unless its `extraUsage` is `true`; the page's worker **Edit** has it as "allow
+paid extra usage", unticked by default. Without it:
+- A loop pauses before a session while the worker's last report says extra usage is in use, until
+  the window resets. **Go on past the limit** is not offered for it, and `approve-limit` and
+  `POST .../approve-limit` refuse it: approving the 5-hour or weekly limit lets the loops go on up
+  to 100% of that window, never past it.
+- A session at work is ended on its first rate report that says it is using extra usage, its
+  process tree ended as a kill ends it. What it changed stays in the working tree, and it is
+  resumed once the window resets.
+- That wait does not ask the account whether usage is back, since each asking would be billed; a
+  wait for any other limit stops asking once an asking was answered on extra usage.
+
+The report comes with the call that used extra usage, so that one call may be billed. The only
+guarantee that nothing is, is to turn extra usage off in the Claude account's own settings.
 
 `claude: null` means no `CLAUDE_CONFIG_DIR` in the session's environment at all, not one naming
 `~/.claude`: given one, `claude` keeps its state inside it and starts as if new (the script's

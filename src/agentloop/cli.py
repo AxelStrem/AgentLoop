@@ -85,7 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     read_def.add_argument("loop")
     approve = sub.add_parser("approve-limit", help="let a worker's loops go on past one of its usage limits until that window resets")
     approve.add_argument("worker")
-    approve.add_argument("window", nargs="?", help="five_hour, seven_day, overage, ...; the first it is past when left out")
+    approve.add_argument("window", nargs="?", help="five_hour, seven_day, ...; the first it is past when left out. Extra usage (overage) is never approved: a worker's extraUsage setting allows it")
     build = sub.add_parser("build", help="make a runnable copy of the app at another path")
     build.add_argument("--to", help="where to build; the settings' install field when left out")
     sub.add_parser("version", help="print the version")

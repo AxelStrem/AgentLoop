@@ -227,7 +227,7 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
     better (see the weights above)."""
     at, rate = report if report else (None, None)
     j = Judged(worker, running=running, same_tracker=same_tracker, reported=rate is not None)
-    over = usage.over_limit(rate, worker.limits, approved, now)
+    over = usage.over_limit(rate, worker.enforced_limits, approved, now)
     if over is not None:
         j.blocked = (f"past its own {usage.window_name(over.window)} limit"
                      + (f" until {usage.local(over.resets):%a %H:%M}" if over.resets else ""))
