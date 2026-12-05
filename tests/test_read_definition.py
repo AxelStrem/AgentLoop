@@ -162,7 +162,10 @@ def test_a_start_under_ask_judges_the_system_on_the_change_waiting(home, monkeyp
     import subprocess
 
     from agentloop import loop as loop_mod
+    from agentloop import session
 
+    # A Run looks for claude on PATH, which CI has none of; no session is started here.
+    monkeypatch.setattr(session, "find_claude", lambda *a, **k: "claude")
     subprocess.run(["git", "init", "-q", str(home["repo"])], check=True)
     machine, found = machine_and_loop(home, "ask")
     folder = folder_of(found)

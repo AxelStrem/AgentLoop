@@ -58,6 +58,10 @@ jobs:
       # binary finds it only in a `library` folder beside it (or OVERSEER_LIBRARY, which the tests'
       # conftest strips). Without it no tracker the tests write inherits its template. Both
       # repositories are public, so the run's own token reads the release.
+      #
+      # Everything is done inside the folder, with relative paths: on Windows RUNNER_TEMP is
+      # `D:\a\_temp`, and Git bash's GNU tar reads a `D:` path as a remote host and fails. macOS's
+      # bsdtar has no --force-local, so relative paths are what works on all three.
       - name: Fetch overseer-server
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,22 +76,29 @@ jobs:
           repo=AxelStrem/Overseer
           tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)"
           echo "overseer-server $tag for $target"
-          dir="$RUNNER_TEMP/overseer"
-          mkdir -p "$dir/source"
-          gh release download "$tag" --repo "$repo" --pattern "overseer-server-*-$target.*" --dir "$dir"
-          gh release download "$tag" --repo "$repo" --archive tar.gz --output "$dir/source.tar.gz"
+          mkdir -p "$RUNNER_TEMP/overseer"
+          cd "$RUNNER_TEMP/overseer"
+          mkdir -p source
+          gh release download "$tag" --repo "$repo" --pattern "overseer-server-*-$target.*" --dir .
+          gh release download "$tag" --repo "$repo" --archive tar.gz --output source.tar.gz
           # Git's bash on Windows has GNU tar, which does not read zip; unzip it there.
           if [ "${{ runner.os }}" = "Windows" ]; then
-            unzip -o "$dir"/overseer-server-*.zip -d "$dir"
-            binary="$dir/overseer-server.exe"
+            unzip -o overseer-server-*.zip -d .
+            name=overseer-server.exe
           else
-            tar -xzf "$dir"/overseer-server-*.tar.gz -C "$dir"
-            binary="$dir/overseer-server"
-            chmod +x "$binary"
+            tar -xzf overseer-server-*.tar.gz -C .
+            name=overseer-server
+            chmod +x "$name"
           fi
-          [ -f "$binary" ] || { echo "::error::the release held no $(basename "$binary")"; exit 1; }
-          tar -xzf "$dir/source.tar.gz" -C "$dir/source" --strip-components=1
-          mv "$dir/source/library" "$dir/library"
+          [ -f "$name" ] || { echo "::error::the release held no $name"; exit 1; }
+          tar -xzf source.tar.gz -C source --strip-components=1
+          mv source/library library
+          # The tests run under a native Python, which on Windows cannot open Git bash's /d/... form.
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            binary="$(cygpath -w "$PWD/$name")"
+          else
+            binary="$PWD/$name"
+          fi
           echo "AGENTLOOP_OVERSEER_SERVER=$binary" >> "$GITHUB_ENV"
 
       # -rsfE lists every skipped test and why, and every failed or errored one. Failed tests are
