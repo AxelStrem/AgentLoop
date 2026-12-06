@@ -27,8 +27,21 @@
 # it copies the wheel, so a release finds those layers in the cache and builds only from the wheel
 # on; a changed Dockerfile or a new python image builds them again.
 #
-# Run by hand, it builds and tries the same and publishes nothing but the build cache: a dry run
-# before tagging, which warms the cache for the tag after it.
+# It runs three ways (item k6h7, as Overseer's release.yml):
+#   - A tag v<version> pushed by hand, or by the deploy script (Secrebot's release_both.sh, which
+#     raises the patch, commits `release: <version>`, tags and pushes): it releases that tag.
+#   - Run workflow on main, with `bump` patch, minor or major: the bump job raises the version in
+#     src/agentloop/__init__.py, commits `release: <version>` as github-actions, tags v<version>,
+#     pushes both, and the rest of this same run builds, tries and releases that tag. A tag pushed
+#     with GITHUB_TOKEN starts no other workflow, so the release is not run twice; tests.yml does
+#     not run on that commit either, which changes only the version line.
+#   - Run workflow with `bump` none, or on another branch: it builds and tries the same and
+#     publishes nothing but the build cache - a dry run before releasing, which warms the cache for
+#     the release after it. Run on a tag, it releases that tag, as a push of it would.
+# Every job after bump runs on the tag it made, never on the main the run started on: they check it
+# out, and name the release after it, through build's `tag` output. Each job's condition begins
+# with `!failure() && !cancelled()`, because a job whose ancestor was skipped - bump, on a tag push
+# or a dry run - is otherwise skipped too.
 #
 # The tests are not run here: tests.yml runs them on the push of the branch the tag is on.
 
@@ -38,17 +51,108 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part of the version to raise and release; none is a dry run (ignored when run on a tag)"
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
 
 permissions:
   contents: read
 
 jobs:
+  bump:
+    name: Raise the version and tag it
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.bump != 'none'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Two presses at once would both raise the same version.
+    concurrency:
+      group: release-bump
+      cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          # For the tags, which the checks below compare against.
+          fetch-depth: 0
+
+      # The same checks as release_both.sh: a tag already made is never moved, and no release goes
+      # below the highest tag, since GitHub calls the newest release the latest, whatever its number.
+      - name: Work out the next version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -eu
+          current=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/agentloop/__init__.py | head -1)
+          if ! printf '%s\n' "$current" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "agentloop.__version__ is '$current', not major.minor.patch." >&2
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$current"
+          case "$BUMP" in
+            major) next="$((major + 1)).0.0" ;;
+            minor) next="$major.$((minor + 1)).0" ;;
+            *)     next="$major.$minor.$((patch + 1))" ;;
+          esac
+          if git rev-parse -q --verify "refs/tags/v$next" >/dev/null; then
+            echo "The tag v$next already exists: the version in src/agentloop/__init__.py ($current) is behind it." >&2
+            exit 1
+          fi
+          highest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1)
+          if [ -n "$highest" ] && [ "$(printf '%s\n' "${highest#v}" "$next" | sort -V | tail -1)" != "$next" ]; then
+            echo "v$next would be below the tag $highest: raise the version past it." >&2
+            exit 1
+          fi
+          echo "Raising $current to $next"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Raise it
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -eu
+          sed -i "s/^__version__ = \".*\"/__version__ = \"$NEXT\"/" src/agentloop/__init__.py
+          grep -qx "__version__ = \"$NEXT\"" src/agentloop/__init__.py \
+            || { echo "src/agentloop/__init__.py still does not say $NEXT." >&2; exit 1; }
+          git diff --stat
+
+      - name: Commit, tag and push
+        id: push
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "release: $NEXT" -- src/agentloop/__init__.py
+          git tag "v$NEXT"
+          # Both or neither: a tag never reaches GitHub without its commit.
+          if ! git push --atomic origin main "v$NEXT"; then
+            echo "GitHub refused the push. If a commit reached main meanwhile, run it again; if main is protected, allow github-actions to push to it, or give this workflow a token that may." >&2
+            exit 1
+          fi
+          echo "tag=v$NEXT" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: bump
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      # The tag released: bump's, else the one the run is on, else none (a dry run).
+      RELEASE_TAG: ${{ needs.bump.outputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.bump.outputs.tag || github.ref }}
 
       - uses: actions/setup-python@v6
         with:
@@ -59,8 +163,9 @@ jobs:
         run: |
           version=$(python -c "import ast, pathlib; t = ast.parse(pathlib.Path('src/agentloop/__init__.py').read_text()); print(next(n.value.value for n in t.body if isinstance(n, ast.Assign) and n.targets[0].id == '__version__'))")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "The tag is $GITHUB_REF_NAME, but agentloop.__version__ is $version: tag v$version, or raise the version." >&2
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          if [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "The tag is $RELEASE_TAG, but agentloop.__version__ is $version: tag v$version, or raise the version." >&2
             exit 1
           fi
 
@@ -101,6 +206,7 @@ jobs:
 
   try:
     needs: build
+    if: ${{ !failure() && !cancelled() }}
     name: try (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -114,6 +220,8 @@ jobs:
     steps:
       # Only for try-install.py: the wheel is what is installed, not the checkout.
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.build.outputs.tag || github.ref }}
 
       - uses: actions/setup-python@v6
         with:
@@ -149,6 +257,7 @@ jobs:
 
   image:
     needs: build
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -156,6 +265,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.build.outputs.tag || github.ref }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -261,7 +372,7 @@ jobs:
   # is the one tried, and nothing is built again.
   publish:
     needs: [build, try, image]
-    if: github.ref_type == 'tag'
+    if: ${{ !failure() && !cancelled() && needs.build.outputs.tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -269,6 +380,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.build.outputs.tag || github.ref }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -308,7 +421,7 @@ jobs:
 
   release:
     needs: [build, publish]
-    if: github.ref_type == 'tag'
+    if: ${{ !failure() && !cancelled() && needs.build.outputs.tag != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -323,6 +436,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           {
@@ -336,5 +450,5 @@ jobs:
             echo
             echo '`:latest` is the newest release. See docs/container.md.'
           } > "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
