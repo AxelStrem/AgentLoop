@@ -47,6 +47,16 @@
 
 name: release
 
+# The run's title in the Actions list. A run of the button runs on main, so without this it shows
+# only "release" and main, and nothing in the list says which tag it made (Overseer's shows one
+# because it starts a second run, its image, on the tag). The tag itself is not known until the
+# bump job has run, and run-name can read only the event and the inputs, so it says what was asked;
+# the bump job's summary and the release job's give the tag and the release.
+run-name: >-
+  ${{ github.ref_type == 'tag' && format('release {0}', github.ref_name)
+  || (github.ref == 'refs/heads/main' && inputs.bump != 'none') && format('release: raise the {0} version, tag and release it', inputs.bump)
+  || format('release dry run on {0}', github.ref_name) }}
+
 on:
   push:
     tags: ["v*"]
@@ -138,6 +148,7 @@ jobs:
             exit 1
           fi
           echo "tag=v$NEXT" >> "$GITHUB_OUTPUT"
+          echo "Raised the version to $NEXT, and pushed the commit \`release: $NEXT\` and the tag \`v$NEXT\` to main. This run builds, tries and releases that tag." >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: bump
@@ -452,3 +463,4 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+          echo "Released [$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG), and pushed ghcr.io/$owner/agentloop:$VERSION and :latest." >> "$GITHUB_STEP_SUMMARY"
