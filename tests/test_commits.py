@@ -98,3 +98,22 @@ def test_each_repository_is_committed_on_its_own(tmp_path, lock):
     assert committed(code) == ["a.py"] and committed(docs) == ["notes.md"]
 
 
+
+
+def test_a_session_whose_paths_overflow_a_command_line_is_committed(tmp_path, lock):
+    # Windows refuses a command line over 32,767 characters (WinError 206): a session that wrote
+    # a model's weights, a thousand files, crashed the loop in its commit.
+    repo = make_repo(tmp_path / "repo")
+    before = commits.snapshot([repo], lock=lock)
+    folder = repo / ("weights_of_a_mesh_with_a_long_name_" * 3)
+    folder.mkdir()
+    names = [f"layer_{n:04}_of_the_network.bin" for n in range(500)]
+    for name in names:
+        (folder / name).write_text(name)
+    assert sum(len(folder.name) + len(name) + 1 for name in names) > 32767
+
+    result = commits.commit_session(before, "item: weights", [repo], lock=lock)
+
+    assert result.ok, result.said
+    assert len(committed(repo)) == 500
+    assert git(repo, "status", "--porcelain") == ""

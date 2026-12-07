@@ -54,9 +54,14 @@ STATUS_LINES = 40
 Snapshot = dict[Path, dict[str, str]]
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+def _git(repo: Path, *args: str, paths: list[str] | None = None) -> subprocess.CompletedProcess:
     # git warns on stderr (line endings, for one); whether a command worked is its exit code.
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    # `paths` go in on stdin, not the command line: Windows refuses a command line over 32,767
+    # characters, and a session that writes a thousand files is past it (WinError 206).
+    if paths is None:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    return subprocess.run(["git", "-C", str(repo), *args, "--pathspec-from-file=-", "--pathspec-file-nul"],
+                          input="\0".join(paths).encode("utf-8"), capture_output=True)
 
 
 def _text(data: bytes) -> str:
@@ -325,7 +330,7 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
             # commit takes it as it stands.
             there = [path for path in mine if (repo / path).exists()]
             if there:
-                _git(repo, "add", "--", *there)
+                _git(repo, "add", paths=there)
             if concluding:
                 # git commits a merge or cherry-pick whole, never some of its files. A session's
                 # own is all its own: git begins one only on an index that matches HEAD, so the
@@ -340,7 +345,7 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                 done = _git(repo, "commit", "-q", "--no-edit", "-m", message)
             else:
                 # --only: these files and nothing else, whatever the owner has staged.
-                done = _git(repo, "commit", "-q", "--only", "-m", message, "--", *mine)
+                done = _git(repo, "commit", "-q", "--only", "-m", message, paths=mine)
             if done.returncode != 0:
                 reason = next((line for line in _text(done.stderr).splitlines() if line.strip()), "git gave no reason")
                 result.said.append(f"not committed in {repo.name}: {reason}")
