@@ -414,3 +414,15 @@ def test_a_brewfile_a_given_up_session_left_is_committed_by_the_next(tmp_path, m
         assert not run.left_file.exists() and run.clock.now() and not any("Left uncommitted" in line for line in run.lines)
     assert git(repo, "show", "HEAD:Brewfile") == 'brew "pytest"\nbrew "actionlint"\nbrew "jq"\n'
     assert " M owner.txt" in git(repo, "status", "--porcelain")
+
+
+@pytest.mark.parametrize("complexity, said", [("high", "its complexity, high, was set already and stays"),
+                                               ("unassigned", "move it to ready with its complexity,"),
+                                               (None, "move it to ready with its complexity,")])
+def test_a_triage_is_told_to_keep_a_complexity_set_already(tmp_path, monkeypatch, repo, complexity, said):
+    # Item cmap: a complexity the item came with stays, and the triage is told so.
+    item = {"handle": "item", "stage": "filed", "title": "T"}
+    if complexity:
+        item["complexity"] = complexity
+    run = bare_run(tmp_path, monkeypatch, repo, [], {"item": item})
+    assert said in run.prompt("triage", item, None)

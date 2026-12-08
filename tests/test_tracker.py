@@ -576,6 +576,42 @@ def test_move_review_without_a_note_is_refused(note):
     assert server.sets == [] and server.appends == []
 
 
+def _complexity_set(server):
+    return [value for _, address, value in server.sets if address.endswith("/complexity")]
+
+
+def _moving(**given):
+    fields = dict(handle="piece", stage="ready", complexity=None, note=None, points=None, review=False)
+    fields.update(given)
+    return Namespace(**fields)
+
+
+def test_move_keeps_a_complexity_set_already():
+    # Item cmap: once an item has a complexity - the owner's, filed with it - a triage never
+    # overrides it; the same value again goes through, and so does a move that gives none.
+    server = _review_server(3, V3_FLAGS)
+    server.texts[DOC] = server.texts[DOC].replace('- handle = "piece"', '- handle = "piece"\n            - complexity = "high"')
+    t = tracker.Tracker(DOC, server)
+    with pytest.raises(SystemExit, match="high, set already"):
+        tracker.move(t, _moving(complexity="low"))
+    assert server.sets == [] and server.appends == []
+    tracker.move(t, _moving(complexity="high"))
+    assert _complexity_set(server) == [{"String": "high"}]
+    server.sets.clear()
+    tracker.move(t, _moving())
+    assert _complexity_set(server) == []
+    assert any(address.endswith("/stage") and value == {"String": "ready"} for _, address, value in server.sets)
+
+
+def test_move_gives_an_unassigned_item_its_complexity():
+    server = _review_server(3, V3_FLAGS)
+    t = tracker.Tracker(DOC, server)
+    with pytest.raises(SystemExit, match="goes to ready with its complexity"):
+        tracker.move(t, _moving())
+    tracker.move(t, _moving(complexity="medium"))
+    assert _complexity_set(server) == [{"String": "medium"}]
+
+
 def test_review_on_a_template_from_before_it_is_refused():
     server = _review_server(2, ["manual", "auto", "first", "asked", "discuss", "trusted"])
     t = tracker.Tracker(DOC, server)

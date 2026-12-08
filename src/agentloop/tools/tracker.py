@@ -166,7 +166,7 @@ a person - at testing or later, or flagged manual or asked - or on its parts, at
 comment, which any open item takes; an after
 that names an item's own part, which it waits on already, or its parent or one above; finishing
 or cancelling one, moving one flagged discuss to ready, moving one to ready while its complexity is
-still unassigned, moving one to parts that has no open parts, and touching History. Of the flags, an agent sets only three, and only this way: asked, by ask or by
+still unassigned, changing a complexity already set, moving one to parts that has no open parts, and touching History. Of the flags, an agent sets only three, and only this way: asked, by ask or by
 file --ask; auto, which file sets by itself when the agent loop runs it (AGENTIC_LOOP is set) -
 an item filed because a person asked for it is not auto; and review, by move --review or file
 --review, always with a note saying what a person is to check or decide (item agent-review) -
@@ -1872,6 +1872,13 @@ def move(t, args):
                  f'tracker.py ask, which moves it to planning and flags it asked')
     if args.complexity is not None and args.complexity not in t.complexities():
         sys.exit(f'no complexity {args.complexity}; the scale is {", ".join(t.complexities())}')
+    # A complexity already set - by the person who filed the item, or by an earlier plan - stays: the
+    # tracker does not say who set it, and the owner asked that a triage never override theirs. The
+    # same value again goes through, so a move that passes it by habit is not refused.
+    if (args.complexity is not None and f['complexity'] != UNASSIGNED
+            and args.complexity != f['complexity']):
+        sys.exit(f'{args.handle} has its complexity, {f["complexity"]}, set already, and it stays - '
+                 f'move it without --complexity, and say in the note if you think it is wrong')
     complexity = args.complexity or f['complexity']
     # Whoever moves an item to ready has just made its plan, so they are the one to judge how hard
     # it is to build; on an unattended run nobody else will.

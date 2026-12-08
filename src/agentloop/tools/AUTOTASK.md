@@ -76,8 +76,8 @@ parts, when there is something its reader should know. Any text - a comment, a q
 `@<path>`, read from that file (see "This machine").
 It writes each change to the server as it is made, and refuses what the rules below forbid - touching an item waiting on a
 person, finishing or cancelling one, moving one flagged `discuss` to `ready`, touching History, an
-unknown tag or handle - and moving an item to `ready` while its complexity is unassigned:
-`move <handle> ready --complexity medium` sets both. `--doc` names the tracker; the loop sets `OVERSEER_TRACKER` to its
+unknown tag or handle, changing a complexity already set - and moving an item to `ready` while its
+complexity is unassigned: `move <handle> ready --complexity medium` sets both. `--doc` names the tracker; the loop sets `OVERSEER_TRACKER` to its
 project's, so that commands without `--doc` work on it. `tracker.py <command> --help` gives a
 command's options. The brief names any tools of the project's own.
 
@@ -175,6 +175,10 @@ too low sends the item to a smaller model. The brief gives items already built, 
 
 It stays `unassigned` until then; `tracker.py move --complexity` sets it, and refuses a move to
 `ready` without one.
+
+An item that comes to you with a complexity already - the owner's, filed with it, or an earlier
+plan's - keeps it: move it to `ready` without `--complexity`, which `tracker.py` refuses to
+change. If you think it wrong, say so in the move's comment, and why.
 
 **Points.** An item's points - 1 the smallest thing worth writing down, 8 most of a day - say how
 much work it is, and are only a guess when it is filed, before anyone has looked at the code. When

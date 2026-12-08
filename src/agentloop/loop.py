@@ -989,7 +989,11 @@ class Run:
         close = self.close_prompt(h)
         ask = "if something needs a decision, ask with tracker.py ask, which moves it to planning and flags it asked"
         if kind == "triage":
-            return (picked + f"Triage it: investigate, then move it to ready with its complexity, and its points as your plan puts them - or, {ask} - or, if it has to wait for another item first, add that to its after list and leave it where it is. "
+            # A complexity the item came with is kept (item cmap): tracker.py refuses another.
+            set_already = item.get("complexity") not in (None, "", "unassigned")
+            rated = (f" - its complexity, {item['complexity']}, was set already and stays -" if set_already
+                     else " with its complexity,")
+            return (picked + f"Triage it: investigate, then move it to ready{rated} and its points as your plan puts them - or, {ask} - or,if it has to wait for another item first, add that to its after list and leave it where it is. "
                     "Do not start building it: the loop decides who builds it, and may ask you to go on in this same conversation. " + close)
         if kind == "build":
             return picked + f"Build it as its plan says, check it, and move it to testing - or, {ask}. " + close
