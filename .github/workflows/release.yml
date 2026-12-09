@@ -1,12 +1,14 @@
 # A release anyone can install (item package).
 #
 # A tag v<version> builds the wheel and the sdist, and the install scripts with the version written
-# into them (install/install.sh and install/install.ps1, item installer). On Windows, macOS and Linux
-# it installs the wheel with the script, as a person would, and tries it there
-# (.github/try-install.py: `agentloop --version`, and `agentloop serve` answers its page). Then it
-# attaches all four to a GitHub release of that tag, where releases/latest/download/install.sh and
-# install.ps1 find them. The tag must be `v` + agentloop.__version__, so the version is raised in
-# src/agentloop/__init__.py first.
+# into them (install/install.sh and install/install.ps1, item installer). On Windows and Linux it
+# installs the wheel with the script, as a person would, and tries it there
+# (.github/try-install.py: `agentloop --version`, and `agentloop serve` answers its page). macOS is
+# left out of those tries (item w8w6): it is not used, and GitHub's hosted macOS runners can wait
+# in the queue long enough to hold the whole release back; its line in the try matrix brings it
+# back. Then it attaches all four to a GitHub release of that tag, where
+# releases/latest/download/install.sh and install.ps1 find them. The tag must be `v` +
+# agentloop.__version__, so the version is raised in src/agentloop/__init__.py first.
 #
 # The container image (item docker-image, docker/Dockerfile) is built from the same wheel and tried:
 # started with an empty /data and a token, the page must send a visitor to its sign-in, take the
@@ -14,11 +16,12 @@
 # at its first start and keep it there at the next (item docker-claude-runtime), carry no node (item
 # docker-image-size), install a Brewfile's jq as that user (item brew-tools) and update its shallow
 # Homebrew, and end at once on docker stop.
-# On a tag, once the install was tried on all three systems and the image was tried too, the publish
-# job pushes it to ghcr.io/<owner>/agentloop as :<version> and :latest, for linux/amd64 alone - the
-# image that was tried, rebuilt from its cache - and the release's notes say how to pull it. Another
-# platform would be built on a runner of its own kind, not emulated. The image is built and tried
-# beside the installs (it needs only the wheel), and only publishing waits for them.
+# On a tag, once the image was tried, the publish job pushes it to ghcr.io/<owner>/agentloop as
+# :<version> and :latest, for linux/amd64 alone - the image that was tried, rebuilt from its cache -
+# and the release's notes say how to pull it. Another platform would be built on a runner of its own
+# kind, not emulated. The image is built and tried beside the installs (it needs only the wheel), and
+# is pushed without waiting for them (item w8w6); only the GitHub release waits for the installs
+# and for the push.
 #
 # The image's build cache lives in the registry, beside the image, as :buildcache (every stage; item
 # 85t4, as Overseer's image.yml). GitHub's Actions cache would not do: a cache saved by a tag's run
@@ -222,7 +225,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS is not used, and its hosted runners can queue long enough to hold the release
+        # back (item w8w6). To try the install there again:
+        # os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -378,11 +384,13 @@ jobs:
           [ "$took" -lt 8 ] || fail "docker stop took ${took} s: serve did not end on SIGTERM"
           echo "image: the page answered through its sign-in, ran as 99, and stopped in ${took} s."
 
-  # Only once the install was tried on every system and the image was tried: nothing reaches :latest
-  # before. The same context and wheel find every layer in the registry's cache, so the image pushed
+  # Once the image was tried, without waiting for the install tries (item w8w6): the image is built
+  # from the wheel alone and tried on Linux by its own job. Should an install try fail, :latest
+  # points at an image whose wheel got no GitHub release; the release job below still waits for
+  # them. The same context and wheel find every layer in the registry's cache, so the image pushed
   # is the one tried, and nothing is built again.
   publish:
-    needs: [build, try, image]
+    needs: [build, image]
     if: ${{ !failure() && !cancelled() && needs.build.outputs.tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -430,8 +438,10 @@ jobs:
             org.opencontainers.image.description=The agent loop that works the project trackers, with its web page
           cache-from: type=registry,ref=${{ steps.names.outputs.image }}:buildcache
 
+  # Once the install was tried on every system in the try matrix, and the image its notes name was
+  # pushed.
   release:
-    needs: [build, publish]
+    needs: [build, try, publish]
     if: ${{ !failure() && !cancelled() && needs.build.outputs.tag != '' }}
     runs-on: ubuntu-latest
     permissions:
