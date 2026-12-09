@@ -1796,8 +1796,23 @@ async function followOutput() {
   setTimeout(followOutput, OUTPUT_MS);
 }
 
+// What the server runs, on the right of the top bar: the version and the commit, with the whole of
+// `agentloop version`'s line, the build's time with it, on hover (item ba7s). Asked once, since a
+// server runs one build until it is started again.
+async function showVersion() {
+  const about = await api("GET", "/api/about");
+  const parts = [`v${about.version}`];
+  if (about.commit) parts.push(about.commit.slice(0, 7));
+  if (about.clean === false) parts.push("dirty");
+  if (about.kind === "installed") parts.push("installed");
+  const shown = document.getElementById("app-version");
+  shown.textContent = parts.join(" · ");
+  shown.title = about.line;
+}
+
 (async function start() {
   showView();
+  showVersion().catch(() => {});
   try {
     // Opening a pane saves the panes, so what was kept is restored before any is opened.
     await readLoops();

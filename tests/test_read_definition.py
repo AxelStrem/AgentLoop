@@ -179,3 +179,24 @@ def test_a_start_under_ask_judges_the_system_on_the_change_waiting(home, monkeyp
     run = loop_mod.Run(machine, found, out=lambda line: None)
     assert definition.pending(folder, TRACKER)["definition"]["systems"] == [HERE]
     assert run.project_def.systems == [ELSEWHERE]
+
+
+def test_the_page_is_told_what_the_server_runs(home, monkeypatch):
+    """The top bar's version and commit (item ba7s), behind the token as every other route."""
+    from agentloop import build
+    monkeypatch.setattr(build, "read_build", lambda package=None: {
+        "version": "9.9.9", "commit": "abcdef0123456789", "clean": False, "built": "2026-12-09T10:00:00+00:00"})
+    page = server.Server(0, token="t" * 24)
+    thread = threading.Thread(target=page.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, about = call(page, "GET", "/api/about")
+        assert status == 200
+        assert (about["version"], about["commit"], about["clean"], about["kind"]) == ("9.9.9", "abcdef0123456789", False, "build")
+        assert about["line"] == "agentloop 9.9.9 (abcdef0, dirty, built 2026-12-09 10:00 UTC)"
+        request = urllib.request.Request(f"http://127.0.0.1:{page.port}/api/about")
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(request, timeout=30)
+        assert refused.value.code == 401
+    finally:
+        page.close()

@@ -80,6 +80,7 @@ code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monos
 
 .top { display: flex; align-items: center; gap: 1.5rem; padding: .7rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
 .top nav { display: flex; gap: .3rem; }
+.top .app-version { margin-left: auto; color: var(--muted); font-size: .85em; font-variant-numeric: tabular-nums; }
 .top nav a { padding: .25rem .7rem; border-radius: 6px; text-decoration: none; color: var(--fg); }
 .top nav a.active { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
 

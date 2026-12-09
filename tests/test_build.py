@@ -82,6 +82,29 @@ def test_the_copy_prints_its_version(source, tmp_path):
     assert launcher.stdout == by_folder.stdout
 
 
+def test_about_a_build_names_its_commit_and_time(source, tmp_path):
+    built = build.build(tmp_path / "out", source / "src" / "agentloop")
+    found = build.about(tmp_path / "out" / "versions" / built.id / "agentloop")
+    assert (found["kind"], found["commit"], found["clean"]) == ("build", _head(source), True)
+    assert found["version"] == build.__version__ and found["built"]
+
+
+def test_about_the_source_tree_names_its_commit_and_a_change(source):
+    package = source / "src" / "agentloop"
+    found = build.about(package)
+    assert (found["kind"], found["commit"], found["clean"], found["built"]) == ("source", _head(source), True, None)
+    (source / "src" / "agentloop" / "loop.py").write_text("changed\n")
+    assert build.about(package)["clean"] is False
+    assert build.describe(package) == f"agentloop {build.__version__} (from source)"
+
+
+def test_about_an_installed_package_has_no_commit(tmp_path):
+    package = tmp_path / "site-packages" / "agentloop"
+    package.mkdir(parents=True)
+    found = build.about(package)
+    assert (found["kind"], found["commit"], found["clean"]) == ("installed", None, None)
+
+
 def test_launcher_passes_arguments_through(source, tmp_path):
     built = build.build(tmp_path / "out dir", source / "src" / "agentloop")
     done = _run(built.launcher, "import-psd1", "a file with spaces.psd1", "--out", str(tmp_path / "export"))

@@ -70,26 +70,41 @@ def read_build(package: Path | None = None) -> dict | None:
         return None
 
 
-def describe(package: Path | None = None) -> str:
-    """The line `agentloop version` prints."""
+def about(package: Path | None = None) -> dict:
+    """What is running, for the page's top bar as for `describe`: the version, the commit (None for
+    a package installed from a wheel, which has no repository of its own), whether the tree was
+    clean (None when unknown), when it was built (None but for a build), and where it came from -
+    "build", "source" or "installed"."""
     record = read_build(package)
     if record is None:
         # No build record: the source tree, or a package pip, pipx or uv installed from a wheel, which
         # has no repository of its own to name a commit from (item package).
-        commit, _ = source_state(package or package_dir())
-        return f"agentloop {__version__} ({'from source' if commit else 'installed'})"
-    commit = record.get("commit")
+        commit, clean = source_state(package or package_dir())
+        return {"version": __version__, "commit": commit, "clean": clean if commit else None, "built": None,
+                "kind": "source" if commit else "installed"}
+    clean = record.get("clean")
+    return {"version": record.get("version", __version__), "commit": record.get("commit") or None,
+            "clean": clean if isinstance(clean, bool) else None, "built": record.get("built") or None,
+            "kind": "build"}
+
+
+def describe(package: Path | None = None) -> str:
+    """The line `agentloop version` prints."""
+    found = about(package)
+    if found["kind"] != "build":
+        return f"agentloop {found['version']} ({'from source' if found['kind'] == 'source' else 'installed'})"
+    commit = found["commit"]
     parts = [commit[:7] if commit else "no commit"]
-    if record.get("clean") is not None:
-        parts.append("clean" if record["clean"] else "dirty")
-    built = record.get("built")
+    if found["clean"] is not None:
+        parts.append("clean" if found["clean"] else "dirty")
+    built = found["built"]
     if built:
         try:
             built = datetime.fromisoformat(built).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         except ValueError:
             pass
         parts.append(f"built {built}")
-    return f"agentloop {record.get('version', __version__)} ({', '.join(parts)})"
+    return f"agentloop {found['version']} ({', '.join(parts)})"
 
 
 # A newer build than the one running (item autoloops-update)

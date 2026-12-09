@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, config, definition, keys, loginstart, runner, session, setup, usage
+from agentloop import accounts, build, config, definition, keys, loginstart, runner, session, setup, usage
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -233,6 +233,7 @@ ROUTES = [
     ("POST", r"/api/accounts", "add_account"),
     ("POST", r"/api/accounts/default", "default_account"),
     ("GET", r"/api/usage", "get_usage"),
+    ("GET", r"/api/about", "about"),
     ("POST", r"/api/workers/([^/]+)/approve-limit", "approve_limit"),
 ]
 
@@ -864,6 +865,11 @@ class Handler(BaseHTTPRequestHandler):
         can ask for it as often as it polls."""
         settings = config.load_settings()
         self._json({"workers": {worker.name: worker_usage(worker) for worker in settings.workers}})
+
+    def route_about(self) -> None:
+        """What this server runs, for the page's top bar (item ba7s): the build the server was
+        started from, which a newer build made since does not change until it is started again."""
+        self._json({**build.about(), "line": build.describe()})
 
     def route_approve_limit(self, name: str) -> None:
         """The page's Go on past the limit (item h87x): as `agentloop approve-limit`. The loops on
