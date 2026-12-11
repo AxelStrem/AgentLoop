@@ -1011,12 +1011,16 @@ def _place(loop: Loop, project: Project, top_of: Callable[[Path], Path | None]) 
 
 def save_json(path: Path, data: dict) -> None:
     """The whole file to a temporary one beside it, then renamed over it: a crash leaves the old
-    file, not half of a new one. Keys keep their order."""
+    file, not half of a new one. Keys keep their order. The temporary file is put on the disk
+    before the rename: without that, a machine that loses power can keep the rename and not the
+    bytes, and the settings come back as a file of zeros."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         with open(temporary, "w", encoding="utf-8", newline="\n") as out:
             out.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(temporary, path)
     finally:
         if temporary.exists():

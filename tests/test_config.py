@@ -123,3 +123,15 @@ def test_paths_under_agentloop_home(tmp_path, monkeypatch):
     found = config.paths()
     assert (found.config, found.data) == (tmp_path / "config", tmp_path / "data")
     assert found.settings == tmp_path / "config" / "settings.json"
+
+
+def test_save_json_puts_the_bytes_on_disk_before_the_rename(tmp_path, monkeypatch):
+    # A crash between an unsynced write and the rename left settings.json as a file of zeros.
+    calls = []
+    real_fsync, real_replace = config.os.fsync, config.os.replace
+    monkeypatch.setattr(config.os, "fsync", lambda fd: (calls.append("fsync"), real_fsync(fd)))
+    monkeypatch.setattr(config.os, "replace", lambda a, b: (calls.append("replace"), real_replace(a, b)))
+    target = tmp_path / "settings.json"
+    config.save_json(target, {"format": 1})
+    assert calls == ["fsync", "replace"]
+    assert json.loads(target.read_text(encoding="utf-8")) == {"format": 1}

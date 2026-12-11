@@ -238,6 +238,8 @@ def _write_text(path: Path, text: str) -> None:
     try:
         with open(temporary, "w", encoding="utf-8", newline="") as out:
             out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(temporary, path)
     finally:
         if temporary.exists():
