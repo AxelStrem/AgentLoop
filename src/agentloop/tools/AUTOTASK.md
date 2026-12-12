@@ -81,6 +81,23 @@ complexity is unassigned: `move <handle> ready --complexity medium` sets both. `
 project's, so that commands without `--doc` work on it. `tracker.py <command> --help` gives a
 command's options. The brief names any tools of the project's own.
 
+**Judging motion.** When the work makes something move on screen - a game, an animation, a page
+with moving graphics - one screenshot cannot show whether the motion is smooth. Use
+`{python} {tools}/motion.py`, which turns a video or a folder of frames into things you can read:
+
+- `timeline` is a table of where the moving part is in each frame and how far it went. It marks
+  `JUMP`, `HOLD` (a repeated or dropped frame), `JUDDER` and `GAP`. Read this first.
+- `slice` is a time-slice image: one line of pixels from every frame. Smooth motion draws a smooth
+  curve, and a jump draws a break.
+- `sheet` and `trail` show poses over time: a grid of frames, or the frames laid over each other.
+
+The most faithful frames are the app's own. Godot writes every frame with
+`--write-movie <folder>/frame.png --fixed-fps 60`. A page can be captured as headless screenshots
+at set times. `motion.py record` records the screen, which needs a desktop and X11 on Linux.
+`motion.py --help` says the rest. It needs `ffmpeg`: add `brew "ffmpeg"` to the project's
+Brewfile where Homebrew is used. An image that shows the result goes in your testing comment
+through `tracker.py attach`.
+
 ## Stage rules
 
 - **ready** - Everything is decided: implement it, then move it to `testing`.

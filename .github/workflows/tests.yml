@@ -101,6 +101,19 @@ jobs:
           fi
           echo "AGENTLOOP_OVERSEER_SERVER=$binary" >> "$GITHUB_ENV"
 
+      # ffmpeg, for the tests of motion.py (item motion-capture-tool), from each system's own
+      # package manager. In CI those tests fail rather than skip when it is missing.
+      - name: Install ffmpeg
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            case "${{ runner.os }}" in
+              Linux) sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg ;;
+              macOS) brew install ffmpeg ;;
+              Windows) choco install ffmpeg -y --no-progress ;;
+            esac
+          fi
+          ffmpeg -hide_banner -version | head -1
+
       # -rsfE lists every skipped test and why, and every failed or errored one. Failed tests are
       # also made annotations of the job (tests/conftest.py), which anyone can read through the API,
       # where the log itself needs admin rights. A test still running after two minutes has hung:
