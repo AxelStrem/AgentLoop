@@ -86,6 +86,9 @@ def _parser() -> argparse.ArgumentParser:
     approve = sub.add_parser("approve-limit", help="let a worker's loops go on past one of its usage limits until that window resets")
     approve.add_argument("worker")
     approve.add_argument("window", nargs="?", help="five_hour, seven_day, ...; the first it is past when left out. Extra usage (overage) is never approved: a worker's extraUsage setting allows it")
+    check = sub.add_parser("check-usage", help="ask a worker's account for its usage now, as the page's Check usage now: one short "
+                                               "haiku reply, billed past the plan if the account is still on extra usage")
+    check.add_argument("worker")
     build = sub.add_parser("build", help="make a runnable copy of the app at another path")
     build.add_argument("--to", help="where to build; the settings' install field when left out")
     sub.add_parser("version", help="print the version")
@@ -577,6 +580,30 @@ def _approve_limit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_usage(args: argparse.Namespace) -> int:
+    """`check-usage` (item zxwv): as the page's Check usage now. 0 when the worker is past none of
+    its limits now, 1 when it still is, or the account could not be asked."""
+    from agentloop import accounts, config
+
+    try:
+        settings = config.load_settings()
+    except config.ConfigError as error:
+        print(f"agentloop check-usage: {error}", file=sys.stderr)
+        return 2
+    worker = settings.worker(args.worker)
+    if worker is None:
+        known = ", ".join(w.name for w in settings.workers) or "none"
+        print(f"agentloop check-usage: no worker named {args.worker}. The workers are: {known}", file=sys.stderr)
+        return 2
+    try:
+        checked = accounts.check_usage(worker, settings.claude)
+    except ValueError as error:
+        print(f"agentloop check-usage: {error}", file=sys.stderr)
+        return 1
+    print(checked.line)
+    return 0 if checked.reported and checked.over is None else 1
+
+
 def _definition(args: argparse.Namespace) -> int:
     """`show-definition` and `accept` (item doc-change): what a loop on a tracker keeps of its
     definition, read from its folder, never from the server. `read-definition` reads it from the
@@ -718,6 +745,8 @@ def main(argv: list[str] | None = None) -> int:
         return _definition(args)
     if args.command == "approve-limit":
         return _approve_limit(args)
+    if args.command == "check-usage":
+        return _check_usage(args)
     if args.command in ("start", "stop", "kill", "status"):
         return _runner(args)
     print(f"agentloop {args.command}: not built yet (item {_STUBS[args.command]})", file=sys.stderr)

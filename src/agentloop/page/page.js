@@ -268,12 +268,13 @@ function renderLoops() {
     const onWorker = loop.worker === "auto" && s.worker ? s.worker : loop.worker;
     if (s.state === "paused" && s.over && s.over.window === "overage") {
       // Extra usage is never approved for a while (item 83ys): only the worker's setting allows it.
-      stateCell.push(h("span", { class: "sub", text: overText(s.over) }));
+      stateCell.push(h("span", { class: "sub", text: overText(s.over) }), checkUsageButton(onWorker, loop.name));
     } else if (s.state === "paused" && s.over) {
       stateCell.push(h("span", { class: "sub", text: overText(s.over) }),
         h("button", { type: "button", class: "small", "aria-label": `Go on past the limit, ${loop.name}`,
           title: `Lets every loop on ${onWorker} go on past its ${s.over.name} limit until the window resets`,
-          onclick: () => approveLimit(onWorker, s.over.window) }, "Go on past the limit"));
+          onclick: () => approveLimit(onWorker, s.over.window) }, "Go on past the limit"), " ",
+        checkUsageButton(onWorker, loop.name));
     } else if (s.state === "paused" && s.limit === "auto") {
       stateCell.push(h("span", { class: "sub", text: "every worker it may pick is blocked; its output says why" }));
     }
@@ -472,6 +473,32 @@ function limitsText(worker) {
   }
   const extra = worker.extraUsage === true ? "lets them use extra usage, billed past the plan" : "allows no extra usage, billed past the plan";
   return parts.length ? `pauses its loops at ${parts.join(", ")}; ${extra}` : extra;
+}
+
+// Check usage now (item zxwv): a paused worker's last report is a session's, and no session runs
+// while it is paused, so a reset done on the account is seen only when it is asked again.
+function checkUsageButton(worker, loopName) {
+  const button = h("button", { type: "button", class: "small",
+    "aria-label": loopName ? `Check usage now, ${loopName}` : `Check usage now, ${worker}`,
+    title: `Asks ${worker}'s account for its usage now, with one short reply; billed past the plan if it is still on extra usage`,
+    onclick: () => checkUsage(worker, button) }, "Check usage now");
+  return button;
+}
+
+async function checkUsage(worker, button) {
+  button.disabled = true;
+  button.textContent = "Checking…";
+  try {
+    const answer = await api("POST", `/api/workers/${encodeURIComponent(worker)}/check-usage`, {});
+    say(answer.line);
+    await loadLoops();
+    if (!$("view-machine").hidden) await readUsage();
+  } catch (error) {
+    failed(error);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Check usage now";
+  }
 }
 
 async function approveLimit(worker, window) {
@@ -1541,9 +1568,11 @@ function limitCard(worker, usage) {
   const box = h("div", { class: "sub limits", "data-worker": worker.name }, limitsText(worker));
   if (usage && usage.over) {
     box.append(h("div", {}, h("span", { class: "problem", text: `past it: ${overText(usage.over)}` }),
-      usage.over.window === "overage" ? null : " ",
+      " ",
       usage.over.window === "overage" ? null :
-        h("button", { type: "button", class: "small", onclick: () => approveLimit(worker.name, usage.over.window) }, "Go on past the limit")));
+        h("button", { type: "button", class: "small", onclick: () => approveLimit(worker.name, usage.over.window) }, "Go on past the limit"),
+      usage.over.window === "overage" ? null : " ",
+      checkUsageButton(worker.name)));
   }
   for (const [key, until] of Object.entries((usage && usage.approved) || {})) {
     if (key === "overage") continue;

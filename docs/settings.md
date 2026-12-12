@@ -449,6 +449,15 @@ paid extra usage", unticked by default. Without it:
 - That wait does not ask the account whether usage is back, since each asking would be billed; a
   wait for any other limit stops asking once an asking was answered on extra usage.
 
+**Checking usage now** (item `zxwv`): a paused loop judges by the last report a session gave, and
+no session runs while it is paused, so a reset done on the Claude account is not seen until that
+report's window resets - a restart reads the same file. **Check usage now**, on a paused loop's row
+and on the card of a worker past a limit (`POST /api/workers/<name>/check-usage`), or
+`agentloop check-usage <worker>`, asks the account once - one short haiku reply - and keeps its
+report as the worker's last; the paused loops read it within seconds and go on if it is past none
+of its limits. It runs only when asked: if the account is still on extra usage, that one reply is
+billed. The command exits 0 when the worker is past none of its limits, 1 otherwise.
+
 The report comes with the call that used extra usage, so that one call may be billed. The only
 guarantee that nothing is, is to turn extra usage off in the Claude account's own settings.
 

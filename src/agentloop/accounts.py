@@ -39,6 +39,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -440,3 +441,63 @@ def approve(worker: config.Worker, window: str | None = None, now: float | None 
     kept[over.window] = over.until(now)
     _write_whole(approvals_file(worker.name), kept)
     return over
+
+
+# Asking the account for its usage now (item zxwv)
+
+# Why a worker on an API key is not asked: it is billed per use, with no window to be past.
+NO_WINDOWS = "{worker} signs in with an API key: it is billed per use, and has no usage window to check."
+
+# One check at a time for each worker: a second click while one is asked waits for it, rather than
+# asking - and, on extra usage, paying for - a second reply.
+_checking: dict[str, threading.Lock] = {}
+_checking_guard = threading.Lock()
+
+
+@dataclass
+class CheckedUsage:
+    """What asking the account gave: whether claude reported its usage (and that report was kept),
+    the limit of the worker's own it is still past, if any, and a line saying so."""
+
+    reported: bool
+    over: usage.Over | None
+    line: str
+
+
+def check_usage(worker: config.Worker, claude: str | None = None) -> CheckedUsage:
+    """Asks the worker's account for its usage now, with one `usage.probe`, and keeps the report it
+    gives as the worker's last (item zxwv). Its loops pause on the last report a session gave, and
+    no session runs while they are paused, so a usage reset done on the account is seen only once
+    the old report's window resets; this is what lets them see it sooner. Run only when a person
+    asks: on extra usage the probe's one short reply is billed past the plan, which is why no loop
+    runs it by itself (item 83ys). A report still past a limit is kept too, for its reset time is
+    the fresh one. `claude` is the machine settings' claude, as a loop finds it.
+
+    A ValueError for a worker on an API key, or one whose sign-in variable is not set (naming the
+    variable, never its value), or when claude cannot be found."""
+    if worker.sign_in_kind == "apiKey":
+        raise ValueError(NO_WINDOWS.format(worker=worker.name))
+    try:
+        program = session.find_claude(claude)
+        variables = session.sign_in_variables(worker.sign_in)
+    except session.SessionError as error:
+        raise ValueError(str(error)) from None
+    # As a session's: no variable at all for the default account.
+    variables["CLAUDE_CONFIG_DIR"] = str(session.config_dir(worker.claude)) if worker.claude else None
+    with _checking_guard:
+        lock = _checking.setdefault(worker.name, threading.Lock())
+    with lock:
+        # The worker's data folder holds no CLAUDE.md, so the question carries nothing it need not,
+        # as a loop's probes are run in its logs folder for.
+        folder = usage_file(worker.name).parent
+        settings = session.write_session_settings(folder / "probe-settings.json")
+        answer = usage.probe(program, variables, settings, folder)
+        if answer.rate:
+            save_usage(worker.name, answer.rate)
+    over = over_limit(worker)
+    if not answer.rate:
+        return CheckedUsage(False, over, f"claude gave no usage report for {worker.name}: its last usage was left as it was.")
+    if over is None:
+        return CheckedUsage(True, None, f"{worker.name} is past none of its limits now: its loops go on within seconds.")
+    until = f" until it resets {usage.local(over.resets):%a %H:%M}" if over.resets else ""
+    return CheckedUsage(True, over, f"{worker.name} is still past its {usage.window_name(over.window)} limit{until}.")

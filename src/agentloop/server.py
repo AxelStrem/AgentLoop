@@ -235,6 +235,7 @@ ROUTES = [
     ("GET", r"/api/usage", "get_usage"),
     ("GET", r"/api/about", "about"),
     ("POST", r"/api/workers/([^/]+)/approve-limit", "approve_limit"),
+    ("POST", r"/api/workers/([^/]+)/check-usage", "check_usage"),
 ]
 
 
@@ -885,6 +886,20 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             raise Refused(HTTPStatus.CONFLICT, str(error)) from None
         self._json({"approved": over.window, "until": over.until(time.time()), "usage": worker_usage(worker)})
+
+    def route_check_usage(self, name: str) -> None:
+        """The page's Check usage now (item zxwv): as `agentloop check-usage`. It waits for the
+        account's answer, up to `usage.PROBE_TIMEOUT`; the server answers other requests meanwhile.
+        The loops paused on the worker read the report it keeps as they poll."""
+        settings = config.load_settings()
+        worker = settings.worker(name)
+        if worker is None:
+            raise Refused(HTTPStatus.NOT_FOUND, f"No worker named {name}.")
+        try:
+            checked = accounts.check_usage(worker, settings.claude)
+        except ValueError as error:
+            raise Refused(HTTPStatus.CONFLICT, str(error)) from None
+        self._json({"reported": checked.reported, "line": checked.line, "usage": worker_usage(worker)})
 
     def route_add_account(self) -> None:
         body = self._body()
