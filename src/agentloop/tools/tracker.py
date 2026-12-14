@@ -91,6 +91,9 @@
                                                request's owner its owner, the request's text its
                                                first comment - and taken off the list; as JSON
     python tracker.py inbox-drop <added>       an empty request taken off the list
+    python tracker.py inbox-claim <added>      the request of <added> marked as this loop's while
+                                               it files it, as claim marks an item; as JSON
+    python tracker.py inbox-release <added>    a request claimed let go of again
 
 A sound in a comment marked for transcription - ![transcribe](sounds/<doc>/<time>.webm), the
 page's box ticked on its player, as it is on a recording made there - holds its item back until
@@ -1582,10 +1585,18 @@ def empty_and_old(f):
             and (datetime.now(timezone.utc) - at).total_seconds() >= EMPTY_REQUEST_HOURS * 3600)
 
 
-def waiting_requests(t):
+def request_claimed(f):
+    """Whether a loop is filing a request: the template's hidden `working` on it, which its claim
+    button sets (item quick-add-claim-race)."""
+    return f.get('working') == 'true'
+
+
+def waiting_requests(t, claimed_too=False):
     """The requests a loop has something to do with: those that say something, to file, and those
-    empty for long enough, to drop."""
-    return [f for *_, f in requests(t) if f.get('text', '').strip() or empty_and_old(f)]
+    empty for long enough, to drop - but for one another loop is filing already, unless
+    `claimed_too`."""
+    return [f for *_, f in requests(t) if (f.get('text', '').strip() or empty_and_old(f))
+            and (claimed_too or not request_claimed(f))]
 
 
 def inbox(t, args):
@@ -1594,16 +1605,18 @@ def inbox(t, args):
     those fetched as sounds fetches; `empty` on one to drop. With them, what the filing call is
     told and its answer checked against: the open items, as {handle, title, labels, milestones,
     parent}; the project's milestones, as {tag: {name, title, about}}, as tag --json gives its tags;
-    and `taken`, every handle an item or a topic has or had."""
+    and `taken`, every handle an item or a topic has or had. One a loop is filing already is listed
+    `claimed`, for a loop to pass over."""
     found = []
-    for f in waiting_requests(t):
+    for f in waiting_requests(t, claimed_too=True):
         sounds_ = [{'path': path} for path in unheard_sounds(f.get('text', ''))]
         if args.fetch:
             for s in sounds_:
                 here = fetched_sound(t, s['path'])
                 s['file'] = here.as_posix() if here else None
         found.append({'added': f.get('added', ''), 'owner': f.get('owner', ''), 'text': f.get('text', ''),
-                      'empty': not f.get('text', '').strip(), 'sounds': sounds_})
+                      'empty': not f.get('text', '').strip(), 'sounds': sounds_,
+                      **({'claimed': True} if request_claimed(f) else {})})
     answer = {'requests': found}
     if any(not r['empty'] for r in found):
         answer['items'] = [{k: f.get(k, '') for k in ('handle', 'title', 'labels', 'milestones', 'parent')}
@@ -1675,6 +1688,56 @@ def inbox_drop(t, args):
         sys.exit(f'the request of {args.added} says something: it is filed, not dropped')
     t.server.call('POST', '/v1/remove', {'document': t.name, 'address': request_address(t, f)})
     print(f'request of {args.added} dropped')
+
+
+def inbox_claim(t, args):
+    """For a loop: the request of <added> marked as the one it is filing, as one line of JSON -
+    claimed, or refused with the template's words when another loop has it already. It is the
+    template's claim button on the request pressed, which refuses one claimed already in the same
+    write that claims it: of two loops pressing at once, sharing a key or not, one is refused. A
+    template with no such button yet is answered `unclaimable`, and claimed: the loop files it as it
+    did before there was one, with take's check of an item filed from it already as its guard."""
+    f = request_at(t, args.added)
+    if request_claimed(f):
+        print(json.dumps({'added': args.added, 'claimed': False, 'refused': TAKEN}))
+        return
+    try:
+        t.server.event(t.name, f'{request_address(t, f)}/claim', 'click')
+    except Refused as refused:
+        if TAKEN in str(refused):
+            print(json.dumps({'added': args.added, 'claimed': False, 'refused': TAKEN}))
+        else:
+            print(json.dumps({'added': args.added, 'claimed': True, 'unclaimable': True}))
+        return
+    except SystemExit as e:
+        # The server answers 404 for a button the template does not declare - and for a request
+        # taken off the list since it was read, which request_at says so of when read again.
+        if ': 404 ' not in str(e):
+            raise
+        t.reload()
+        request_at(t, args.added)
+        print(json.dumps({'added': args.added, 'claimed': True, 'unclaimable': True}))
+        return
+    print(json.dumps({'added': args.added, 'claimed': True}))
+
+
+def inbox_release(t, args):
+    """For a loop: a request it claimed let go of again, for another loop - or its own next run -
+    to file. Quiet when there is nothing to let go of: the request is gone, filed or taken back
+    meanwhile, or it is not claimed - so a release never stops a loop that is ending."""
+    at = instant(args.added)
+    f = next((f for *_, f in requests(t) if at is not None and instant(f.get('added')) == at), None)
+    if f is None or not request_claimed(f):
+        print(f'request of {args.added}: nothing to release')
+        return
+    address = request_address(t, f)
+    t.server.set(t.name, f'{address}/working', {'Boolean': False})
+    # The account the press recorded: the row shows none once nobody is filing it.
+    try:
+        t.server.set(t.name, f'{address}/worker_by', {'String': ''})
+    except SystemExit as e:
+        print(f'request of {args.added}: released, but its worker_by could not be cleared: {e}', file=sys.stderr)
+    print(f'request of {args.added}: released')
 
 
 def find_any(t, handle):
@@ -2640,6 +2703,8 @@ def main():
     p = command('take'); p.add_argument('added'); p.add_argument('handle'); p.add_argument('title')
     p.add_argument('--labels'); p.add_argument('--milestones'); p.add_argument('--parent'); p.add_argument('--after')
     p = command('inbox-drop'); p.add_argument('added')
+    p = command('inbox-claim'); p.add_argument('added')
+    p = command('inbox-release'); p.add_argument('added')
     command('projects')
     p = command('append'); p.add_argument('list'); p.add_argument('record')
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
@@ -2648,6 +2713,7 @@ def main():
            'note': note, 'ask': ask, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
            'append': append, 'inbox': inbox, 'inbox-heard': inbox_heard, 'take': take, 'inbox-drop': inbox_drop,
+           'inbox-claim': inbox_claim, 'inbox-release': inbox_release,
            'projects': lambda t, a: print('\n'.join(t.neighbours()))}[args.command]
     run(open_tracker(args.doc), args)
 

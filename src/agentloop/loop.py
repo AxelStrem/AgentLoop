@@ -311,21 +311,27 @@ def _run_tracker(tracker: str, env: dict[str, str | None], *args: str) -> subpro
 
 
 def release_left(folder: Path) -> list[str]:
-    """Lets go of every item claims.json in `folder` still names, and says which were let go of. One
-    that cannot be released now stays named, to be tried again."""
+    """Lets go of every item claims.json in `folder` still names, and every quick-add request
+    (`requests`, by their `added`), and says which were let go of - a request as "the quick-add
+    request of <added>". One that cannot be released now stays named, to be tried again."""
     path = claims_path(folder)
     try:
         held = json.loads(path.read_bytes().decode("utf-8"))
     except (OSError, ValueError):
         return []
-    left, released = [], []
+    left, left_requests, released = [], [], []
     for handle in held.get("handles") or []:
         if _run_tracker(held["tracker"], held.get("env") or {}, "release", handle).returncode == 0:
             released.append(handle)
         else:
             left.append(handle)
-    if left:
-        write_json(path, dict(held, handles=left))
+    for added in held.get("requests") or []:
+        if _run_tracker(held["tracker"], held.get("env") or {}, "inbox-release", added).returncode == 0:
+            released.append(f"the quick-add request of {added}")
+        else:
+            left_requests.append(added)
+    if left or left_requests:
+        write_json(path, dict(held, handles=left, requests=left_requests))
     else:
         remove(path)
     return released
@@ -755,6 +761,8 @@ class Run:
         self.status: dict = {}
         # The items this run holds now, and the one a session could not have: another loop's.
         self.claimed: set[str] = set()
+        # The quick-add requests it holds, by their `added`, while it files them.
+        self.requests_claimed: set[str] = set()
         self.taken: str | None = None
         # Why the last claim was refused, in tracker.py's words, when it was not another loop's.
         self.refused = ""
@@ -875,8 +883,9 @@ class Run:
     # Claiming the item at work
 
     def _write_claims(self) -> None:
-        if self.claimed:
-            write_json(self.claims_file, {"tracker": self.tracker, "env": self.tracker_env, "handles": sorted(self.claimed)})
+        if self.claimed or self.requests_claimed:
+            write_json(self.claims_file, {"tracker": self.tracker, "env": self.tracker_env, "handles": sorted(self.claimed),
+                                          **({"requests": sorted(self.requests_claimed)} if self.requests_claimed else {})})
         else:
             remove(self.claims_file)
 
@@ -1930,7 +1939,10 @@ class Run:
         that does. Then a one-turn call on the `file` route works out the item, its answer is
         checked (`voice.parse_filing`), and `tracker.py take` files it and takes the request off
         the list. A request empty for a day is dropped. One that fails is said, by the check or
-        the exception type alone, and left where it is for the next run. Nothing is committed."""
+        the exception type alone, and left where it is for the next run. Nothing is committed.
+        Before anything is paid for, the request is claimed (`inbox-claim`), and one another loop
+        holds is passed over; claims.json names it while it is held, and it is let go of again
+        unless it was taken off the list (item quick-add-claim-race)."""
         folder = self.loop_dir / "quick-add"
         folder.mkdir(parents=True, exist_ok=True)
         try:
@@ -1941,6 +1953,47 @@ class Run:
                 if left.is_file():
                     remove(left)
 
+    def _claim_request(self, added: str) -> bool | str:
+        """Marks a quick-add request as the one this loop is filing, before anything is paid for
+        it (item quick-add-claim-race): loops sharing one key and account cannot be told apart by
+        it, so the template's claim button on the request decides - of two pressing at once, one
+        is refused. True when it is this loop's, False when another loop has it, and why not when
+        tracker.py could not say. A template without the button answers it claimed, and the loop
+        files it as before, said once."""
+        said = self.read_tracker("inbox-claim", added)
+        if not said:
+            return "tracker.py could not claim it"
+        if not said.get("claimed"):
+            return False
+        if said.get("unclaimable"):
+            if not getattr(self, "said_unclaimable", False):
+                self.said_unclaimable = True
+                self.say("  The tracker's template has no claim button on quick-add requests: two loops may file one twice.",
+                         "DarkYellow")
+            return True
+        self.requests_claimed.add(added)
+        self._write_claims()
+        return True
+
+    def _release_request(self, added: str) -> None:
+        """Lets go of a request this loop claimed and did not take off the list. One that cannot
+        be let go of now is left in claims.json, for the next start to try again."""
+        if added not in self.requests_claimed:
+            return
+        if self._tracker("inbox-release", added).returncode == 0:
+            self.requests_claimed.discard(added)
+            self._write_claims()
+        else:
+            self.say(f"  The quick-add request of {added} could not be released; the next start of this loop tries again.",
+                     "DarkYellow")
+
+    def _request_gone(self, added: str) -> None:
+        """A request this loop held taken off the list - filed, dropped or taken back: its claim
+        went with it."""
+        if added in self.requests_claimed:
+            self.requests_claimed.discard(added)
+            self._write_claims()
+
     def _quick_add(self, folder: Path) -> bool:
         listed = self._inbox(folder, fetch=self.transcribing())
         if listed is None:
@@ -1950,41 +2003,72 @@ class Run:
             added = str(request.get("added") or "")
             if not added or added in self.inbox_failed or added in self.inbox_left:
                 continue
-            if request.get("empty"):
-                done = self._tracker("inbox-drop", added)
-                if done.returncode != 0:
-                    self._request_failed(added, f"tracker.py would not drop it: {self._said(done)}")
-                    continue
-                self.say(f"  The quick-add request of {added} said nothing for a day: dropped.", "DarkGray")
-                return True
+            # Another loop is filing it.
+            if request.get("claimed"):
+                continue
             sounds = request.get("sounds") or []
-            if sounds and not self.transcribing():
+            if sounds and not self.transcribing() and not request.get("empty"):
                 if added not in self.inbox_left:
                     self.inbox_left.add(added)
                     self.say(f"  The quick-add request of {added} holds a recording: left for a loop that transcribes.", "DarkGray")
                 continue
-            heard: list[tuple[dict, str, dict, session.SessionResult]] = []
-            if sounds:
-                got = self._hear_request(request, folder, heard)
-                if got is None:
-                    return bool(heard)
-                if isinstance(got, str):
-                    self._request_failed(added, got)
-                    # What was written into it is kept: the request is changed all the same.
-                    return bool(heard)
-                listed = self._inbox(folder, fetch=False)
-                request = next((q for q in (listed or {}).get("requests") or [] if q.get("added") == added), None)
-                if request is None:
-                    self.say(f"  The quick-add request of {added} is gone since it was transcribed.", "DarkYellow")
-                    return True
-            filed = self._file_request(request, listed, folder, heard)
-            if filed is None:
-                return bool(heard)
-            if isinstance(filed, str):
-                self._request_failed(added, filed)
-                return bool(heard)
-            return True
+            claim = self._claim_request(added)
+            if claim is False:
+                self.say(f"  The quick-add request of {added} is being filed by another loop: passed over.", "DarkGray")
+                continue
+            if isinstance(claim, str):
+                self._request_failed(added, claim)
+                continue
+            gone = False
+            try:
+                done = self._work_request(request, listed, folder)
+                gone = done is True
+                return bool(done)
+            finally:
+                if gone:
+                    self._request_gone(added)
+                else:
+                    # A failure, a kill ending a wait, or an exception: free for another loop, or
+                    # for this one's next run.
+                    self._release_request(added)
         return False
+
+    def _work_request(self, request: dict, listed: dict, folder: Path) -> bool | str:
+        """One request this loop holds, dropped or transcribed and filed: True when it is off the
+        list, "changed" when the tracker was changed but the request is still there, False when
+        nothing was changed."""
+        added = str(request.get("added") or "")
+        if request.get("empty"):
+            done = self._tracker("inbox-drop", added)
+            if done.returncode != 0:
+                self._request_failed(added, f"tracker.py would not drop it: {self._said(done)}")
+                return False
+            self.say(f"  The quick-add request of {added} said nothing for a day: dropped.", "DarkGray")
+            return True
+        heard: list[tuple[dict, str, dict, session.SessionResult]] = []
+        # A transcript written into it changes the tracker, whatever comes of the filing.
+        changed: bool | str = False
+        if request.get("sounds"):
+            got = self._hear_request(request, folder, heard)
+            changed = "changed" if heard else False
+            if got is None:
+                return changed
+            if isinstance(got, str):
+                self._request_failed(added, got)
+                # What was written into it is kept: the request is changed all the same.
+                return changed
+            listed = self._inbox(folder, fetch=False)
+            request = next((q for q in (listed or {}).get("requests") or [] if q.get("added") == added), None)
+            if request is None:
+                self.say(f"  The quick-add request of {added} is gone since it was transcribed.", "DarkYellow")
+                return True
+        filed = self._file_request(request, listed, folder, heard)
+        if filed is None:
+            return changed
+        if isinstance(filed, str):
+            self._request_failed(added, filed)
+            return changed
+        return True
 
     def _hear_request(self, request: dict, folder: Path, heard: list) -> str | None | bool:
         """The recordings in a request transcribed, cleaned up and written into it, each appended to

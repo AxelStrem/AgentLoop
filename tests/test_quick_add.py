@@ -349,6 +349,9 @@ def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
     run.clock = SimpleNamespace(now=time.time, sleep=lambda seconds: None)
     run.inbox_failed = {}
     run.inbox_left = set()
+    run.claimed = set()
+    run.requests_claimed = set()
+    run.claims_file = loop.claims_path(folder)
     run.run_cost = 0.0
     run.started_at = "20261129-000000"
     run.claude = "claude"
@@ -457,3 +460,123 @@ def test_hear_files_a_request_before_the_pick_and_asks_again(served, monkeypatch
     run.inbox_left.add(RECORDED)
     run.quick_add = lambda: pytest.fail("filed again")
     assert run.hear({"signal": "empty", "inbox": [RECORDED]}) == {"signal": "empty", "inbox": [RECORDED]}
+
+
+# Claiming a request (item quick-add-claim-race): loops sharing one key and account cannot be told
+# apart by it, so the template's claim button on the request decides which of them files it.
+
+def inboxed(served):
+    return {r["added"]: r for r in json.loads(tool(served, "inbox").stdout)["requests"]}
+
+
+def test_of_two_claims_of_one_request_one_is_refused(served):
+    first = tool(served, "inbox-claim", TYPED)
+    assert first.returncode == 0, first.stderr
+    assert json.loads(first.stdout) == {"added": TYPED, "claimed": True}
+    second = tool(served, "inbox-claim", TYPED)
+    assert second.returncode == 0, second.stderr
+    assert json.loads(second.stdout) == {"added": TYPED, "claimed": False, "refused": "another agent is working on it"}
+    # Another request is free all the same.
+    assert json.loads(tool(served, "inbox-claim", RECORDED).stdout)["claimed"] is True
+
+
+def test_a_claimed_request_is_marked_in_inbox_and_left_out_of_next(served):
+    assert tool(served, "inbox-claim", TYPED).returncode == 0
+    listed = inboxed(served)
+    assert listed[TYPED]["claimed"] is True and "claimed" not in listed[RECORDED]
+    assert json.loads(tool(served, "next").stdout)["inbox"] == [EMPTY_OLD, RECORDED]
+    done = tool(served, "inbox-release", TYPED)
+    assert done.returncode == 0, done.stderr
+    assert "claimed" not in inboxed(served)[TYPED]
+    assert json.loads(tool(served, "next").stdout)["inbox"] == [EMPTY_OLD, TYPED, RECORDED]
+    # Claimed again once let go of; a release of what is not claimed, or gone, is quiet.
+    assert json.loads(tool(served, "inbox-claim", TYPED).stdout)["claimed"] is True
+    assert tool(served, "inbox-release", RECORDED).returncode == 0
+    assert tool(served, "inbox-drop", EMPTY_OLD).returncode == 0
+    assert tool(served, "inbox-release", EMPTY_OLD).returncode == 0
+
+
+def test_a_claimed_request_is_taken_off_by_take(served):
+    assert tool(served, "inbox-claim", TYPED).returncode == 0
+    done = tool(served, "take", TYPED, "go-size", "The go button is bigger")
+    assert done.returncode == 0, done.stderr
+    assert TYPED not in inboxed(served)
+
+
+def test_a_template_with_no_claim_button_files_unclaimed(served):
+    # A tracker on a template from before the button: its claim is answered `unclaimable`, and the
+    # request is filed as it was before there was one.
+    library = Path(os.environ.get("AGENTLOOP_OVERSEER_SERVER") or shutil.which("overseer-server") or "").resolve()
+    template = next((p / "library" / "projects" / "project_template.os" for p in library.parents
+                     if (p / "library" / "projects" / "project_template.os").is_file()), None)
+    if template is None:
+        pytest.skip("no Overseer library beside the server to make an old template from")
+    text = template.read_text(encoding="utf-8")
+    start = text.index("            button claim (hidden=true) {\n", text.index("div Request"))
+    end = text.index("\n            }\n", text.index("set (path=\"../worker_by\")", start)) + len("\n            }\n")
+    # The item's button stays: only the request's is taken out.
+    assert (text[:start] + text[end:]).count("button claim (hidden=true)") == text.count("button claim (hidden=true)") - 1
+    (served.root / "agent" / "old_template.os").write_text(text[:start] + text[end:], encoding="utf-8")
+    served.doc.write_text(served.doc.read_text(encoding="utf-8").replace(
+        "<projects/project_template.os/project>", "<old_template.os/project>", 1), encoding="utf-8")
+    time.sleep(0.3)
+    done = tool(served, "inbox-claim", TYPED)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"added": TYPED, "claimed": True, "unclaimable": True}
+    assert "claimed" not in inboxed(served)[TYPED]
+    gone = tool(served, "inbox-claim", "2026-11-29T23:59:00+00:00")
+    assert gone.returncode != 0 and "no quick-add request" in gone.stderr
+
+
+def test_a_request_another_loop_holds_is_passed_over(served, monkeypatch):
+    run = bare_run(served, monkeypatch)
+    tool(served, "inbox-drop", EMPTY_OLD)
+    # Another loop on the same key claimed the typed one: this one files the recorded one instead.
+    assert json.loads(tool(served, "inbox-claim", TYPED).stdout)["claimed"] is True
+    assert run.quick_add() is True
+    assert tool(served, "show", "spoken").returncode == 0
+    assert tool(served, "show", "go-size").returncode != 0
+    assert run.quick_add() is False
+    assert inboxed(served)[TYPED]["claimed"] is True and TYPED not in run.inbox_failed
+    assert not run.claims_file.exists()
+
+
+def test_a_claim_lost_between_the_list_and_the_press_pays_for_nothing(served, monkeypatch):
+    # The loop read the list while the request was free; another loop on the same key pressed
+    # first. Its own press is refused, and it neither calls claude nor files.
+    run = bare_run(served, monkeypatch, transcribe=False)
+    tool(served, "inbox-drop", EMPTY_OLD)
+    listed = run._inbox(run.loop_dir, fetch=False)
+    assert "claimed" not in next(r for r in listed["requests"] if r["added"] == TYPED)
+    run._inbox = lambda folder, fetch: listed
+    assert json.loads(tool(served, "inbox-claim", TYPED).stdout)["claimed"] is True
+    assert run.quick_add() is False
+    assert run.prompts == []
+    assert any(f"The quick-add request of {TYPED} is being filed by another loop" in line for line in run.lines)
+    assert tool(served, "show", "go-size").returncode != 0 and TYPED not in run.inbox_failed
+    # The other loop's claim stands.
+    assert inboxed(served)[TYPED]["claimed"] is True
+
+
+def test_a_failed_filing_lets_go_of_the_request(served, monkeypatch):
+    run = bare_run(served, monkeypatch, filing={TYPED: '{"handle": "go-size", "title": "T", "labels": ["nope"]}'})
+    tool(served, "inbox-drop", EMPTY_OLD)
+    seen = []
+    write = run._write_claims
+    run._write_claims = lambda: (write(), seen.append(json.loads(run.claims_file.read_text(encoding="utf-8"))
+                                                       if run.claims_file.exists() else None))
+    assert run.quick_add() is False
+    # Held in claims.json while it was worked, then let go of.
+    assert seen[0]["requests"] == [TYPED] and seen[-1] is None
+    assert "claimed" not in inboxed(served)[TYPED]
+    assert not run.requests_claimed
+
+
+def test_release_left_lets_go_of_a_request_a_dead_run_held(served, tmp_path):
+    assert json.loads(tool(served, "inbox-claim", TYPED).stdout)["claimed"] is True
+    folder = tmp_path / "dead"
+    folder.mkdir()
+    loop.write_json(loop.claims_path(folder), {"tracker": DOC, "env": served.env, "handles": [], "requests": [TYPED]})
+    assert loop.release_left(folder) == [f"the quick-add request of {TYPED}"]
+    assert "claimed" not in inboxed(served)[TYPED]
+    assert not loop.claims_path(folder).exists()

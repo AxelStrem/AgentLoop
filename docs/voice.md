@@ -74,7 +74,15 @@ refuses to start.
 
 The project template's Open tab has a quick-add box: a person writes or records a task in their own
 words, and it waits in the tracker's `Inbox` list, under the box, until a loop files it. Each time
-a loop looks for an item to take, it first deals with one request, the oldest:
+a loop looks for an item to take, it first deals with one request, the oldest.
+
+The loop claims the request before anything is paid for (`tracker.py inbox-claim`), by pressing
+the template's hidden claim button on it, as it claims an item. Of two loops pressing at once,
+even on one key and one account, one is refused and goes on to the next request. A claimed
+request has a green border in the page and is left out of what `next` offers. The loop's
+`claims.json` names it while it is held, and it is let go of again (`inbox-release`) if filing
+it fails or the loop is stopped; a loop that died holding it lets go of it when it starts again.
+On a template from before the button, the loop says so once and files without a claim. Then:
 
 1. A request holding a recording marked for transcription is transcribed first. The engine runs,
    then the clean-up call on the `voice` route, as for a comment, but with only the project and the
