@@ -86,6 +86,19 @@ def local(timestamp: float) -> datetime:
     return datetime.fromtimestamp(timestamp).astimezone()
 
 
+def clock(when: float | datetime, date: bool = False) -> str:
+    """A time as the loop writes it - `Tue 05:00 CET`, or `2026-12-15 05:00 CET` with the date - in
+    the machine's zone, named, so that a reader in another zone does not take it for their own (item
+    usage-limit-reset-local-time). A container runs in UTC unless given `TZ`. Windows names its zones
+    in long words ("W. Europe Standard Time"), and a name that is not short is given as its offset."""
+    at = local(when) if isinstance(when, (int, float)) else when.astimezone()
+    zone = at.strftime("%Z")
+    if not zone or len(zone) > 5 or " " in zone:
+        offset = at.strftime("%z")
+        zone = f"UTC{offset[:3]}:{offset[3:]}" if offset not in ("", "+0000") else "UTC"
+    return f"{at:%Y-%m-%d %H:%M} {zone}" if date else f"{at:%a %H:%M} {zone}"
+
+
 # Whether a session was stopped by a limit
 
 def blocked(rate: dict | None) -> bool:
@@ -171,7 +184,7 @@ class Waiting:
     ask_every: float
 
     def line(self) -> str:
-        return (f"Rate limited ({self.limit}). Waiting until {self.until:%Y-%m-%d %H:%M}, asking every "
+        return (f"Rate limited ({self.limit}). Waiting until {clock(self.until, date=True)}, asking every "
                 f"{self.ask_every:g} minutes whether it has lifted sooner...")
 
 
@@ -245,9 +258,22 @@ def usage_line(rate: dict | None, account: str) -> str | None:
         resets = ""
         at = _number(w.get("resetsAt"))
         if at:
-            resets = f", resets {local(at):%a %H:%M}"
+            resets = f", resets {clock(at)}"
         parts.append(f"{name} {round(float(w.get('utilization') or 0) * 100)}% used{resets}")
     return f"Usage on {account}: {'; '.join(parts)}" if parts else None
+
+
+def usage_resets(rate: dict | None) -> dict[str, float]:
+    """When each window of the usage line resets, by the name the line gives it: what lets the page
+    say those times in its reader's zone rather than in the machine's (item
+    usage-limit-reset-local-time)."""
+    windows = (rate or {}).get("unifiedWindows") or {}
+    resets = {}
+    for key, name in (("five_hour", "5-hour"), ("seven_day", "weekly")):
+        at = _number((windows.get(key) or {}).get("resetsAt"))
+        if at:
+            resets[name] = at
+    return resets
 
 
 def per_use_line(account: str) -> str:
@@ -285,7 +311,7 @@ class Over:
         else:
             what = (f"Paused: worker {worker} is at {round(self.used * 100)}% of its {window_name(self.window)} allowance "
                     f"(its limit {round(self.limit * 100)}%)")
-        until = f", until it resets {local(self.resets):%a %H:%M}" if self.resets else ""
+        until = f", until it resets {clock(self.resets)}" if self.resets else ""
         if self.window == OVERAGE:
             # Never approved for a while (item 83ys): only the worker's setting allows it.
             return f"{what}{until}, or until its extraUsage setting allows it."

@@ -250,6 +250,7 @@ def worker_usage(worker: config.Worker) -> dict | None:
     over = accounts.over_limit(worker)
     now = time.time()
     return {"at": last[0], "rate": last[1], "line": usage.usage_line(last[1], usage.account_name(worker.claude)),
+            "resets": usage.usage_resets(last[1]),
             "over": dataclasses.asdict(over) | {"name": usage.window_name(over.window)} if over else None,
             "approved": {k: v for k, v in accounts.approvals(worker.name).items() if v > now}}
 

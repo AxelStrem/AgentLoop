@@ -230,13 +230,13 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
     over = usage.over_limit(rate, worker.enforced_limits, approved, now)
     if over is not None:
         j.blocked = (f"past its own {usage.window_name(over.window)} limit"
-                     + (f" until {usage.local(over.resets):%a %H:%M}" if over.resets else ""))
+                     + (f" until {usage.clock(over.resets)}" if over.resets else ""))
         j.until = over.resets
         return j
     if usage.blocked(rate):
         resets = usage._number(rate.get("resetsAt"))
         if resets is not None and resets > now:
-            j.blocked, j.until = f"refused by a usage limit until {usage.local(resets):%a %H:%M}", resets
+            j.blocked, j.until = f"refused by a usage limit until {usage.clock(resets)}", resets
             return j
         if resets is None and at is not None and now - at < REFUSAL_HOLDS:
             j.blocked, j.until = "refused by a usage limit lately", at + REFUSAL_HOLDS
@@ -245,7 +245,7 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
     used7, resets7 = _window(rate, "seven_day", now)
     for used, resets, name in ((used5, resets5, "5-hour"), (used7, resets7, "weekly")):
         if used is not None and used >= 1.0:
-            j.blocked = f"its {name} usage is used up" + (f" until {usage.local(resets):%a %H:%M}" if resets else "")
+            j.blocked = f"its {name} usage is used up" + (f" until {usage.clock(resets)}" if resets else "")
             j.until = resets
             return j
     limits = worker.limits or {}

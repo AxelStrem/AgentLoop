@@ -575,8 +575,8 @@ def _approve_limit(args: argparse.Namespace) -> int:
     except ValueError as error:
         print(f"agentloop approve-limit: {error}", file=sys.stderr)
         return 1
-    lapses = usage.local(over.until(usage.Clock().now()))
-    print(f"{worker.name}'s loops go on past its {usage.window_name(over.window)} limit until {lapses:%a %H:%M}, when it resets.")
+    lapses = usage.clock(over.until(usage.Clock().now()))
+    print(f"{worker.name}'s loops go on past its {usage.window_name(over.window)} limit until {lapses}, when it resets.")
     return 0
 
 

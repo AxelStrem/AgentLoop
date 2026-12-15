@@ -499,5 +499,5 @@ def check_usage(worker: config.Worker, claude: str | None = None) -> CheckedUsag
         return CheckedUsage(False, over, f"claude gave no usage report for {worker.name}: its last usage was left as it was.")
     if over is None:
         return CheckedUsage(True, None, f"{worker.name} is past none of its limits now: its loops go on within seconds.")
-    until = f" until it resets {usage.local(over.resets):%a %H:%M}" if over.resets else ""
+    until = f" until it resets {usage.clock(over.resets)}" if over.resets else ""
     return CheckedUsage(True, over, f"{worker.name} is still past its {usage.window_name(over.window)} limit{until}.")

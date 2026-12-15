@@ -24,6 +24,7 @@ docker run -d --name agentloop -p 8765:8765 \
   -e AGENTLOOP_TOKEN=<16+ random characters> \
   -e CLAUDE_CODE_OAUTH_TOKEN=<from claude setup-token> \
   -e GIT_USER_NAME="Your Name" -e GIT_USER_EMAIL=you@example.org \
+  -e TZ=Europe/Berlin \
   ghcr.io/axelstrem/agentloop:latest
 ```
 
@@ -64,6 +65,7 @@ The template is not in Community Applications; adding it by its address is all i
 | `AGENTLOOP_BREW` | `1` in the image: projects' tools come from their Brewfiles ([settings.md](settings.md), "Its Brewfile"). Anything else turns that off |
 | `GIT_USER_NAME`, `GIT_USER_EMAIL` | git's name and email for the loops' commits |
 | `GIT_TOKEN` | a token for HTTPS remotes, kept in `/data/home/.git-credentials`, readable by the user alone. `GIT_TOKEN_HOST` (`github.com`) and `GIT_TOKEN_USER` (`x-access-token`) say what it is for |
+| `TZ` | the time zone, such as `Europe/Berlin`, that the loops' lines say times in - when a usage limit resets, when a paused loop goes on - and that Claude's own messages in sessions use. UTC when unset. Unraid's Docker manager passes the server's own to every container, so its template has no field for it. The page shows these times in the browser's zone whatever it is |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude's sign-in for every worker with no `signIn`; see "Signing in to Claude" below |
 
 - **Clones** all go in the one `/code` mount. When a project's definition gives a repository an

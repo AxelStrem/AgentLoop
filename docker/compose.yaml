@@ -25,3 +25,5 @@ services:
       GIT_USER_NAME: "Your Name"
       GIT_USER_EMAIL: "you@example.org"
       GIT_TOKEN: ${GIT_TOKEN:-}
+      # The zone the loops' lines and Claude's messages say times in, such as when a limit resets.
+      TZ: ${TZ:-Etc/UTC}

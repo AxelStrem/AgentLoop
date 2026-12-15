@@ -804,7 +804,8 @@ class Run:
 
     def _took_rate(self, rate: dict) -> None:
         self.last_rate = rate
-        self._status(usage=usage.usage_line(rate, usage.account_name(self.variables.get("CLAUDE_CONFIG_DIR"))))
+        self._status(usage=usage.usage_line(rate, usage.account_name(self.variables.get("CLAUDE_CONFIG_DIR"))),
+                     usageResets=usage.usage_resets(rate))
         self._keep_rate(rate)
 
     def _keep_rate(self, rate: dict) -> None:
@@ -2237,7 +2238,7 @@ class Run:
             self.status = {}
             self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, auto=self.auto, state="running", pid=os.getpid(),
                          started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0,
-                         usage=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
+                         usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
                          transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(), unheard=0, voiceProblem=None, quickAddProblem=None,
                          leftFiles=None, heldFor=None)
             code = 1
@@ -3150,7 +3151,8 @@ class Run:
         if changed:
             last = accounts.last_usage(worker.name)
             self.last_rate = last[1] if last else None
-            self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, usage.account_name(worker.claude)))
+            self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, usage.account_name(worker.claude)),
+                         usageResets=usage.usage_resets(self.last_rate))
 
     def _choose(self, wait: bool = True, busy: bool = True) -> int | None:
         """An auto loop's pick of the worker for its next item (choose.pick), said with why. When

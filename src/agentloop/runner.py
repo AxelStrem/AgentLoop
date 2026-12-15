@@ -101,6 +101,9 @@ class LoopStatus:
     session: str | None = None
     cost: float = 0.0
     usage: str | None = None
+    # When each window of the usage line resets, in seconds by its name in the line, for the page to
+    # say in its reader's zone (item usage-limit-reset-local-time).
+    usageResets: dict | None = None
     until: str | None = None
     # The worker it is on: an auto loop's changes from item to item (item auto-worker-choice); and
     # what it is paused for when not a window of that worker's - "auto", every worker it may pick

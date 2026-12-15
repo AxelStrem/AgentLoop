@@ -228,13 +228,23 @@ function unrunBots(loop) {
   return others.filter((o) => !(o.bots || []).some((b) => running.has(b)));
 }
 
-// When the loop was started again by serve, or not started then: the time alone today, else the
-// day too (item autoloops-start).
+// A time the server sent - when the loop was started again by serve (item autoloops-start), when a
+// paused loop goes on or a window resets - in the reader's zone: the time alone today, else the day
+// too. The server's own text is in the machine's zone (item usage-limit-reset-local-time).
 function whenText(at) {
   const when = new Date(at);
   if (isNaN(when)) return at;
   const time = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return when.toDateString() === new Date().toDateString() ? time : `${when.toLocaleDateString([], { weekday: "short" })} ${time}`;
+}
+
+// A usage line with each window's reset said in the reader's zone (item usage-limit-reset-local-time):
+// the loop writes it in the machine's, a container's being UTC unless given TZ. `resets` is when each
+// window resets, by the name the line gives it, in seconds; a window it does not name keeps its text.
+function localResets(line, resets) {
+  if (!line || !resets) return line;
+  return line.replace(/(5-hour|weekly)( \d+% used), resets [^;]*/g, (whole, name, used) =>
+    resets[name] ? `${name}${used}, resets ${whenText(resets[name] * 1000)}` : whole);
 }
 
 // The loops nobody ended that are not running (item autoloops-start): serve starts them again as
@@ -262,7 +272,7 @@ function renderLoops() {
     const s = loop.status;
     const item = s.item ? h("span", { title: s.title || "" }, `${s.kind || ""} ${s.item}`.trim(), s.title ? h("span", { class: "sub", text: s.title }) : null) : "";
     const stateCell = [h("span", { class: "state" }, h("span", { class: `dot ${s.state}` }), s.state)];
-    if (s.until) stateCell.push(h("span", { class: "sub", text: s.state === "idle" ? `${s.watching ? "on any change, else " : ""}next look ${s.until}` : `until ${s.until}` }));
+    if (s.until) stateCell.push(h("span", { class: "sub", text: s.state === "idle" ? `${s.watching ? "on any change, else " : ""}next look ${whenText(s.until)}` : `until ${whenText(s.until)}` }));
     // Paused at its worker's own limit (item h87x): why, and the approval that lets it go on.
     // An auto loop's limit is the worker it is on now's (item auto-worker-choice).
     const onWorker = loop.worker === "auto" && s.worker ? s.worker : loop.worker;
@@ -718,14 +728,15 @@ class Pane {
 
   setStatus(status) {
     for (const dot of [this.dot, this.headDot]) dot.className = `dot ${status.state}`;
-    if (status.usage) this.usage.textContent = status.usage;
+    if (status.usageResets) this.resets = status.usageResets;
+    if (status.usage) this.usage.textContent = localResets(status.usage, this.resets);
   }
 
   add(text) {
     const fragment = document.createDocumentFragment();
     for (const line of text.split("\n")) {
       const row = drawLine(line);
-      if (row.usage) this.usage.textContent = row.usage;
+      if (row.usage) this.usage.textContent = localResets(row.usage, this.resets);
       fragment.append(row.el);
       this.count++;
     }
@@ -1497,10 +1508,11 @@ function usageText(usage) {
   if (!usage || !usage.line) return "";
   // An API key's line is said without a report: it has no allowance to report.
   if (!usage.at) return usage.line;
+  const line = localResets(usage.line, usage.resets);
   const at = new Date(usage.at * 1000);
   const today = at.toDateString() === new Date().toDateString();
   const when = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  return `${usage.line} (reported ${today ? when : `${at.toLocaleDateString([], { weekday: "short" })} ${when}`})`;
+  return `${line} (reported ${today ? when : `${at.toLocaleDateString([], { weekday: "short" })} ${when}`})`;
 }
 
 // The usage alone is read from the workers' files, not from claude, so it is asked for on each
