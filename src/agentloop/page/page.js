@@ -285,6 +285,9 @@ function renderLoops() {
           title: `Lets every loop on ${onWorker} go on past its ${s.over.name} limit until the window resets`,
           onclick: () => approveLimit(onWorker, s.over.window) }, "Go on past the limit"), " ",
         checkUsageButton(onWorker, loop.name));
+    } else if (s.state === "paused" && s.held) {
+      // Its account refused by a usage limit, found so by any loop on it (item pause-group-claims-during-limit-wait).
+      stateCell.push(h("span", { class: "sub", text: `its account is ${s.held}; no item is taken until it is usable again` }));
     } else if (s.state === "paused" && s.limit === "auto") {
       stateCell.push(h("span", { class: "sub", text: "every worker it may pick is blocked; its output says why" }));
     }

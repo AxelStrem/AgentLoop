@@ -52,6 +52,7 @@ def bare_run(tmp_path: Path, answers, engine="whisper") -> loop.Run:
     run._pause = lambda between=True: None
     run._killed = lambda: False
     run._over = lambda: None
+    run._refused = lambda: None
     run.tried = lambda handle, model: False
     return run
 

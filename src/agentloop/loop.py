@@ -76,7 +76,12 @@ Differences from the script, each deliberate:
   loop runs no session - before an item, before a triage's build, before going on to another item
   in a session - until the window resets or going on past it is approved (`_pause`). The script
   has none; its `-StopAtWeeklyUse` (`Test-WeekUsed`) stopped the loop at a share of the week, and
-  is retired here: a worker's weekly limit pauses its loops there instead.
+  is retired here: a worker's weekly limit pauses its loops there instead. Its account holds it
+  there too (item pause-group-claims-during-limit-wait, `_refused`): while the newest report any
+  worker on the same Claude folder kept refuses the account until a reset still ahead - another
+  loop waiting out the limit, say - or has a window used up and the worker allows no extra usage,
+  the loop claims no item and runs no session, reading the reports again without asking the
+  account, whose every answer would be billed. Only this machine's reports are seen.
 - A worker allows no extra usage, billed past the plan, unless its `extraUsage` says so (item
   83ys): a session that reports using it is ended on that report and resumed once the window
   resets, waited out without asking the account, whose every answer would be billed. The script
@@ -1679,6 +1684,8 @@ class Run:
             why = "a stop was asked for"
         elif self._over() is not None:
             why = f"{self.worker.name} is past one of its usage limits"
+        elif (held := self._refused()) is not None:
+            why = f"{self.worker.name}'s account is {held[0]}"
         if not why:
             # Heard first, as before any pick (item voice102).
             nxt = self.hear(self.read_next("--prefer", asked), "--prefer", asked)
@@ -3216,6 +3223,20 @@ class Run:
         from the settings each time."""
         return accounts.over_limit(self._worker_now(), self.clock.now())
 
+    def _refused(self) -> tuple[str, float | None] | None:
+        """Why the account the worker is on holds its loops, by the newest report any worker on it
+        kept, and until when if known - or None (`choose.refused`). An auto loop's pick judges it
+        so already; this holds a loop on a worker of its own while another loop on the account
+        waits out a usage limit (item pause-group-claims-during-limit-wait)."""
+        worker = self._worker_now()
+        try:
+            report = choose.account_report(self._settings_now(), worker)
+        except OSError:
+            report = accounts.last_usage(self.worker.name)
+        # A worker allowed extra usage goes on past a used-up window, as it did before; a refusal
+        # holds it all the same.
+        return choose.refused(report, self.clock.now(), windows=not worker.extra_usage)
+
     def _pause(self, between: bool = True) -> int | None:
         """Runs no session while the worker is past one of its own limits (item h87x): until the
         window resets, or going on past it is approved - on the page, or with `agentloop
@@ -3235,29 +3256,48 @@ class Run:
                 return self._choose(busy=busy)
             self._note_choice(busy=busy)
         over = self._over()
-        if over is None:
+        held = self._refused() if over is None else None
+        if over is None and held is None:
             return None
         told = None
-        while over is not None:
-            if (over.window, over.resets) != told:
-                told = (over.window, over.resets)
-                self.say(f" {over.line(self.worker.name)}", "Yellow")
-                resets = usage.local(over.resets).isoformat(timespec="seconds") if over.resets else None
+        last = last_held = None
+        while over is not None or held is not None:
+            seen = (over.window, over.resets) if over is not None else held
+            if seen != told:
+                told = seen
                 if between:
                     self._status(item=None, title=None, kind=None, session=None)
-                self._status(state="paused", until=resets, limit=over.window, over={
-                    "window": over.window, "name": usage.window_name(over.window),
-                    "used": over.used, "limit": over.limit, "resets": resets})
+                if over is not None:
+                    self.say(f" {over.line(self.worker.name)}", "Yellow")
+                    resets = usage.local(over.resets).isoformat(timespec="seconds") if over.resets else None
+                    self._status(state="paused", until=resets, limit=over.window, held=None, over={
+                        "window": over.window, "name": usage.window_name(over.window),
+                        "used": over.used, "limit": over.limit, "resets": resets})
+                else:
+                    # Another loop on the account found it refused, or this one did before
+                    # (item pause-group-claims-during-limit-wait): no item is claimed, and the
+                    # account is not asked, which would be billed; its reports are read again.
+                    why, until = held
+                    self.say(f" {self.worker.name}'s account is {why}: no item is taken until it is usable again.", "Yellow")
+                    resets = usage.local(until).isoformat(timespec="seconds") if until else None
+                    self._status(state="paused", until=resets, limit="account", over=None, held=why)
             if self._stop_asked("paused at a usage limit"):
-                self._status(over=None)
+                self._status(over=None, held=None)
                 return 0
             self.clock.sleep(usage.POLL_SECONDS)
-            last = over
+            if over is not None:
+                last = over
+            else:
+                last_held = held
             over = self._over()
-        approved = accounts.approvals(self.worker.name).get(last.window, 0) > self.clock.now()
-        why = "going on past it was approved" if approved else "it has reset"
-        self.say(f" Going on: {self.worker.name}'s {usage.window_name(last.window)} limit holds no more, as {why}.", "Green")
-        self._status(state="running", until=None, limit=None, over=None)
+            held = self._refused() if over is None else None
+        if last is not None:
+            approved = accounts.approvals(self.worker.name).get(last.window, 0) > self.clock.now()
+            why = "going on past it was approved" if approved else "it has reset"
+            self.say(f" Going on: {self.worker.name}'s {usage.window_name(last.window)} limit holds no more, as {why}.", "Green")
+        if last_held is not None:
+            self.say(f" Going on: {self.worker.name}'s account is usable again.", "Green")
+        self._status(state="running", until=None, limit=None, over=None, held=None)
         return None
 
     def _take(self, raw: dict) -> int | None:

@@ -220,6 +220,35 @@ def _window(rate: dict | None, key: str, now: float) -> tuple[float | None, floa
     return used, resets
 
 
+def refused(report: tuple[float, dict] | None, now: float, windows: bool = True) -> tuple[str, float | None] | None:
+    """Why an account's newest report holds every loop on it, and until when if known, or None:
+    it refused a session and names a reset still ahead, or refused one within REFUSAL_HOLDS and
+    names none, or one of its windows is used up. A loop on a worker of its own is held by it too
+    (item pause-group-claims-during-limit-wait), so that it claims nothing while another loop on
+    the account waits out its limit. Without `windows`, a window used up does not hold: a worker
+    whose extra usage is allowed goes on past it, billed, as it may."""
+    at, rate = report if report else (None, None)
+    if usage.blocked(rate):
+        resets = usage._number(rate.get("resetsAt"))
+        if resets is not None and resets > now:
+            return f"refused by a usage limit until {usage.clock(resets)}", resets
+        if resets is None and at is not None and now - at < REFUSAL_HOLDS:
+            return "refused by a usage limit lately", at + REFUSAL_HOLDS
+    for key, name in (("five_hour", "5-hour"), ("seven_day", "weekly")):
+        used, resets = _window(rate, key, now)
+        if windows and used is not None and used >= 1.0:
+            return f"its {name} usage is used up" + (f" until {usage.clock(resets)}" if resets else ""), resets
+    return None
+
+
+def account_report(settings: config.Settings, worker: config.Worker) -> tuple[float, dict] | None:
+    """The newest usage report of the account the worker is on, whichever worker on it kept it;
+    the worker's own when the settings do not name it."""
+    if not any(w.name == worker.name for w in settings.workers):
+        return accounts.last_usage(worker.name)
+    return _newest_report(settings, _account(settings, worker))
+
+
 def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: dict, now: float,
           running: int = 0, same_tracker: bool = False, was_last: bool = False) -> Judged:
     """One worker judged: blocked - its 5-hour or weekly window used up, past a limit of its own and
@@ -233,21 +262,12 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
                      + (f" until {usage.clock(over.resets)}" if over.resets else ""))
         j.until = over.resets
         return j
-    if usage.blocked(rate):
-        resets = usage._number(rate.get("resetsAt"))
-        if resets is not None and resets > now:
-            j.blocked, j.until = f"refused by a usage limit until {usage.clock(resets)}", resets
-            return j
-        if resets is None and at is not None and now - at < REFUSAL_HOLDS:
-            j.blocked, j.until = "refused by a usage limit lately", at + REFUSAL_HOLDS
-            return j
+    held = refused(report, now)
+    if held is not None:
+        j.blocked, j.until = held
+        return j
     used5, resets5 = _window(rate, "five_hour", now)
     used7, resets7 = _window(rate, "seven_day", now)
-    for used, resets, name in ((used5, resets5, "5-hour"), (used7, resets7, "weekly")):
-        if used is not None and used >= 1.0:
-            j.blocked = f"its {name} usage is used up" + (f" until {usage.clock(resets)}" if resets else "")
-            j.until = resets
-            return j
     limits = worker.limits or {}
     limit5 = float(limits.get("five_hour") if limits.get("five_hour") is not None else 1.0)
     limit7 = float(limits.get("seven_day") if limits.get("seven_day") is not None else 1.0)

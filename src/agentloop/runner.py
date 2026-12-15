@@ -115,6 +115,9 @@ class LoopStatus:
     # Paused: the window past its worker's limit - its key and name, the share used and the limit,
     # and when it resets (item h87x).
     over: dict | None = None
+    # Paused as its account is refused by a usage limit, by the newest report any loop on it kept:
+    # why, as choose.refused says it (item pause-group-claims-during-limit-wait).
+    held: str | None = None
     started: str | None = None
     ended: str | None = None
     exit: int | None = None
