@@ -1,8 +1,8 @@
-# The tests, on Windows, macOS and Linux (item ci).
+# The tests, on Windows and Linux (item ci); macOS is left out for now (see the matrix).
 #
-# The repository is private for now, where a macOS minute costs ten Linux ones and a Windows minute
-# two. So a push to main, and a run started by hand, test on all three systems. Every other push
-# and every pull request test on Linux alone. A tag is not tested again: it names a commit the push
+# The repository is private for now, where a Windows minute costs two Linux ones. So a push to main,
+# and a run started by hand, test on both systems. Every other push and every pull request test on
+# Linux alone. A tag is not tested again: it names a commit the push
 # to its branch tested already.
 #
 # The suite needs Python, pytest, git and overseer-server: the tests of tracker.py against a real
@@ -34,7 +34,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        # macOS is out, as in release.yml (item gum9): Overseer's releases hold no apple-darwin
+        # archive (its own release.yml has macOS commented out), so there is no server to fetch.
+        # Put "macos-latest" back in the list once Overseer releases for it again; the macOS lines
+        # below are kept for that.
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -81,9 +85,10 @@ jobs:
           mkdir -p source
           gh release download "$tag" --repo "$repo" --pattern "overseer-server-*-$target.*" --dir .
           gh release download "$tag" --repo "$repo" --archive tar.gz --output source.tar.gz
-          # Git's bash on Windows has GNU tar, which does not read zip; unzip it there.
+          # Git's bash on Windows has GNU tar, which does not read zip, and the runner image no
+          # longer has `unzip` (actions/runner-images issue 15504): Python's zipfile does it.
           if [ "${{ runner.os }}" = "Windows" ]; then
-            unzip -o overseer-server-*.zip -d .
+            python -m zipfile -e overseer-server-*.zip .
             name=overseer-server.exe
           else
             tar -xzf overseer-server-*.tar.gz -C .

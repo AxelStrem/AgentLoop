@@ -465,10 +465,49 @@ def test_hear_files_a_request_before_the_pick_and_asks_again(served, monkeypatch
 # Claiming a request (item quick-add-claim-race): loops sharing one key and account cannot be told
 # apart by it, so the template's claim button on the request decides which of them files it.
 
+CLAIM_BUTTON = "            button claim (hidden=true) {\n"
+
+
+def _server_template() -> Path | None:
+    """The project template in the library beside the server (a release's, or a checkout's), or None
+    when none is found."""
+    binary = _server_binary()
+    if not binary:
+        return None
+    return next((p / "library" / "projects" / "project_template.os" for p in Path(binary).resolve().parents
+                 if (p / "library" / "projects" / "project_template.os").is_file()), None)
+
+
+def _request_claim_start(text: str) -> int | None:
+    """Where the request's own claim button begins in a template's text, or None when the Request div
+    has none. The Request div ends at the next div of its level: the item's button, further down,
+    is not the request's."""
+    begin = text.index("div Request")
+    end = text.find("\n        div ", begin)
+    at = text.find(CLAIM_BUTTON, begin, end if end >= 0 else len(text))
+    return at if at >= 0 else None
+
+
+def _template_lacks_request_claim() -> bool:
+    # Read from the template's text, not decided from an `unclaimable` answer, which would hide a real
+    # fault in tracker.py. With no template found the tests run.
+    template = _server_template()
+    return template is not None and _request_claim_start(template.read_text(encoding="utf-8")) is None
+
+
+# CI tests against the latest Overseer release, which can be older than a feature built across both
+# projects: the tests that need the claim button on the request skip until the next release has it.
+needs_request_claim = pytest.mark.skipif(
+    _template_lacks_request_claim(),
+    reason="the server's template has no claim button on quick-add requests (overseer:request-claim): "
+           "not in an Overseer release yet")
+
+
 def inboxed(served):
     return {r["added"]: r for r in json.loads(tool(served, "inbox").stdout)["requests"]}
 
 
+@needs_request_claim
 def test_of_two_claims_of_one_request_one_is_refused(served):
     first = tool(served, "inbox-claim", TYPED)
     assert first.returncode == 0, first.stderr
@@ -480,6 +519,7 @@ def test_of_two_claims_of_one_request_one_is_refused(served):
     assert json.loads(tool(served, "inbox-claim", RECORDED).stdout)["claimed"] is True
 
 
+@needs_request_claim
 def test_a_claimed_request_is_marked_in_inbox_and_left_out_of_next(served):
     assert tool(served, "inbox-claim", TYPED).returncode == 0
     listed = inboxed(served)
@@ -496,6 +536,7 @@ def test_a_claimed_request_is_marked_in_inbox_and_left_out_of_next(served):
     assert tool(served, "inbox-release", EMPTY_OLD).returncode == 0
 
 
+@needs_request_claim
 def test_a_claimed_request_is_taken_off_by_take(served):
     assert tool(served, "inbox-claim", TYPED).returncode == 0
     done = tool(served, "take", TYPED, "go-size", "The go button is bigger")
@@ -503,16 +544,15 @@ def test_a_claimed_request_is_taken_off_by_take(served):
     assert TYPED not in inboxed(served)
 
 
+@needs_request_claim
 def test_a_template_with_no_claim_button_files_unclaimed(served):
     # A tracker on a template from before the button: its claim is answered `unclaimable`, and the
     # request is filed as it was before there was one.
-    library = Path(os.environ.get("AGENTLOOP_OVERSEER_SERVER") or shutil.which("overseer-server") or "").resolve()
-    template = next((p / "library" / "projects" / "project_template.os" for p in library.parents
-                     if (p / "library" / "projects" / "project_template.os").is_file()), None)
+    template = _server_template()
     if template is None:
         pytest.skip("no Overseer library beside the server to make an old template from")
     text = template.read_text(encoding="utf-8")
-    start = text.index("            button claim (hidden=true) {\n", text.index("div Request"))
+    start = _request_claim_start(text)
     end = text.index("\n            }\n", text.index("set (path=\"../worker_by\")", start)) + len("\n            }\n")
     # The item's button stays: only the request's is taken out.
     assert (text[:start] + text[end:]).count("button claim (hidden=true)") == text.count("button claim (hidden=true)") - 1
@@ -528,6 +568,7 @@ def test_a_template_with_no_claim_button_files_unclaimed(served):
     assert gone.returncode != 0 and "no quick-add request" in gone.stderr
 
 
+@needs_request_claim
 def test_a_request_another_loop_holds_is_passed_over(served, monkeypatch):
     run = bare_run(served, monkeypatch)
     tool(served, "inbox-drop", EMPTY_OLD)
@@ -541,6 +582,7 @@ def test_a_request_another_loop_holds_is_passed_over(served, monkeypatch):
     assert not run.claims_file.exists()
 
 
+@needs_request_claim
 def test_a_claim_lost_between_the_list_and_the_press_pays_for_nothing(served, monkeypatch):
     # The loop read the list while the request was free; another loop on the same key pressed
     # first. Its own press is refused, and it neither calls claude nor files.
@@ -558,6 +600,7 @@ def test_a_claim_lost_between_the_list_and_the_press_pays_for_nothing(served, mo
     assert inboxed(served)[TYPED]["claimed"] is True
 
 
+@needs_request_claim
 def test_a_failed_filing_lets_go_of_the_request(served, monkeypatch):
     run = bare_run(served, monkeypatch, filing={TYPED: '{"handle": "go-size", "title": "T", "labels": ["nope"]}'})
     tool(served, "inbox-drop", EMPTY_OLD)
@@ -572,6 +615,7 @@ def test_a_failed_filing_lets_go_of_the_request(served, monkeypatch):
     assert not run.requests_claimed
 
 
+@needs_request_claim
 def test_release_left_lets_go_of_a_request_a_dead_run_held(served, tmp_path):
     assert json.loads(tool(served, "inbox-claim", TYPED).stdout)["claimed"] is True
     folder = tmp_path / "dead"
