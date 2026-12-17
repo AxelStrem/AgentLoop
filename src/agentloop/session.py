@@ -328,6 +328,8 @@ class SessionResult:
     model: str | None = None
     context: int = 0
     exit_code: int | None = None
+    # A call went through without the guard, and the session was ended for it (item codex-engine).
+    unguarded: bool = False
 
 
 @dataclass
@@ -354,6 +356,9 @@ class SessionSpec:
     item: str | None = None
     # A call that only answers, with no tools (`Engine.command_line`).
     one_turn: bool = False
+    # The loop's own folder, for an engine that writes something before each session
+    # (`Engine.prepare`).
+    loop_dir: Path | None = None
 
 
 def _popen_options() -> dict:
@@ -368,7 +373,8 @@ def run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None = No
     """Runs one session to its end, passing what it does to on_event as it goes, and keeping
     every line of its stream in spec.log (`Invoke-Session`). on_start is given the process once
     it runs, for whoever may have to end it. When the program names the session itself, the spec
-    and running.json have the name before on_event is told of it."""
+    and running.json have the name before on_event is told of it. A session whose reader finds a
+    call the guard did not see is ended there, with everything it started."""
     def heard(event: Event) -> None:
         if event.kind == "session" and event.text and event.text != spec.session_id:
             spec.session_id = event.text
@@ -377,7 +383,8 @@ def run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None = No
         if on_event:
             on_event(event)
 
-    reader = spec.engine.reader(heard)
+    spec.engine.prepare(spec)
+    reader = spec.engine.reader(heard, spec)
     env = build_env(spec.variables)
     argv = spec.engine.command_line(spec)
     spec.log.parent.mkdir(parents=True, exist_ok=True)
@@ -399,7 +406,13 @@ def run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None = No
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 log.write(line + "\n")
                 log.flush()
+                was = reader.result.unguarded
                 reader.line(line)
+                if reader.result.unguarded and not was:
+                    # runner imports the loop, which imports this.
+                    from agentloop import runner
+
+                    runner.end_tree(process.pid)
         reader.result.exit_code = process.wait()
     finally:
         if process.poll() is None:

@@ -192,7 +192,7 @@ class Naming(engine.Claude):
         return writes([{"named": name}, {"type": "result", "subtype": "success", "is_error": stopped, "total_cost_usd": 1.0,
                                          "result": "You've hit your limit" if stopped else "COMMIT: it: done"}])
 
-    def reader(self, on_event=None):
+    def reader(self, on_event=None, spec=None):
         inner = engine.ClaudeReader(on_event)
 
         def line(text: str) -> None:

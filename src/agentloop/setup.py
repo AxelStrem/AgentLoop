@@ -18,9 +18,10 @@ of the project then gets:
     CARGO_HOME={env}/cargo      a variable set
 
 `{env}` is the project's folder, so the file stays right if the data folder moves. Variables the
-app gives a session itself - OVERSEER_*, CLAUDE_*, ANTHROPIC_*, AGENT_*, AGENTLOOP_* - are refused,
-as is a line that is neither. The script should be safe to run again, skipping what is already
-there: "Set up again" on the page, or `agentloop setup <loop> --again`, runs it on request.
+app gives a session itself - OVERSEER_*, CLAUDE_*, ANTHROPIC_*, CODEX_*, OPENAI_*, AGENT_*,
+AGENTLOOP_* - are refused, as is a line that is neither. The script should be safe to run again,
+skipping what is already there: "Set up again" on the page, or `agentloop setup <loop> --again`,
+runs it on request.
 
 What it did last is `setup.json` beside the folder: the script's sha256, the system, when, whether
 it succeeded, and the end of its output, for the page to show. System packages are not the
@@ -49,8 +50,8 @@ RECORD = "setup.json"
 # How many of its last lines of output are kept, for the page and a failure's message.
 TAIL = 40
 # The variables a session's own environment holds, which a project's file may not set: the
-# tracker's, Claude's and its sign-in, the loop's own.
-REFUSED_PREFIXES = ("OVERSEER_", "CLAUDE_", "ANTHROPIC_", "AGENT_", "AGENTIC_", "AGENTLOOP_")
+# tracker's, Claude's and Codex's and their sign-ins, the loop's own.
+REFUSED_PREFIXES = ("OVERSEER_", "CLAUDE_", "ANTHROPIC_", "CODEX_", "OPENAI_", "AGENT_", "AGENTIC_", "AGENTLOOP_")
 NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 

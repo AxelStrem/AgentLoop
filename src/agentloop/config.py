@@ -522,6 +522,10 @@ class Worker:
     # Whether its loops take only the items for the account its key signs in as, by their `for`
     # column or a mention, and leave those for no one to other loops (item assigned-only).
     assigned_only: bool = False
+    # The program its sessions run on, and on Codex the account's folder, as `claude` is on Claude
+    # (item codex-engine). The settings name neither yet (item codex-worker).
+    engine: str = "claude"
+    codex: str | None = None
 
     @property
     def enforced_limits(self) -> dict | None:

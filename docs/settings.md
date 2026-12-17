@@ -143,9 +143,9 @@ RUSTUP_HOME={env}/rustup
 
 `PATH=<folder>` puts a folder in front of PATH, in the order written. `NAME=value` sets a variable.
 `{env}` is the project's folder, so the file stays right if the data folder moves. A variable the
-app sets for a session itself, anything starting `OVERSEER_`, `CLAUDE_`, `ANTHROPIC_`, `AGENT_` or
-`AGENTLOOP_`, is refused, as is a line that is neither form. Every command a session runs gets
-these, including the hooks Claude runs, and its system prompt names the folder.
+app sets for a session itself, anything starting `OVERSEER_`, `CLAUDE_`, `ANTHROPIC_`, `CODEX_`,
+`OPENAI_`, `AGENT_` or `AGENTLOOP_`, is refused, as is a line that is neither form. Every command a session runs gets
+these, including the hooks Claude or Codex runs, and its system prompt names the folder.
 
 The script's output goes to the loop's output on the page. If it exits with anything but 0, or
 leaves a file that does not read, the loop does not start. The loop's row on the page then shows
@@ -865,12 +865,37 @@ What is per loop (the files that name one running process) is under `loops/<loop
 the project's items is above it. A loop deleted or renamed leaves its folder; the page offers to
 remove it.
 
+## A Codex session's guard
+
+Sessions can run on Codex CLI as well as on Claude (item `codex-engine`). No setting names a Codex
+worker yet; that is item `codex-worker`'s. Such a session has the permissions a Claude session
+has: Codex's own sandbox and approvals are off, and the guard stands in front of its calls.
+
+- **What the guard looks at:** every shell command; the files a patch names (not what it writes in
+  them); and every text an MCP call is given, as if it were a command, since a server may run it.
+- **Where it is set up:** `agentloop-<loop>.config.toml` in the account's Codex folder, written
+  before each session with the system prompt, the effort and the guard. Codex lays it over the
+  folder's `config.toml`, which AgentLoop never writes, so the model provider and the MCP servers
+  named there are the session's too.
+- **If the guard does not run, the session is ended.** Codex lets a call through, and says nothing,
+  when its hook fails, runs out of time or is not trusted. So the guard leaves a file in the loop's
+  `guard-ran` folder for each call it lets through, and the loop counts the commands and MCP calls
+  in the session's stream against them. One too many ends the session and stops the loop, whose
+  output says that the guard did not run. The call that gave it away has begun by then. If this
+  comes after a Codex update, the update probably changed how hooks run.
+- **What it does not see:** text a session types into a program it left running (Codex's
+  `write_stdin`). A session that starts a shell and types a `git push` into it is not stopped. The
+  guide tells sessions not to, and nothing enforces it.
+
+Tried with codex-cli 0.178.0 on Windows, against a made-up model; macOS and Linux are untried.
+
 ## What a session is told of the machine
 
 `system.md` holds a "Where you are" section after `AUTOTASK.md`: the OS, the shell the Bash tool
 runs (and on Windows the PowerShell tool), the Python to run the tools with, the app's tools
 folder, the project's tools folder, and each repository's and place's name with its folder on this
-PC. `AUTOTASK-windows.md` is added after `AUTOTASK.md` on Windows only. Where Homebrew is on, it
+PC. `AUTOTASK-windows.md` is added after `AUTOTASK.md` on Windows only; a Codex session is given
+`AUTOTASK-codex.md` in its place, and `AUTOTASK-codex-windows.md` on Windows. Where Homebrew is on, it
 also names the project's Brewfile and how to add a tool to it (see "Its Brewfile").
 
 Where `AUTOTASK.md` or the definition's description writes `{name}`, it is filled in with this

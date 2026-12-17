@@ -1315,6 +1315,7 @@ class Run:
                 route=session.Route(route["model"], route.get("effort") or None), workdir=self.workdir,
                 system_file=self.system_file, settings=self.session_settings, log=log,
                 variables=dict(self.variables), state_file=self.state_file, item=item["handle"],
+                loop_dir=self.loop_dir,
             )
             guard = OverageGuard(self._extra_usage_allowed(), self.on_start)
             r = session.run_session(spec, on_event=guard.watch(show), on_start=guard.started)
@@ -1326,7 +1327,8 @@ class Run:
             # begun afresh under the same id starts from nothing again.
             known = self.engine_id(session_id)
             was = self.session_spent.get(known)
-            if not was or r.spent.cost < was.cost:
+            # Codex says no cost, only tokens (item codex-engine): those tell it as well.
+            if not was or (r.spent.cost, r.spent.output) < (was.cost, was.output):
                 was = session.Spent()
             share = r.spent.cost - was.cost
             p.cost += share
@@ -1340,7 +1342,7 @@ class Run:
                 p.model = r.model
             if r.context:
                 self.session_context = r.context
-            if r.spent.cost > 0:
+            if r.spent.cost > 0 or r.spent.output > 0:
                 self.session_spent[known] = r.spent
             self.run_cost += share
             self._status(cost=round(self.run_cost, 4))
@@ -1964,7 +1966,7 @@ class Run:
                 engine=self.engine, program=self.program, session_id=str(uuid.uuid4()), resume=False, prompt=prompt,
                 route=session.Route(route["model"], route.get("effort") or None), workdir=folder,
                 system_file=None, settings=None, log=self.log_dir / f"loop-{self.started_at}-voice.jsonl",
-                variables=variables, one_turn=True)
+                variables=variables, one_turn=True, loop_dir=self.loop_dir)
             try:
                 r = session.run_session(spec, on_start=self.on_start)
             except OSError as error:

@@ -2,15 +2,17 @@
 it, its command line, variables and settings file, what its stream says, its transcripts, its
 accounts and their logins, and asking an account whether its usage is back.
 
-`Engine` is the interface and `Claude` its only implementation. The loop, the page and the command
-line ask `of(worker)` for a worker's engine and never name claude's own flags, files or variables
-themselves. What is the same whichever program runs is elsewhere: running a session to its end is
-session.py's, waiting a limit out usage.py's, and the workers in the settings accounts.py's.
+`Engine` is the interface, and `Claude` and `Codex` (item codex-engine) what implements it. The
+loop, the page and the command line ask `of(worker)` for a worker's engine and never name a
+program's own flags, files or variables themselves. What is the same whichever program runs is
+elsewhere: running a session to its end is session.py's, waiting a limit out usage.py's, and the
+workers in the settings accounts.py's.
 
 A worker's account is, to its engine, the folder its settings name for it, or None for the folder
 the program uses by itself; every method that takes an `account` takes that.
 
-The script's side, for Claude, is `Invoke-Session` (the command line and the reading of the
+The script has no Codex: what that does otherwise is said at its class. The script's side, for
+Claude, is `Invoke-Session` (the command line and the reading of the
 stream), `Describe-Tool`, `Find-Transcript`, `Remove-Transcript`, `Get-ResumeCommand`,
 `Test-UsageBack`, and the account handling at the top of run-agent-loop.ps1: `Account = N` is
 `~/.claude-accountN`, `~/.claude` is the default account and no CLAUDE_CONFIG_DIR at all, and a
@@ -51,6 +53,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -189,6 +192,10 @@ class Engine(ABC):
     def write_settings(self, dest: Path) -> Path:
         """The file its sessions' settings are in, the guard hook among them, written once a run."""
 
+    def prepare(self, spec: SessionSpec) -> None:
+        """Writes what the program needs written before each session, if anything: called as the
+        session is about to begin."""
+
     @abstractmethod
     def command_line(self, spec: SessionSpec) -> list[str]:
         """The program's arguments for a session. The prompt goes in on stdin."""
@@ -208,10 +215,11 @@ class Engine(ABC):
         that say how the program is to work."""
 
     @abstractmethod
-    def reader(self, on_event: Callable[[Event], None] | None = None) -> Any:
-        """What reads a session's stream: `line` takes it a line at a time, passing what the
-        session did to on_event, and `result` is the SessionResult it adds up to. An engine whose
-        program names its sessions itself passes an Event of kind `session` with that name."""
+    def reader(self, on_event: Callable[[Event], None] | None = None, spec: SessionSpec | None = None) -> Any:
+        """What reads the stream of the session `spec` describes: `line` takes it a line at a time,
+        passing what the session did to on_event, and `result` is the SessionResult it adds up to.
+        An engine whose program names its sessions itself passes an Event of kind `session` with
+        that name. One that finds a call the guard did not see sets the result's `unguarded`."""
 
     @abstractmethod
     def limited(self, result: SessionResult, per_use: bool = False) -> bool:
@@ -410,7 +418,7 @@ class Claude(Engine):
             variables["CLAUDE_CODE_USE_POWERSHELL_TOOL"] = "1"
         return variables
 
-    def reader(self, on_event: Callable[[Event], None] | None = None) -> ClaudeReader:
+    def reader(self, on_event: Callable[[Event], None] | None = None, spec: SessionSpec | None = None) -> ClaudeReader:
         return ClaudeReader(on_event)
 
     def limited(self, result: SessionResult, per_use: bool = False) -> bool:
@@ -689,14 +697,438 @@ class ClaudeReader:
             self._on_event(Event("result", data=e))
 
 
+# Codex
+
+# How long the guard may take over one call, in seconds. Codex lets a call through when its hook
+# runs out of time, so this is far past what the guard takes on a loaded machine.
+GUARD_TIMEOUT = 60
+
+# What a call that only answers has no use for: the tools Codex would otherwise offer it. One it
+# offers all the same - an MCP server's of the owner's own config.toml - the guard refuses.
+_NO_TOOLS = ("shell_tool", "unified_exec", "view_image", "image_generation", "goals", "apps", "plugins")
+
+# The folder, in a loop's own, that the guard leaves a file in for each call it lets through.
+GUARD_MARKS = "guard-ran"
+
+
+class Codex(Engine):
+    """Codex CLI, `codex` (item codex-engine). Its account is the folder CODEX_HOME names. Written
+    against codex-cli 0.178.0 and tried with it on Windows, its model a made-up one on loopback;
+    macOS and Linux are untried.
+
+    - **Its settings are a profile,** `agentloop-<loop>.config.toml` in the account's folder,
+      written before each session: the system prompt, the effort and the guard hook. Codex lays it
+      over the owner's `config.toml`, which is never written, so the model provider and the MCP
+      servers named there are the session's too.
+    - **A hook that does not run stops nothing.** Codex lets a call through when its hook cannot be
+      started, fails or runs out of time, and runs none at all without
+      `--dangerously-bypass-hook-trust`, saying nothing of it. So the guard leaves a mark for each
+      call it lets through, and the reader holds the calls the stream shows against them: one with
+      no mark ends the session.
+    - **It names its sessions itself,** and each is resumed by that name."""
+
+    name = "codex"
+    home_variable = "CODEX_HOME"
+    home_name = ".codex"
+
+    def account(self, worker: config.Worker) -> str | None:
+        return worker.codex
+
+    def found(self, workers: list[config.Worker], home: Path | None = None) -> list[Found]:
+        """`~/.codex`, when somebody has logged in there and no worker is on it. Codex has no
+        custom of naming others, as `~/.claude-account*` is Claude's."""
+        folder = (home or Path.home()) / self.home_name
+        if not (folder / "auth.json").is_file():
+            return []
+        if any(of(w) is self and self.same_home(self.account(w), None) for w in workers):
+            return []
+        taken = {w.name for w in workers}
+        name, n = self.name, 2
+        while name in taken:
+            name, n = f"{self.name}-{n}", n + 1
+        return [Found(name, None, folder)]
+
+    # The program
+
+    def setting(self, settings: config.Settings) -> str | None:
+        """None: no machine setting names it yet (item codex-worker)."""
+        return None
+
+    def find_program(self, setting: str | None = None) -> str:
+        if setting:
+            path = config.expand(setting)
+            if not path.is_file():
+                raise SessionError(f"codex not found at {setting}, which the settings name as codex")
+            return str(path)
+        program = shutil.which("codex")
+        if not program:
+            raise SessionError("codex not found: put it on PATH")
+        return program
+
+    def shell(self) -> str:
+        if config.this_system() == "windows":
+            return "your commands run in PowerShell, and there is no Git Bash tool"
+        return f"your commands run in {Path(os.environ.get('SHELL') or 'sh').name}"
+
+    def guide_files(self) -> list[str]:
+        """What AUTOTASK.md says in the words of Claude's tools, said in Codex's; and on Windows
+        what holds in PowerShell, the only shell there."""
+        windows = ["AUTOTASK-codex-windows.md"] if config.this_system() == "windows" else []
+        return ["AUTOTASK-codex.md", *windows]
+
+    # A session
+
+    def write_settings(self, dest: Path) -> Path:
+        """Nothing: what Codex reads is its profile, which holds the session's effort and so is
+        written before each (`prepare`)."""
+        return dest
+
+    @staticmethod
+    def _loop_dir(spec: SessionSpec) -> Path:
+        if spec.loop_dir is None:
+            raise SessionError("a Codex session needs its loop's folder, for its profile's name and its guard's marks")
+        return spec.loop_dir
+
+    def profile(self, spec: SessionSpec) -> str:
+        return f"agentloop-{self._loop_dir(spec).name}"
+
+    def marks(self, spec: SessionSpec) -> Path:
+        return self._loop_dir(spec) / GUARD_MARKS
+
+    def prepare(self, spec: SessionSpec) -> None:
+        """The profile, and the guard's marks of the session before cleared away: left there, they
+        would stand for calls of this one."""
+        marks = self.marks(spec)
+        if marks.exists():
+            shutil.rmtree(marks)
+        marks.mkdir(parents=True)
+        home = self.home(spec.variables.get(self.home_variable))
+        home.mkdir(parents=True, exist_ok=True)
+        (home / f"{self.profile(spec)}.config.toml").write_bytes(self.profile_text(spec).encode("utf-8"))
+
+    def profile_text(self, spec: SessionSpec, windows: bool | None = None) -> str:
+        lines = [f"# Written by AgentLoop before each session of the loop {self._loop_dir(spec).name}; a change made here is lost."]
+        if spec.system_file is not None:
+            lines.append(f"developer_instructions = {_toml(session.read_text(spec.system_file))}")
+        if spec.route.effort:
+            lines.append(f"model_reasoning_effort = {_toml(spec.route.effort)}")
+        if spec.one_turn:
+            lines += ['approval_policy = "never"', 'web_search = "disabled"', "", "[agents]", "enabled = false"]
+        lines += ["", "[features]", "hooks = true", *(f"{name} = false" for name in (_NO_TOOLS if spec.one_turn else ()))]
+        # A session's commands run in its whole environment, as Claude's do, whatever the owner's
+        # config.toml leaves out of it: tracker.py reaches the server by variables it holds, and
+        # Codex can leave out those with KEY or TOKEN in their names.
+        lines += ["", "[shell_environment_policy]", 'inherit = "all"', "ignore_default_excludes = true",
+                  "exclude = []", "include_only = []"]
+        lines += ["", "[[hooks.PreToolUse]]", 'matcher = "*"', "", "[[hooks.PreToolUse.hooks]]", 'type = "command"',
+                  f"command = {_toml(self.guard_command(spec, windows))}", f"timeout = {GUARD_TIMEOUT}"]
+        return "\n".join(lines) + "\n"
+
+    def guard_command(self, spec: SessionSpec, windows: bool | None = None) -> str:
+        """The hook's command, for the shell Codex runs it in: PowerShell on Windows, where a
+        quoted path is only a string without the `&`, and where the guard's exit code is handed on
+        by name; sh elsewhere."""
+        windows = os.name == "nt" if windows is None else windows
+        argv = [_slashes(sys.executable), _slashes(tools.path("guard.py")), "--marks", _slashes(self.marks(spec))]
+        if spec.one_turn:
+            argv.append("--no-tools")
+        if windows:
+            return "& " + " ".join(_quote_powershell(x) for x in argv) + "; exit $LASTEXITCODE"
+        return shlex.join(argv)
+
+    def command_line(self, spec: SessionSpec) -> list[str]:
+        """`codex exec`, or `codex exec resume`, which takes no `-C`: it runs in the folder it is
+        started in, the session's. Codex's own sandbox and approvals are off, as Claude's
+        permissions are, with the guard in front of every call; a call that only answers has the
+        read-only sandbox besides, since it has nothing to write."""
+        route = spec.route
+        argv = [spec.program, "exec", "-p", self.profile(spec)]
+        if spec.resume:
+            argv.append("resume")
+        argv += ["--json", "--skip-git-repo-check"]
+        argv += ["-s", "read-only"] if spec.one_turn else ["--dangerously-bypass-approvals-and-sandbox"]
+        argv.append("--dangerously-bypass-hook-trust")
+        if route.model:
+            argv += ["-m", route.model]
+        # The prompt is read from stdin, as `-`.
+        return [*argv, spec.session_id, "-"] if spec.resume else [*argv, "-C", str(spec.workdir), "-"]
+
+    def session_variables(self, account: str | None, sign_in: dict | None = None,
+                          environ: dict[str, str] | None = None) -> dict[str, str | None]:
+        """The account's, and Claude's secrets taken out: a container gives them to every worker,
+        and another company's program has no use for them."""
+        return {**dict.fromkeys(config.SIGN_IN.values()), **self.account_variables(account, sign_in, environ)}
+
+    def reader(self, on_event: Callable[[Event], None] | None = None, spec: SessionSpec | None = None) -> CodexReader:
+        return CodexReader(on_event, self.marks(spec) if spec else None, spec.route.model if spec else None)
+
+    def limited(self, result: SessionResult, per_use: bool = False) -> bool:
+        """Whether the plan's usage limit stopped it: Codex says "You've hit your usage limit" as
+        the turn fails. Its other errors that speak of a limit - a context's, a rate's - are
+        failures, not something to wait an hour for."""
+        final = result.final
+        if result.unguarded or (final and not final.get("is_error")):
+            return False
+        if usage.blocked(result.rate):
+            return True
+        return not per_use and re.search(r"\busage limit\b", str((final or {}).get("result") or ""), re.I) is not None
+
+    def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
+        """Never back before its time: asking would take a model call, so the loop waits for the
+        reset. Codex can tell an account's limits without one (item codex-usage)."""
+        return usage.Probe(False)
+
+    def find_transcript(self, session_id: str, account: str | None = None) -> Path | None:
+        """<home>/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl."""
+        if not session_id:
+            return None
+        return next((self.home(account) / "sessions").glob(f"*/*/*/rollout-*-{session_id}.jsonl"), None)
+
+    def remove_transcript(self, session_id: str, account: str | None = None) -> None:
+        path = self.find_transcript(session_id, account)
+        if path:
+            path.unlink()
+
+    def resume_command(self, session_id: str, workdir: Path, account: str | None = None, windows: bool | None = None) -> str:
+        windows = os.name == "nt" if windows is None else windows
+        folder = str(self.home(account)) if account else None
+        if windows:
+            prefix = f"$env:CODEX_HOME = {_quote_powershell(folder)}; " if folder else ""
+            return f"cd {_quote_powershell(str(workdir))}; {prefix}codex resume {session_id}"
+        prefix = f"CODEX_HOME={shlex.quote(folder)} " if folder else ""
+        return f"cd {shlex.quote(str(workdir))} && {prefix}codex resume {session_id}"
+
+    # Signing in
+
+    def sign_in_variables(self, sign_in: dict | None, environ: dict[str, str] | None = None) -> dict[str, str | None]:
+        """An API key, as CODEX_API_KEY: the variable `codex exec` reads one from. OPENAI_API_KEY
+        it does not (tried)."""
+        if not sign_in:
+            return {}
+        kind, variable = next(iter(sign_in.items()))
+        if kind != "apiKey":
+            raise SessionError("A Codex worker signs in by its folder's login or with an API key, not with a token.")
+        value = (os.environ if environ is None else environ).get(variable)
+        if not value:
+            raise SessionError(f"{variable} is not set: the worker signs in to Codex with the API key it holds.")
+        return {"CODEX_API_KEY": value}
+
+    def status(self, program: str, account: str | None, timeout: float = STATUS_TIMEOUT, macos: bool | None = None,
+               sign_in: dict | None = None, environ: dict[str, str] | None = None) -> Login:
+        """`codex login status`, which says it in words on stderr and makes no model call. It knows
+        nothing of CODEX_API_KEY, so a worker on a key is told by the variable alone. What it says
+        besides the kind of login - part of the key - is never kept."""
+        if sign_in:
+            variable = next(iter(sign_in.values()))
+            if (os.environ if environ is None else environ).get(variable):
+                return Login("in", "variable", "API key")
+            return Login("out", "variable", detail=f"{variable} is not set")
+        if not self.home(account).is_dir():
+            return Login("no-folder", "folder")
+        try:
+            said = _run_ended([program, "login", "status"], session.build_env(self.account_variables(account)), timeout,
+                              stderr=subprocess.STDOUT).decode("utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError) as error:
+            return Login("unknown", self.name, detail=f"codex login status failed ({type(error).__name__})")
+        if re.search(r"\bnot logged in\b", said, re.I):
+            return Login("out", self.name)
+        if re.search(r"\bAPI key\b", said, re.I):
+            return Login("in", self.name, "API key")
+        if re.search(r"\blogged in\b", said, re.I):
+            return Login("in", self.name, "ChatGPT" if "ChatGPT" in said else None)
+        return Login("unknown", self.name, detail="codex login status said nothing this app knows")
+
+    def login_command(self, account: str | None, windows: bool | None = None) -> str:
+        windows = os.name == "nt" if windows is None else windows
+        if account is None:
+            if windows:
+                return "Remove-Item Env:CODEX_HOME -ErrorAction SilentlyContinue; codex login"
+            return "env -u CODEX_HOME codex login"
+        folder = str(self.home(account))
+        if windows:
+            return f"$env:CODEX_HOME = {_quote_powershell(folder)}; codex login"
+        return f"CODEX_HOME={shlex.quote(folder)} codex login"
+
+    def login_argv(self, program: str, sign_in: dict | None) -> list[str]:
+        if sign_in:
+            raise SessionError("An API key is made on OpenAI's platform, not by codex: " + self.sign_in_hint(sign_in) + ".")
+        return [program, "login"]
+
+    def sign_in_line(self, account: str | None, sign_in: dict | None, environ: dict[str, str] | None = None) -> str:
+        environ = os.environ if environ is None else environ
+        if sign_in:
+            variable = next(iter(sign_in.values()))
+            unset = "" if environ.get(variable) else f" - {variable} is not set"
+            return f"signs in with an API key, billed per use, from {variable}{unset}"
+        if environ.get("CODEX_API_KEY"):
+            return "signs in with an API key, billed per use, from CODEX_API_KEY, as the app was started"
+        return f"signs in by the login in {_slashes(self.home(account))}"
+
+    def sign_in_hint(self, sign_in: dict) -> str:
+        return f"set {next(iter(sign_in.values()))} to an API key from OpenAI's platform, where agentloop runs"
+
+
+# What Codex's stream says
+
+# The shell Codex puts a command in, before the command itself: `"...powershell.exe" -Command`,
+# `/bin/bash -lc`.
+_WRAPPED = re.compile(r"""^(?:"[^"]*"|'[^']*'|\S+)\s+-(?:Command|l?c)\s+(?P<command>.+)$""", re.S)
+
+
+def _first_line(text: str, longest: int = 140) -> str:
+    line = text.strip().split("\n")[0].rstrip()
+    return line[:longest] + "..." if len(line) > longest else line
+
+
+def describe_item(item: dict) -> str | None:
+    """One line describing what Codex did, as `describe_tool` describes Claude's calls; None for
+    what is not worth a line."""
+    kind = item.get("type")
+    if kind == "command_execution":
+        command = str(item.get("command") or "")
+        inner = _WRAPPED.match(command)
+        command = inner["command"].strip() if inner else command
+        if len(command) > 1 and command[0] == command[-1] and command[0] in "'\"":
+            command = command[1:-1]
+        return f"Shell: {_first_line(command)}"
+    if kind == "mcp_tool_call":
+        given = json.dumps(item.get("arguments") or {}, separators=(",", ":"), ensure_ascii=False)
+        return f"mcp__{item.get('server')}__{item.get('tool')}: {_first_line(given)}"
+    if kind == "file_change":
+        changes = [c for c in item.get("changes") or [] if isinstance(c, dict)]
+        return "Patch: " + _first_line(", ".join(f"{c.get('kind')} {c.get('path')}" for c in changes))
+    if kind == "web_search":
+        return f"WebSearch: {_first_line(str(item.get('query') or ''))}"
+    if kind == "tool_call" and item.get("tool") != "exec":
+        # `exec` is the script the newer models call their tools from: what it calls is told itself.
+        return str(item.get("tool"))
+    return None
+
+
+def _item_error(item: dict) -> str | None:
+    """Why what Codex did failed, when it did: a command's exit code and the end of its output."""
+    kind = item.get("type")
+    if kind == "command_execution" and item.get("exit_code"):
+        said = _first_line(str(item.get("aggregated_output") or "").strip().split("\n")[-1])
+        return f"exit {item['exit_code']}" + (f": {said}" if said else "")
+    if item.get("error"):
+        error = item["error"]
+        return _first_line(str(error.get("message") if isinstance(error, dict) else error))
+    if kind in ("command_execution", "file_change", "mcp_tool_call") and item.get("status") in ("failed", "declined"):
+        return str(item["status"])
+    return None
+
+
+class CodexReader:
+    """What a `codex exec --json` stream says, taken one line at a time. Its last message is the
+    session's answer, put with how the turn ended into the form of Claude's result event, which the
+    loop reads. `marks` is the folder the guard leaves its marks in, when the calls are to be held
+    against them."""
+
+    def __init__(self, on_event: Callable[[Event], None] | None = None, marks: Path | None = None, model: str | None = None):
+        # The stream names no model: the one the session was started with, when it was with one.
+        self.result = SessionResult(model=model or None)
+        self._on_event = on_event or (lambda event: None)
+        self._marks = marks
+        self._began = time.monotonic()
+        self._answer = ""
+        self._shown: set[str] = set()
+        # The calls of each kind the stream has shown, by the name the guard marks that kind with.
+        self._calls: dict[str, set[str]] = {"command": set(), "call": set()}
+
+    def line(self, line: str) -> None:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            e = None
+        if not isinstance(e, dict):
+            self._on_event(Event("raw", line))
+            return
+        if self.result.unguarded:
+            # What the session says while it is being ended does not change how it ended.
+            return
+        kind = e.get("type")
+        if kind == "thread.started":
+            name = str(e.get("thread_id") or "")
+            self._on_event(Event("session", name))
+            model = self.result.model or "of Codex's own choice"
+            self._on_event(Event("init", model, data={"model": model, "session_id": name}))
+        elif kind in ("item.started", "item.updated", "item.completed"):
+            item = e.get("item")
+            if isinstance(item, dict):
+                self._item(item, done=kind == "item.completed")
+        elif kind == "error":
+            self._on_event(Event("tool_error", _first_line(str(e.get("message") or "")), data=e))
+        elif kind == "turn.completed":
+            # What the whole session has used, its turns before a resume included.
+            used = e.get("usage") or {}
+            cached = int(used.get("cached_input_tokens") or 0)
+            spent = self.result.spent
+            spent.input = max(0, int(used.get("input_tokens") or 0) - cached)
+            spent.read = cached
+            spent.write = int(used.get("cache_write_input_tokens") or 0)
+            spent.output = int(used.get("output_tokens") or 0)
+            self.result.turns += 1
+            self._ended("success", self._answer)
+        elif kind == "turn.failed":
+            error = e.get("error")
+            said = error.get("message") if isinstance(error, dict) else error
+            self.result.turns += 1
+            self._ended("error_during_execution", str(said or "the turn failed"), is_error=True)
+
+    def _item(self, item: dict, done: bool) -> None:
+        kind, name = item.get("type"), str(item.get("id"))
+        if kind == "agent_message":
+            text = str(item.get("text") or "").strip()
+            if done and text:
+                self._answer = text
+                self._on_event(Event("text", text, data=item))
+            return
+        if kind == "error":
+            # A warning is a notice - that the hooks run unreviewed, at each start - kept in the log.
+            if item.get("severity") != "warning":
+                self._on_event(Event("tool_error", _first_line(str(item.get("message") or "")), data=item))
+            return
+        said = describe_item(item)
+        if said and name not in self._shown:
+            self._shown.add(name)
+            self._on_event(Event("tool", said, data=item))
+        error = _item_error(item) if done else None
+        if error:
+            self._on_event(Event("tool_error", error, data=item))
+        if kind in ("command_execution", "mcp_tool_call"):
+            self._guarded("command" if kind == "command_execution" else "call", name)
+
+    def _guarded(self, kind: str, name: str) -> None:
+        """Holds the calls shown so far against the marks the guard left. Codex tells of a call
+        once its hook has let it through, so its mark is there by then; and one that is refused is
+        never told of as a call."""
+        calls = self._calls[kind]
+        if self._marks is None or name in calls:
+            return
+        calls.add(name)
+        if len(calls) > sum(1 for _ in self._marks.glob(f"{kind}-*")):
+            self.result.unguarded = True
+            what = "a command" if kind == "command" else "an MCP call"
+            self._ended("unguarded", f"the guard did not run before {what}, so the session was ended. A Codex update may "
+                                     "have changed how its hooks are run or trusted", is_error=True)
+
+    def _ended(self, subtype: str, text: str, is_error: bool = False) -> None:
+        r = self.result
+        r.ms = round((time.monotonic() - self._began) * 1000)
+        r.final = {"type": "result", "subtype": subtype, "is_error": is_error, "result": text}
+        self._on_event(Event("result", data=r.final))
+
+
 # Which engine
 
 CLAUDE = Claude()
+CODEX = Codex()
 
 
 def of(worker: config.Worker) -> Engine:
-    """The engine a worker's sessions run on: Claude, for every worker there can be yet."""
-    return CLAUDE
+    """The engine a worker's sessions run on. No setting names Codex yet (item codex-worker)."""
+    return CODEX if getattr(worker, "engine", None) == CODEX.name else CLAUDE
 
 
 def same_account(a: config.Worker, b: config.Worker) -> bool:
@@ -707,12 +1139,12 @@ def same_account(a: config.Worker, b: config.Worker) -> bool:
 
 # Helpers
 
-def _run_ended(argv: list[str], env: dict[str, str], timeout: float) -> bytes:
+def _run_ended(argv: list[str], env: dict[str, str], timeout: float, stderr: int = subprocess.DEVNULL) -> bytes:
     """What the command printed, or TimeoutExpired once it has been ended. On Windows claude is a
     .cmd whose node outlives cmd.exe and holds the pipe open, so ending only the process found
     would leave this waiting for the child: the whole tree is ended, as the OS ends one."""
     process = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, **session._popen_options())
+                               stderr=stderr, **session._popen_options())
     try:
         stdout, _ = process.communicate(timeout=timeout)
         return stdout
@@ -730,6 +1162,16 @@ def _run_ended(argv: list[str], env: dict[str, str], timeout: float) -> bytes:
 
 def _same_folder(a: Path, b: Path) -> bool:
     return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+
+
+def _quote_powershell(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _toml(text: str) -> str:
+    """A string as TOML writes one: JSON's form, with its characters left as they are, since TOML has
+    no surrogate pairs, and DEL, which JSON leaves alone and TOML does not allow, escaped."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _slashes(path: Any) -> str:
