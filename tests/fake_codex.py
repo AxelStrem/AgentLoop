@@ -4,13 +4,15 @@ puts each call before the hook the profile names, in the shell Codex runs one in
 stream codex-cli 0.178.0 wrote when it was tried.
 
 A run is a list of steps: ["shell", command], ["mcp", server, tool, arguments], ["say", text],
-["fail", message], ["unhooked", command], a command whose hook Codex did not run, or ["limits",
-rate_limits], what the rollout says of the account's limits from there on. One that ends in no
+["fail", message], ["unhooked", command], a command whose hook Codex did not run, ["run", argv], a
+command that is really run, in the session's folder, where the others are only said to be, or
+["limits", rate_limits], what the rollout says of the account's limits from there on. One that ends in no
 failure ends with its turn completed. Its rollout holds the lines of a real one that are read (item
 codex-usage), its model the one named with `-m`, else `made-up`.
 
 As `codex app-server` it answers `account/rateLimits/read` with the first of the script's `asked`,
-the last of them again and again, and with an error when there is none."""
+the last of them again and again, and with an error when there is none. `codex login status` says
+that it is logged in."""
 import json
 import os
 import subprocess
@@ -56,6 +58,9 @@ def main() -> int:
     argv = sys.argv[1:]
     if argv == ["app-server"]:
         return app_server()
+    if argv == ["login", "status"]:
+        print("Logged in using ChatGPT", file=sys.stderr)
+        return 0
     prompt = sys.stdin.read()
     home = Path(os.environ["CODEX_HOME"])
     profile = tomllib.loads((home / f"{argv[argv.index('-p') + 1]}.config.toml").read_text(encoding="utf-8"))
@@ -103,6 +108,14 @@ def main() -> int:
                 item.update(type="mcp_tool_call", server=server, tool=tool, arguments=given)
                 say(type="item.started", item={**item, "status": "in_progress"})
                 say(type="item.completed", item={**item, "status": "completed"})
+        elif kind == "run":
+            command = subprocess.list2cmdline(rest[0])
+            if hooked(profile, "Bash", {"command": command}):
+                item.update(type="command_execution", command=command)
+                say(type="item.started", item={**item, "exit_code": None, "status": "in_progress"})
+                done = subprocess.run(rest[0], capture_output=True, text=True, encoding="utf-8")
+                say(type="item.completed", item={**item, "exit_code": done.returncode, "status": "completed",
+                                                 "aggregated_output": done.stdout + done.stderr})
         elif kind == "unhooked" or hooked(profile, "Bash", {"command": rest[0]}):
             item.update(type="command_execution", command=f"/bin/bash -lc '{rest[0]}'")
             say(type="item.started", item={**item, "exit_code": None, "status": "in_progress"})

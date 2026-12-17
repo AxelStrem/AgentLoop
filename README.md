@@ -148,6 +148,9 @@ a loop can change. [docs/examples/](docs/examples/) has examples of both.
 Voice messages are turned into text by local Whisper or OpenAI: [docs/voice.md](docs/voice.md) says
 how to set up Whisper (`agentloop voice setup`) and try an engine on a recording.
 
+A worker can run its sessions on OpenAI's Codex instead of Claude: [docs/codex.md](docs/codex.md)
+says how to set one up, with modelling in Blender as the example.
+
 ## Developing
 
 ```sh

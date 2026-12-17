@@ -495,7 +495,7 @@ servers through two workers, one for each (as in [the example](examples/settings
 Overseer is needed on the machine.
 
 **A Codex worker** (item `codex-worker`): a worker with `engine: "codex"` runs its sessions on Codex
-CLI. Add one on the page, choosing Codex, or with `agentloop accounts add <folder> --engine codex`
+CLI. [codex.md](codex.md) is a guide to setting one up. Add one on the page, choosing Codex, or with `agentloop accounts add <folder> --engine codex`
 (`default` for `~/.codex`).
 - **Models.** The models a project's `routes` name are Claude's, so none is passed to Codex. With no
   model in the worker's own `routes`, Codex uses its own default, at the effort the project's route
