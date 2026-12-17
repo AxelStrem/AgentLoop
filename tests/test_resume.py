@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import colours, commits, config, loop, session
+from agentloop import colours, commits, config, engine, loop, session
 
 from test_commits import git, make_repo
 
@@ -73,7 +73,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     run.tracker_env = {}
     run.overseer = None
     run.project_env = None
-    run.claude = "claude"
+    run.program = "claude"
     run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login", extra_usage=False, manager=None,
                                  assigned_only=False)
     run.on_start = None
@@ -136,7 +136,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
 
     monkeypatch.setattr(session, "run_session", run_session)
     monkeypatch.setattr(session, "session_variables", lambda **k: {"AGENT_SCRATCH": str(k["scratch"])})
-    monkeypatch.setattr(session, "find_transcript", lambda sid, claude=None: Path(sid) if sid in transcripts else None)
+    monkeypatch.setattr(engine.CLAUDE, "find_transcript", lambda sid, claude=None: Path(sid) if sid in transcripts else None)
     monkeypatch.setattr(session, "clear_session", lambda *a, **k: None)
     run.read_tracker = read_tracker
     run.read_next = lambda *args: read_tracker("next", *args)

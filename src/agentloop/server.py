@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, build, config, definition, keys, loginstart, runner, session, setup, usage
+from agentloop import accounts, build, config, definition, engine, keys, loginstart, runner, session, setup, usage
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -243,13 +243,15 @@ def worker_usage(worker: config.Worker) -> dict | None:
     """The worker's last usage as the page shows it: when it was reported, what, and its line; and
     the limit of its own it is past, if any, and its approvals (item h87x)."""
     last = accounts.last_usage(worker.name)
+    its = engine.of(worker)
+    name = its.account_name(its.account(worker))
     if not last:
         if worker.sign_in_kind == "apiKey":
-            return {"at": None, "rate": None, "line": usage.per_use_line(usage.account_name(worker.claude))}
+            return {"at": None, "rate": None, "line": usage.per_use_line(name)}
         return None
     over = accounts.over_limit(worker)
     now = time.time()
-    return {"at": last[0], "rate": last[1], "line": usage.usage_line(last[1], usage.account_name(worker.claude)),
+    return {"at": last[0], "rate": last[1], "line": usage.usage_line(last[1], name),
             "resets": usage.usage_resets(last[1]),
             "over": dataclasses.asdict(over) | {"name": usage.window_name(over.window)} if over else None,
             "approved": {k: v for k, v in accounts.approvals(worker.name).items() if v > now}}
@@ -831,15 +833,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_get_accounts(self) -> None:
         settings = config.load_settings()
-        try:
-            claude = session.find_claude(settings.claude)
-        except session.SessionError:
-            claude = None
 
         def login(worker: config.Worker) -> dict:
-            if claude is None:
-                return dataclasses.asdict(accounts.Login("unknown", "claude", detail="claude was not found"))
-            return dataclasses.asdict(accounts.status(claude, worker.claude, sign_in=worker.sign_in))
+            its = engine.of(worker)
+            try:
+                program = its.find_program(its.setting(settings))
+            except session.SessionError:
+                return dataclasses.asdict(engine.Login("unknown", its.name, detail=f"{its.name} was not found"))
+            return dataclasses.asdict(its.status(program, its.account(worker), sign_in=worker.sign_in))
 
         # claude answers in a second or two for each account, so all are asked at once.
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(settings.workers))) as pool:
@@ -847,6 +848,7 @@ class Handler(BaseHTTPRequestHandler):
         default = settings.default_worker
         workers = []
         for worker, said in zip(settings.workers, logins):
+            its = engine.of(worker)
             workers.append({
                 "name": worker.name,
                 "claude": worker.claude,
@@ -854,13 +856,13 @@ class Handler(BaseHTTPRequestHandler):
                 "manager": worker.manager,
                 "assignedOnly": worker.assigned_only,
                 "default": default is not None and worker.name == default.name,
-                "login": {**said, "line": accounts.Login(**said).line()},
+                "login": {**said, "line": engine.Login(**said).line()},
                 # How it signs in, naming a secret's variable and never the secret.
-                "signIn": accounts.sign_in_line(worker.claude, worker.sign_in),
-                "loginCommand": accounts.sign_in_hint(worker.sign_in) if worker.sign_in else accounts.login_command(worker.claude),
+                "signIn": its.sign_in_line(its.account(worker), worker.sign_in),
+                "loginCommand": its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(its.account(worker)),
                 "usage": worker_usage(worker),
             })
-        found = [{"name": f.name, "claude": f.claude} for f in accounts.found(settings.workers)]
+        found = [{"name": f.name, "claude": f.account} for f in engine.CLAUDE.found(settings.workers)]
         self._json({"version": version(settings.path), "workers": workers, "found": found})
 
     def route_get_usage(self) -> None:
@@ -898,7 +900,7 @@ class Handler(BaseHTTPRequestHandler):
         if worker is None:
             raise Refused(HTTPStatus.NOT_FOUND, f"No worker named {name}.")
         try:
-            checked = accounts.check_usage(worker, settings.claude)
+            checked = accounts.check_usage(worker, engine.of(worker).setting(settings))
         except ValueError as error:
             raise Refused(HTTPStatus.CONFLICT, str(error)) from None
         self._json({"reported": checked.reported, "line": checked.line, "usage": worker_usage(worker)})
@@ -908,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
         claude = body.get("claude")
         if claude is not None and not isinstance(claude, str):
             raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"claude": folder or null, "name": ...}.')
-        name = body.get("name") or accounts.suggest_name(claude)
+        name = body.get("name") or engine.CLAUDE.suggest_name(claude)
         if not isinstance(name, str):
             raise Refused(HTTPStatus.BAD_REQUEST, "A worker's name is text.")
         with self.server.settings_lock:

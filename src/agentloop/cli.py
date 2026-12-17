@@ -204,13 +204,13 @@ def _import_psd1(args: argparse.Namespace) -> int:
 
 
 def _accounts(args: argparse.Namespace) -> int:
-    from agentloop import accounts, config, session
+    from agentloop import accounts, config, engine, session
 
     try:
         settings = config.load_settings()
         if args.action == "add":
-            claude = accounts.normalize(args.folder)
-            name = args.name or accounts.suggest_name(claude)
+            claude = engine.CLAUDE.normalize(args.folder)
+            name = args.name or engine.CLAUDE.suggest_name(claude)
             accounts.add_worker(name, claude)
             print(f"worker  {name}  {claude or '(default account)'}")
             return 0
@@ -218,25 +218,30 @@ def _accounts(args: argparse.Namespace) -> int:
             worker = settings.worker(args.worker)
             if worker is None:
                 raise config.ConfigError(settings.path.name, "workers", f'no worker named "{args.worker}"')
+            its = engine.of(worker)
             if args.run:
-                return accounts.run_login(session.find_claude(settings.claude), worker.claude, worker.sign_in)
-            print(accounts.sign_in_hint(worker.sign_in) if worker.sign_in else accounts.login_command(worker.claude))
+                return accounts.run_login(its.find_program(its.setting(settings)), worker)
+            print(its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(its.account(worker)))
             return 0
         if args.action == "default":
             accounts.set_default(args.worker)
             return 0
-        claude = session.find_claude(settings.claude)
+        # Each program looked for once, before anything is said: a missing one is the whole answer.
+        programs = {its: its.find_program(its.setting(settings))
+                    for its in {engine.of(worker) for worker in settings.workers} or {engine.CLAUDE}}
         default = settings.default_worker
         for worker in settings.workers:
             mark = "*" if default and worker.name == default.name else " "
-            login = accounts.status(claude, worker.claude, sign_in=worker.sign_in)
-            print(f"{mark} {worker.name:<16} {worker.claude or '(default account)':<28} {login.line()}")
-            print(f"  {'':<16} {accounts.sign_in_line(worker.claude, worker.sign_in)}")
+            its = engine.of(worker)
+            account = its.account(worker)
+            login = its.status(programs[its], account, sign_in=worker.sign_in)
+            print(f"{mark} {worker.name:<16} {account or '(default account)':<28} {login.line()}")
+            print(f"  {'':<16} {its.sign_in_line(account, worker.sign_in)}")
             if login.state != "in":
-                how = accounts.sign_in_hint(worker.sign_in) if worker.sign_in else accounts.login_command(worker.claude)
+                how = its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(account)
                 print(f"  {'':<16} log in with: {how}")
-        for f in accounts.found(settings.workers):
-            print(f"  {f.name:<16} {f.claude or '(default account)':<28} not added: agentloop accounts add {f.claude or 'default'}")
+        for f in engine.CLAUDE.found(settings.workers):
+            print(f"  {f.name:<16} {f.account or '(default account)':<28} not added: agentloop accounts add {f.account or 'default'}")
         return 0
     except (config.ConfigError, session.SessionError) as error:
         print(f"agentloop accounts: {error}", file=sys.stderr)
@@ -583,7 +588,7 @@ def _approve_limit(args: argparse.Namespace) -> int:
 def _check_usage(args: argparse.Namespace) -> int:
     """`check-usage` (item zxwv): as the page's Check usage now. 0 when the worker is past none of
     its limits now, 1 when it still is, or the account could not be asked."""
-    from agentloop import accounts, config
+    from agentloop import accounts, config, engine
 
     try:
         settings = config.load_settings()
@@ -596,7 +601,7 @@ def _check_usage(args: argparse.Namespace) -> int:
         print(f"agentloop check-usage: no worker named {args.worker}. The workers are: {known}", file=sys.stderr)
         return 2
     try:
-        checked = accounts.check_usage(worker, settings.claude)
+        checked = accounts.check_usage(worker, engine.of(worker).setting(settings))
     except ValueError as error:
         print(f"agentloop check-usage: {error}", file=sys.stderr)
         return 1

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import colours, config, loop, session, voice
+from agentloop import colours, config, engine, loop, session, voice
 
 TOOL = Path(__file__).resolve().parents[1] / "src" / "agentloop" / "tools" / "tracker.py"
 DOC = "agent/proj.os"
@@ -354,7 +354,7 @@ def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
     run.claims_file = loop.claims_path(folder)
     run.run_cost = 0.0
     run.started_at = "20261129-000000"
-    run.claude = "claude"
+    run.program = "claude"
     run.tracker = DOC
     run.tracker_env = dict(served.env)
     run.overseer = None
@@ -373,7 +373,7 @@ def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
         return answered("Please file a spoken request.")
 
     monkeypatch.setattr(session, "run_session", run_session)
-    monkeypatch.setattr(session, "remove_transcript", lambda *a, **k: None)
+    monkeypatch.setattr(engine.CLAUDE, "remove_transcript", lambda *a, **k: None)
     monkeypatch.setattr(session, "session_variables", lambda **k: {})
     monkeypatch.setattr(voice, "transcribe", lambda path, setting: {"text": "file a spoken request", "language": "en"})
     return run

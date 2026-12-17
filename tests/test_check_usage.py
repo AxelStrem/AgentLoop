@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from agentloop import accounts, cli, config, server, usage
+from agentloop import accounts, cli, config, engine, server, usage
 
 FAR = 4_000_000_000.0
 ON_OVERAGE = {"status": "allowed", "isUsingOverage": True, "rateLimitType": "five_hour", "resetsAt": FAR,
@@ -43,7 +43,7 @@ def probed(monkeypatch):
         asked.append({"claude": claude, "variables": dict(variables), "settings": Path(settings), "cwd": Path(logdir)})
         return answers.pop(0) if len(answers) > 1 else answers[0]
 
-    monkeypatch.setattr(usage, "probe", probe)
+    monkeypatch.setattr(engine.CLAUDE, "probe", probe)
     return asked, answers
 
 

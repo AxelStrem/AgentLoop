@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import accounts, choose, config, loop, session
+from agentloop import accounts, choose, config, engine, loop, session
 
 from test_resume import bare_run, done, repo  # noqa: F401 - repo is a fixture
 
@@ -255,7 +255,7 @@ def auto_run(tmp_path, monkeypatch, repo, home, sessions, picks: list[dict]) -> 
     run.worker = s.workers[0]
     run._pause = lambda between=True: loop.Run._pause(run, between)
     run.claudes = []
-    monkeypatch.setattr(session, "session_variables", lambda **k: run.claudes.append(k["claude"]) or {"AGENT_SCRATCH": str(k["scratch"])})
+    monkeypatch.setattr(session, "session_variables", lambda **k: run.claudes.append(k["account"]) or {"AGENT_SCRATCH": str(k["scratch"])})
     queue = list(picks)
     run.read_next = lambda *args: dict(queue.pop(0)) if queue else {"signal": "Nothing to work."}
     return run
@@ -297,6 +297,6 @@ def test_a_cut_off_session_is_taken_up_on_the_worker_it_ran_on(tmp_path, monkeyp
     run.read_tracker = lambda *args: dict(item) if args[0] == "show" else None
     loop.write_json(run.interrupted_file, {"item": "item", "kind": "build", "route": {"model": "opus"}, "session": "s1",
                                            "before": {}, "ended": "killed", "worker": "w2"})
-    monkeypatch.setattr(session, "find_transcript", lambda sid, claude=None: Path(sid) if claude == str(home / "c2") else None)
+    monkeypatch.setattr(engine.CLAUDE, "find_transcript", lambda sid, claude=None: Path(sid) if claude == str(home / "c2") else None)
     taken = run.take_interrupted()
     assert run.worker.name == "w2" and taken is not None and taken.resume

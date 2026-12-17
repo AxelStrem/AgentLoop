@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import accounts, choose, config, loop, usage
+from agentloop import accounts, choose, config, engine, loop, usage
 
 NOW = 1_800_000_000.0
 LATER = NOW + 3 * 3600
@@ -89,7 +89,7 @@ def test_a_loop_takes_nothing_while_another_on_its_account_waits_out_a_limit(hom
     account, waits for the reset. Loop 2 pauses until the reset has passed, and asks nothing."""
     settings = machine(home, [{"name": "a", "claude": "c1"}, {"name": "b", "claude": "c1"}])
     accounts.save_usage("b", REFUSED, NOW)
-    monkeypatch.setattr(usage, "probe", lambda *a, **k: pytest.fail("the account is never asked"))
+    monkeypatch.setattr(engine.CLAUDE, "probe", lambda *a, **k: pytest.fail("the account is never asked"))
     clock = Clock(NOW)
     run = a_run(settings.workers[0], clock, monkeypatch)
     assert run._pause() is None

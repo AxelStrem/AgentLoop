@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from agentloop import accounts, colours, config, loop, session, usage, voice
+from agentloop import accounts, colours, config, engine, loop, session, usage, voice
 
 REFUSED = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1_800_003_600}
 
@@ -63,7 +63,7 @@ def bare_run(tmp_path: Path, monkeypatch, results, clock=None) -> loop.Run:
     run.variables = {}
     run.run_cost = 0.0
     run.started_at = "20261128-000000"
-    run.claude = "claude"
+    run.program = "claude"
     run.tracker = "proj.os"
     run.tracker_env = {}
     run.overseer = None
@@ -97,11 +97,11 @@ def bare_run(tmp_path: Path, monkeypatch, results, clock=None) -> loop.Run:
         return usage.Probe(False)
 
     monkeypatch.setattr(session, "run_session", run_session)
-    monkeypatch.setattr(session, "remove_transcript", lambda *a, **k: None)
+    monkeypatch.setattr(engine.CLAUDE, "remove_transcript", lambda *a, **k: None)
     monkeypatch.setattr(session, "session_variables", lambda **k: {"CLAUDE_CONFIG_DIR": "/accounts/acct"})
     monkeypatch.setattr(voice, "cleanup_prompt", lambda **k: "Clean it up.")
     monkeypatch.setattr(voice, "transcribe", lambda path, setting: {"text": "words heard", "language": "en"})
-    monkeypatch.setattr(usage, "probe", probe)
+    monkeypatch.setattr(engine.CLAUDE, "probe", probe)
     monkeypatch.setattr(accounts, "save_usage", lambda *a, **k: None)
 
     sound = {"handle": "voiced", "at": "2026-11-28T18:31:35+00:00", "path": "sounds/proj/a.webm",
@@ -174,7 +174,7 @@ def test_a_session_waits_through_the_same_wait(tmp_path, monkeypatch):
     run.state_file = tmp_path / "state.json"
     run.prompt = lambda kind, item, from_: "Work it."
     run._show = lambda event: None
-    monkeypatch.setattr(session, "find_transcript", lambda *a: True)
+    monkeypatch.setattr(engine.CLAUDE, "find_transcript", lambda *a: True)
     final = run.run_phase("triage", {"handle": "item"}, {"model": "opus", "effort": "medium"}, "sid", False, None)
     assert final["result"] == "Done."
     assert run.calls == 2

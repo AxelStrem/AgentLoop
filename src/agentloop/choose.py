@@ -20,7 +20,7 @@ reached with: the loop's own, else those of its base worker (`config.auto_base`)
 claims are made as is so the same whichever worker is picked; only the Claude half changes. They
 also have the base worker's `assignedOnly` (item assigned-only), so that which items the loop may
 take does not change from one to the next. Two
-workers on one Claude folder are one account (`accounts.same_account`): they share its usage
+workers on one Claude folder are one account (`engine.same_account`): they share its usage
 report, the newest either of them kept, and its count of loops at work.
 
 The script has nothing like it: one run of it is on one account.
@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from agentloop import accounts, commits, config, session, usage
+from agentloop import accounts, commits, config, engine, session, usage
 
 WEEK = 7 * 24 * 3600
 
@@ -181,11 +181,13 @@ def candidates(settings: config.Settings, loop: config.Loop) -> list[config.Work
             continue
         if base is not None and w.assigned_only != base.assigned_only:
             continue
+        its = engine.of(w)
         try:
-            session.sign_in_variables(w.sign_in)
+            its.sign_in_variables(w.sign_in)
         except session.SessionError:
             continue
-        if not w.sign_in and w.claude and not config.expand(w.claude).is_dir():
+        account = its.account(w)
+        if not w.sign_in and account and not config.expand(account).is_dir():
             continue
         found.append(w)
     return found
@@ -205,7 +207,7 @@ def _key_path(o: dict) -> str:
 
 def _account(settings: config.Settings, worker: config.Worker) -> str:
     """The account a worker is on, named by the first worker of the settings on it."""
-    return next(w.name for w in settings.workers if accounts.same_account(w.claude, worker.claude))
+    return next(w.name for w in settings.workers if engine.same_account(w, worker))
 
 
 def _newest_report(settings: config.Settings, account: str) -> tuple[float, dict] | None:

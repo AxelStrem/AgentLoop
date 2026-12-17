@@ -20,7 +20,7 @@ Differences from the script, each deliberate:
   files, running.json, system.md, the sessions' settings and their scratch folders are the loop's,
   under `logs/<project>/loops/<loop>/`.
 - The start line names the stop and kill files, not stop-agent-loop.ps1 and kill-agent-loop.ps1.
-  A kill file is seen between sessions and while a limit is waited out; ending a claude in the
+  A kill file is seen between sessions and while a limit is waited out; ending a session's program in the
   middle of its session is runner.py's, through the `child` running.json names.
 - status.json beside them says what the page shows of the loop - its state, the item and session at
   work, the run's cost, the usage line - and how it ended. The script has none: its window shows it.
@@ -132,7 +132,7 @@ Differences from the script, each deliberate:
 - A session cut off before its commit - its process ended under it, a kill, a failure, the
   agent's STOP_LOOP - is taken up again as the next run starts (item smart-resume,
   `take_interrupted`): interrupted.json beside status.json names it from just before it runs until
-  its commit. It is carried on under its own id when claude saved it, with a prompt of its own,
+  its commit. It is carried on under its own id when its engine saved it, with a prompt of its own,
   `resume`, else begun again on its item as the queue would plan it, and its commit is reckoned
   from the snapshot taken before the cut-off session, so that what it changed is committed as its
   own. It is given up after `resumeUpTo` goes, or once its item is closed or another loop's. The
@@ -156,7 +156,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
-from agentloop import accounts, brew, build, choose, colours, commits, config, definition, session, setup, sync, tools, usage, voice, watch
+from agentloop import accounts, brew, build, choose, colours, commits, config, definition, engine, session, setup, sync, tools, usage, voice, watch
 
 # The pause between clean iterations, in seconds.
 COOLDOWN = 5
@@ -583,7 +583,7 @@ class Plan:
 class Resume:
     """A session cut off before its commit, taken up again as a run starts (item smart-resume):
     the item and the kind of work it was, its route, and the session to run - the same id carried
-    on (`resume`), or a new one when claude never saved the first - with the prompt it is given
+    on (`resume`), or a new one when its engine never saved the first - with the prompt it is given
     and the snapshot taken before the cut-off session, which its commit is reckoned from."""
 
     item: dict
@@ -609,6 +609,10 @@ class Run:
     # (item auto-worker-choice): both set as a run is made, and off for one a test builds bare.
     auto = False
     choosing = False
+    # The id an engine's program gave a session, by the id the loop began it with, for a program
+    # that names its sessions itself (item engine-seam): empty for Claude, which is given one.
+    # Replaced and never added to, so that this empty one is no run's to change.
+    engine_ids: dict[str, str] = {}
 
     def __init__(
         self,
@@ -658,7 +662,7 @@ class Run:
         # first session after a triage's worth of waiting (item claude-container).
         try:
             if not self.auto:
-                session.sign_in_variables(found.sign_in)
+                self.engine.sign_in_variables(found.sign_in)
         except session.SessionError as error:
             raise LoopError(str(error)) from None
 
@@ -734,7 +738,7 @@ class Run:
         self.worktrees = self.loop_dir / "sync"
         self.lock_file = lock_path(self.project, loop.name)
         self.lock: RunLock | None = None
-        self.claude = session.find_claude(machine.settings.claude)
+        self.program = self.engine.find_program(self.engine.setting(machine.settings))
 
         # The run's state, as the script keeps it in its script scope.
         self.started_at = ""
@@ -802,6 +806,39 @@ class Run:
         self.told_newer: str | None = None
         self.update_looked: float | None = None
 
+    @property
+    def engine(self) -> engine.Engine:
+        """The engine the worker's sessions run on. An auto loop picks among the workers of one."""
+        return engine.of(self.worker)
+
+    @property
+    def account(self) -> str | None:
+        """The account the worker's sessions run on, as its engine takes it."""
+        return self.engine.account(self.worker)
+
+    def engine_id(self, session_id: str) -> str:
+        """The id the engine knows a session by, of the one the loop began it with."""
+        return self.engine_ids.get(session_id, session_id)
+
+    def _named(self, session_id: str, name: str) -> None:
+        """The engine's program gave the session the loop began as `session_id` a name of its own:
+        what carries it on from here - the page's status, and the record the next start takes a
+        cut-off session up from - has that name. Both only where they are of this session: one
+        resolving a conflict before an item is neither's."""
+        was = self.engine_id(session_id)
+        if name == was:
+            return
+        self.engine_ids = {**self.engine_ids, session_id: name}
+        if self.status.get("session") == was:
+            self._status(session=name)
+        record = self._read_interrupted()
+        if record is not None and record.get("session") == was:
+            self._write_interrupted(dict(record, session=name))
+
+    def _account_name(self) -> str:
+        """The account the session at work is on, as the usage line names it."""
+        return self.engine.account_name(self.variables.get(self.engine.home_variable))
+
     def _status(self, **changes) -> None:
         """status.json, for the page: written on each change, whole."""
         self.status.update(changes)
@@ -813,7 +850,7 @@ class Run:
 
     def _took_rate(self, rate: dict) -> None:
         self.last_rate = rate
-        self._status(usage=usage.usage_line(rate, usage.account_name(self.variables.get("CLAUDE_CONFIG_DIR"))),
+        self._status(usage=usage.usage_line(rate, self._account_name()),
                      usageResets=usage.usage_resets(rate))
         self._keep_rate(rate)
 
@@ -1142,7 +1179,7 @@ class Run:
             "handle": item["handle"], "kind": kind, "model": route["model"], "effort": route.get("effort"),
             "from": item.get("stage"), "to": outcome, "points": points,
             "complexity": now.get("complexity") if now else item.get("complexity"),
-            "session": session_id,
+            "session": self.engine_id(session_id),
             "cost": _json_number(round(p.cost, 4)), "turns": p.turns, "minutes": _json_number(round(p.ms / 60000, 1)),
             "tokens": {"input": p.input, "cache_read": p.read, "cache_write": p.write, "output": p.output},
             "commits": list(self.commits),
@@ -1265,22 +1302,30 @@ class Run:
         log = self.log_dir / f"loop-{self.started_at}-{self.iteration}-{kind}.jsonl"
         self.phase = Phase()
         p = self.phase
+
+        def show(event: session.Event) -> None:
+            if event.kind == "session" and event.text:
+                self._named(session_id, event.text)
+            self._show(event)
+
         while True:
             spec = session.SessionSpec(
-                claude=self.claude, session_id=session_id, resume=resume, prompt=prompt,
+                engine=self.engine, program=self.program,
+                session_id=self.engine_id(session_id) if resume else session_id, resume=resume, prompt=prompt,
                 route=session.Route(route["model"], route.get("effort") or None), workdir=self.workdir,
                 system_file=self.system_file, settings=self.session_settings, log=log,
                 variables=dict(self.variables), state_file=self.state_file, item=item["handle"],
             )
             guard = OverageGuard(self._extra_usage_allowed(), self.on_start)
-            r = session.run_session(spec, on_event=guard.watch(self._show), on_start=guard.started)
+            r = session.run_session(spec, on_event=guard.watch(show), on_start=guard.started)
             final = r.final
             if r.rate:
                 self._took_rate(r.rate)
             # This run's own share: what the session has used now, less what it had used before -
             # in the triage it carries on from, or a run of it a usage limit stopped. A session
             # begun afresh under the same id starts from nothing again.
-            was = self.session_spent.get(session_id)
+            known = self.engine_id(session_id)
+            was = self.session_spent.get(known)
             if not was or r.spent.cost < was.cost:
                 was = session.Spent()
             share = r.spent.cost - was.cost
@@ -1296,7 +1341,7 @@ class Run:
             if r.context:
                 self.session_context = r.context
             if r.spent.cost > 0:
-                self.session_spent[session_id] = r.spent
+                self.session_spent[known] = r.spent
             self.run_cost += share
             self._status(cost=round(self.run_cost, 4))
             if final:
@@ -1308,12 +1353,12 @@ class Run:
                 self.say(usage.OVERAGE_CUT_LINE.format(worker=self.worker.name), "DarkYellow")
                 if not self.wait_limit(guard.rate or r.rate, probing=False):
                     return None
-            elif not usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
+            elif not self.engine.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
                 return final
             elif not self.wait_limit(r.rate):
                 return None
-            # A session stopped before claude saved it has nothing to carry on from, and starts again.
-            if session.find_transcript(session_id, self.worker.claude):
+            # A session stopped before it was saved has nothing to carry on from, and starts again.
+            if self.engine.find_transcript(known, self.account):
                 resume = True
                 prompt = usage.resume_prompt(asked)
 
@@ -1335,7 +1380,7 @@ class Run:
         def ask() -> usage.Probe:
             if not asking[0]:
                 return usage.Probe(False)
-            answer = usage.probe(self.claude, variables, self.session_settings, self.log_dir)
+            answer = self.engine.probe(self.program, variables, self.session_settings, self.log_dir)
             if not allowed and usage.using_overage(answer.rate):
                 asking[0] = False
                 return usage.Probe(False, answer.rate)
@@ -1374,7 +1419,7 @@ class Run:
             self.say(line, colour)
 
     def resume_command(self, session_id: str) -> str:
-        return session.resume_command(session_id, self.workdir, self.worker.claude)
+        return self.engine.resume_command(self.engine_id(session_id), self.workdir, self.account)
 
     def complete_session(self, prompt_kind: str, kind: str, item: dict, route: dict, session_id: str,
                          resume: bool, from_: str | None, resumed: Resume | None = None) -> bool:
@@ -1396,7 +1441,7 @@ class Run:
         # came from. Set before the pull, whose conflict a session of its own may resolve.
         self.variables = session.session_variables(
             author=author, scratch=self.scratch, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item['handle']}", claude=self.worker.claude,
+            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
             overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
         )
         # Pulled before the snapshot, so that what the pull brings is not taken for the session's,
@@ -1413,11 +1458,11 @@ class Run:
             self.taken = item["handle"]
             self.say(f"  {item['handle']}: {f'{self.refused} - left alone' if self.refused else 'another loop is working on it - left to it'}.", "DarkYellow")
             return True
-        self._status(item=item["handle"], title=item.get("title"), kind=kind, session=session_id)
+        self._status(item=item["handle"], title=item.get("title"), kind=kind, session=self.engine_id(session_id))
         # Kept until the commit, for the next start to take up again if the run is cut off first.
         self._write_interrupted({
             "item": item["handle"], "stage": item.get("stage"), "kind": kind, "promptKind": prompt_kind,
-            "route": route, "session": session_id, "scratch": _slashes(self.scratch) if self.scratch else None,
+            "route": route, "session": self.engine_id(session_id), "scratch": _slashes(self.scratch) if self.scratch else None,
             "started": self._now(), "resumes": self.resumes_of(resumed), "before": commits.snapshot_record(before),
             # The worker the session is on: an auto loop takes it up on the same, whose folder
             # holds its transcript.
@@ -1431,7 +1476,7 @@ class Run:
             self.release(item["handle"])
         now = self.read_tracker("show", item["handle"], "--json")
         self.last_shown = now
-        # Killed: during a wait, or with its claude ended mid-session - whatever it last said.
+        # Killed: during a wait, or with its program ended mid-session - whatever it last said.
         killed = self.killed or self._killed()
         failed = not final or bool(final.get("is_error"))
         lines = session.parse_final(str(final.get("result") or "") if final else "")
@@ -1710,7 +1755,7 @@ class Run:
         return nxt
 
     def usage_line(self) -> None:
-        account = usage.account_name(self.variables.get("CLAUDE_CONFIG_DIR"))
+        account = self._account_name()
         line = usage.usage_line(self.last_rate, account)
         if not line and self.worker.sign_in_kind == "apiKey":
             line = usage.per_use_line(account)
@@ -1898,7 +1943,7 @@ class Run:
         # change, and try again about once a minute (item transcribe-wait).
         r = self._one_turn(prompt, route, self.loop_dir / "voice", h, f"  {h}: its voice message waits")
         if r is None or isinstance(r, str):
-            return r if r is None else f"claude could not be run for the cleanup ({r})"
+            return r if r is None else f"{self.engine.name} could not be run for the cleanup ({r})"
         final = r.final
         text = str((final or {}).get("result") or "").strip()
         if not final or final.get("is_error") or not text:
@@ -1906,18 +1951,17 @@ class Run:
         return text, route, r
 
     def _one_turn(self, prompt: str, route: dict, folder: Path, item: str, waits: str) -> session.SessionResult | str | None:
-        """A one-turn call with no tools on a route: what it gave; the exception type, when claude
-        could not be run; None when a kill ended the wait for a usage limit that stopped it. A
-        usage limit is waited out as a session's is, and the call made again after it. `item` is
+        """A one-turn call with no tools on a route: what it gave; the exception type, when its
+        program could not be run; None when a kill ended the wait for a usage limit that stopped
+        it. A usage limit is waited out as a session's is, and the call made again after it. `item` is
         what the call's OVERSEER_ITEM names, `waits` what the output says while it waits."""
         variables = session.session_variables(
             author=signature(route["model"], route), scratch=folder, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item}", claude=self.worker.claude, overseer=self.overseer,
+            item=f"{Path(self.tracker).stem}:{item}", engine=self.engine, account=self.account, overseer=self.overseer,
             sign_in=self.worker.sign_in, project_env=self.project_env)
         while True:
-            session_id = str(uuid.uuid4())
             spec = session.SessionSpec(
-                claude=self.claude, session_id=session_id, resume=False, prompt=prompt,
+                engine=self.engine, program=self.program, session_id=str(uuid.uuid4()), resume=False, prompt=prompt,
                 route=session.Route(route["model"], route.get("effort") or None), workdir=folder,
                 system_file=None, settings=None, log=self.log_dir / f"loop-{self.started_at}-voice.jsonl",
                 variables=variables, one_turn=True)
@@ -1926,12 +1970,13 @@ class Run:
             except OSError as error:
                 return type(error).__name__
             finally:
-                # Nothing to carry on from: the call is over once it has answered.
+                # Nothing to carry on from: the call is over once it has answered. The spec has the
+                # id the program gave it, if it named it itself.
                 with contextlib.suppress(OSError):
-                    session.remove_transcript(session_id, self.worker.claude)
+                    self.engine.remove_transcript(spec.session_id, self.account)
             if r.rate:
                 self._took_rate(r.rate)
-            if not usage.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
+            if not self.engine.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
                 return r
             self.say(f"{waits} - {self.worker.name} is at a usage limit.", "DarkYellow")
             if not self.wait_limit(r.rate, variables):
@@ -2127,7 +2172,7 @@ class Run:
             if r is None:
                 return None
             if isinstance(r, str):
-                return f"claude could not be run for the cleanup ({r})"
+                return f"{self.engine.name} could not be run for the cleanup ({r})"
             text = str((r.final or {}).get("result") or "").strip()
             if not r.final or r.final.get("is_error") or not text:
                 return f"the cleanup call failed ({(r.final or {}).get('subtype') or 'no result'})"
@@ -2160,7 +2205,7 @@ class Run:
         if r is None:
             return None
         if isinstance(r, str):
-            return f"claude could not be run for the filing ({r})"
+            return f"{self.engine.name} could not be run for the filing ({r})"
         self._count(r)
         answer = str((r.final or {}).get("result") or "")
         if not r.final or r.final.get("is_error") or not answer.strip():
@@ -2229,15 +2274,15 @@ class Run:
         folders, places = self.placed.folders, self.placed.places
         described = self.project_def.description.replace("\r\n", "\n")
         session.write_system_file(
-            self.system_file, session.autotask(), described,
+            self.system_file, session.autotask(self.engine), described,
             # The project's tools, fetched from its tracker when it lists any (item tools-fetch).
-            where=session.where_you_are(self.project_def.files, folders, places, self.project_def.about,
+            where=session.where_you_are(self.engine, self.project_def.files, folders, places, self.project_def.about,
                                         project_env=setup.env_dir(self.project) if self.project_env is not None else None,
                                         brewfile=brew.brewfile(self.workdir) if brew.enabled() else None),
             values=session.placeholders(self.project_def.files, folders, places),
             uses=session.builds_on(self._uses(), folders, places),
         )
-        session.write_session_settings(self.session_settings)
+        self.engine.write_settings(self.session_settings)
 
     def _uses(self) -> list[dict]:
         """What the projects this one uses say of themselves (item uses), read once for each
@@ -2455,7 +2500,7 @@ class Run:
             if stopping:
                 status = 0 if self._stopped_cleanly() else 1
                 break
-            session.clear_session(session_id, self.scratch, self.worker.claude)
+            session.clear_session(self.engine, self.engine_id(session_id), self.scratch, self.account)
             self.usage_line()
             # A brief pause between clean iterations.
             self.clock.sleep(COOLDOWN)
@@ -2934,7 +2979,7 @@ class Run:
     def take_interrupted(self) -> Resume | None:
         """The session the last run left in interrupted.json, cut off - its process ended under it,
         killed, failed or stopped by the agent - before its commit, to be taken up before any item
-        is picked: carried on under its own id when claude saved it, else begun again on its item
+        is picked: carried on under its own id when its engine saved it, else begun again on its item
         as the queue would plan it, its changes said to be the item's. Either way its commit is
         reckoned from the snapshot taken before the cut-off session, so what it changed is
         committed as the session's own and not left as the owner's. None when there is none, or
@@ -2990,7 +3035,7 @@ class Run:
             return None
         now = dict(now, discuss="discuss" in _flags(now))
         scratch = Path(record["scratch"]) if record.get("scratch") else self.loop_dir / "scratch" / old_session
-        if session.find_transcript(old_session, self.worker.claude):
+        if self.engine.find_transcript(old_session, self.account):
             # The same session carried on, whatever has become of its item since: it is finishing
             # what it began, and its prompt says to move nothing again if it is done.
             taken = Resume(picked, kind, route, old_session, "resume", True, before, scratch, files, resumes + 1)
@@ -2999,14 +3044,14 @@ class Run:
             # Nothing to carry on: a new session on the item, as the queue would plan it, and only
             # where the queue could offer it - never an item now held for a person.
             if not _free(now) or (now.get("stage") not in ("filed", "planning", "ready") and not now.get("discuss")):
-                self.give_up_interrupted(handle, f"claude never saved its session, and the item is at {now.get('stage')}"
+                self.give_up_interrupted(handle, f"{self.engine.name} never saved its session, and the item is at {now.get('stage')}"
                                          f"{', flagged ' + ', '.join(_flags(now)) if _flags(now) else ''} now, where no new session may take it", now, files)
                 return None
             plan = self.plan(now)
             new_session = str(uuid.uuid4())
             taken = Resume(now, plan.kind, plan.route, new_session, plan.kind, False, before,
                            self.loop_dir / "scratch" / new_session, files, resumes + 1)
-            self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and claude never saved it; a new session takes it up.", "Yellow")
+            self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and {self.engine.name} never saved it; a new session takes it up.", "Yellow")
         self._write_interrupted(dict(record, resumes=resumes + 1))
         return taken
 
@@ -3182,7 +3227,7 @@ class Run:
         if changed:
             last = accounts.last_usage(worker.name)
             self.last_rate = last[1] if last else None
-            self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, usage.account_name(worker.claude)),
+            self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, self.engine.account_name(self.account)),
                          usageResets=usage.usage_resets(self.last_rate))
 
     def _choose(self, wait: bool = True, busy: bool = True) -> int | None:
@@ -3368,7 +3413,7 @@ class Run:
         """A start that stops where the first session would begin: the settings read, the
         repositories placed, the tracker read, the item picked - the queue's next, or `handle` -
         and routed, and the system prompt and the prompt written to `dry/` in the loop's folder.
-        No claude is run, nothing is committed or recorded, and the loop's lock is not taken:
+        No session is run, nothing is committed or recorded, and the loop's lock is not taken:
         a loop of the project may be running, and its own system.md is left alone. The script
         has nothing like it; it is for checking a loop's settings, and a project's description, without
         spending a session. 0 when both were written, 1 when there was no item to write them for."""
@@ -3400,7 +3445,7 @@ class Run:
         self.scratch = self.loop_dir / "scratch" / session_id
         self.variables = session.session_variables(
             author=signature(plan.route["model"], plan.route), scratch=self.scratch, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item['handle']}", claude=self.worker.claude,
+            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
             overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
         )
         prompt_file = dry / "prompt.md"

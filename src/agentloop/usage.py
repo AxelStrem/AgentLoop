@@ -1,10 +1,12 @@
 """Usage limits: waiting them out, asking whether they lifted early, the usage line, a worker's limits.
 
-The script's side is `Test-UsageBack`, `Write-Usage` and the waiting inside
-`Invoke-Phase` (the limit test, `$until`, `$resumeAt`, the asking every `AskEveryMinutes`, the prompt a
-resumed session is given). These are library functions for item loop, which runs the sessions and
-decides whether to resume or begin afresh (`Find-Transcript`); this reads no settings and no tracker.
-A kill comes from item runner as a callable, which this takes as it is.
+The script's side is `Write-Usage` and the waiting inside `Invoke-Phase` (`$until`, `$resumeAt`,
+the asking every `AskEveryMinutes`, the prompt a resumed session is given). These are library
+functions for item loop, which runs the sessions and decides whether to resume or begin afresh
+(`Find-Transcript`); this reads no settings and no tracker. Whether a limit stopped a session, and
+asking an account whether it is back, are its engine's (`Engine.limited`, `Engine.probe`); the
+rate report both go by has one shape, whatever the engine. A kill comes from item runner as a
+callable, which this takes as it is.
 
 Differences from the script, each deliberate:
 - Times are Unix seconds (floats) through a `Clock` the caller may replace, so a test moves time
@@ -13,34 +15,22 @@ Differences from the script, each deliberate:
   sets `$LastRate` and `$Killed` itself.
 - `usage_line` returns the line (or None), where the script writes it to the host. It says
   nothing when no window is reported, where the script would print an empty list.
-- A probe that has not answered in `PROBE_TIMEOUT` seconds counts as not back, where the script waits
-  for claude as long as it takes.
-- A worker on an API key (item claude-container) has no five-hour or weekly window: it is billed per
-  use. Its session counts as stopped by a limit only when a rate report refuses it, never because
-  the error's text says "limit" - an API rate limit or a spent balance is a failed session, not an
-  hour of waiting - and its usage line says it is billed per use.
+- A worker on an API key (item claude-container) has no five-hour or weekly window: its usage line
+  says it is billed per use.
 - A worker's own limits (item h87x): `over_limit` says which window of its last report is past
   the share the worker allows it, so that the loop pauses before its next session. The script has
   nothing like it; its `Test-WeekUsed`, which stopped the loop at a share of the week, is retired.
 - Extra usage, billed past the plan (item 83ys), is a limit of every worker unless its
   `extraUsage` allows it, and no approval lifts it: `over_limit` honours none for it.
-- The probe's command line is a list, never a shell string. Nothing here was tried on macOS or
-  Linux: this machine is Windows.
+- Nothing here was tried on macOS or Linux: this machine is Windows.
 """
 
 from __future__ import annotations
 
-import json
-import re
-import subprocess
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Callable
-
-from agentloop import session
-from agentloop.session import SessionResult
 
 # `rate_limit_info.status` values that mean the account can be used.
 _ALLOWED = ("allowed", "allowed_warning")
@@ -50,8 +40,6 @@ POLL_SECONDS = 5
 
 # How long a probe may take before it counts as not answered.
 PROBE_TIMEOUT = 180
-
-PROBE_PROMPT = "Reply with the word ok."
 
 # What a session stopped by a limit is told when it is resumed, followed by the prompt it was asked.
 RESUME_PROMPT = (
@@ -99,23 +87,11 @@ def clock(when: float | datetime, date: bool = False) -> str:
     return f"{at:%Y-%m-%d %H:%M} {zone}" if date else f"{at:%a %H:%M} {zone}"
 
 
-# Whether a session was stopped by a limit
+# Whether a limit holds
 
 def blocked(rate: dict | None) -> bool:
+    """Whether a rate report refuses the account."""
     return bool(rate) and rate.get("status") not in _ALLOWED
-
-
-def limited(result: SessionResult, per_use: bool = False) -> bool:
-    """Whether the session was stopped by the five-hour or the weekly limit: it ended without a
-    result or with an error, and either the last rate report refused it or the error speaks of a
-    limit (`Invoke-Phase`). `per_use` is an API key's account, which has neither limit: only a rate
-    report refusing it counts then."""
-    final = result.final
-    stopped = not final or bool(final.get("is_error"))
-    if per_use:
-        return stopped and blocked(result.rate)
-    text = str((final or {}).get("result") or "")
-    return stopped and (blocked(result.rate) or re.search("limit", text, re.I) is not None)
 
 
 def resume_at(rate: dict | None, now: float) -> float:
@@ -137,39 +113,10 @@ def _number(value) -> float | None:
 
 @dataclass
 class Probe:
+    """What asking gave: whether the account can be used again, and its rate report, if any."""
+
     back: bool
     rate: dict | None = None
-
-
-def probe(claude: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> Probe:
-    """Whether the account can be used again, asked of the account itself (`Test-UsageBack`): one
-    line from the smallest model, outside any session, in the environment sessions run in. A limit
-    still in force refuses it, which costs nothing; once usage is back it costs one short reply. Run
-    in the logs folder, which holds no CLAUDE.md, so the question carries nothing it needs not."""
-    argv = [
-        claude, "-p", PROBE_PROMPT, "--model", "haiku", "--max-turns", "1", "--no-session-persistence",
-        "--settings", str(settings), "--output-format", "stream-json", "--verbose",
-    ]
-    try:
-        done = subprocess.run(
-            argv, cwd=logdir, env=session.build_env(variables), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PROBE_TIMEOUT,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return Probe(False)
-    rate = final = None
-    for line in done.stdout.decode("utf-8", errors="replace").splitlines():
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):
-            continue
-        if e.get("type") == "rate_limit_event":
-            rate = e.get("rate_limit_info")
-        elif e.get("type") == "result":
-            final = e
-    return Probe(bool(final and not final.get("is_error") and not blocked(rate)), rate)
 
 
 # Waiting
@@ -238,11 +185,6 @@ def wait_out(
 
 
 # What the account has used
-
-def account_name(config_dir: str | None) -> str:
-    """The account as the usage line names it: its config folder's leaf, `.claude` for the default."""
-    return Path(config_dir).name if config_dir else ".claude"
-
 
 def usage_line(rate: dict | None, account: str) -> str | None:
     """How much of the account's allowance is used, five-hour and weekly, and when each resets, as the

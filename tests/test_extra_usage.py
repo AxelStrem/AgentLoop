@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import accounts, colours, config, loop, session, usage
+from agentloop import accounts, colours, config, engine, loop, session, usage
 
 NOW = 1_800_000_000.0
 RESETS = NOW + 3600
@@ -153,7 +153,7 @@ def bare_run(tmp_path: Path, monkeypatch, allowed: bool = False) -> loop.Run:
     run.session_spent = {}
     run.started_at = "20261205-000000"
     run.iteration = 1
-    run.claude = "claude"
+    run.program = "claude"
     run.on_start = None
     run.worker = SimpleNamespace(name="w", claude=None, sign_in=None, sign_in_kind=None, extra_usage=allowed)
     monkeypatch.setattr(run, "_worker_now", lambda: run.worker)
@@ -176,9 +176,9 @@ def test_a_session_on_extra_usage_is_ended_and_resumed_after_the_reset(tmp_path,
         return session.SessionResult(final={"is_error": False, "subtype": "success", "result": "done"}, rate=UNDER)
 
     monkeypatch.setattr(session, "run_session", run_session)
-    monkeypatch.setattr(session, "find_transcript", lambda *a: Path("t.jsonl"))
+    monkeypatch.setattr(engine.CLAUDE, "find_transcript", lambda *a: Path("t.jsonl"))
     monkeypatch.setattr(loop.OverageGuard, "end", lambda self: ended.append(self.rate))
-    monkeypatch.setattr(usage, "probe", lambda *a: probes.append(a) or usage.Probe(True, UNDER))
+    monkeypatch.setattr(engine.CLAUDE, "probe", lambda *a: probes.append(a) or usage.Probe(True, UNDER))
     final = run.run_phase("build", {"handle": "it"}, {"model": "opus"}, "sid", False, None)
     assert final["result"] == "done"
     assert ended == [ON_OVERAGE]
@@ -191,6 +191,6 @@ def test_a_session_on_extra_usage_is_ended_and_resumed_after_the_reset(tmp_path,
 def test_a_wait_stops_asking_once_answered_on_extra_usage(tmp_path, monkeypatch, home):
     run = bare_run(tmp_path, monkeypatch)
     probes = []
-    monkeypatch.setattr(usage, "probe", lambda *a: probes.append(a) or usage.Probe(True, ON_OVERAGE))
+    monkeypatch.setattr(engine.CLAUDE, "probe", lambda *a: probes.append(a) or usage.Probe(True, ON_OVERAGE))
     assert run.wait_limit({"status": "rejected", "resetsAt": RESETS})
     assert len(probes) == 1 and run.clock.now() >= RESETS
