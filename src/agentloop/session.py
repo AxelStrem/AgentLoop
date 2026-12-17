@@ -312,6 +312,9 @@ class Spent:
     read: int = 0
     write: int = 0
     output: int = 0
+    # The tokens of these that `cost` leaves out, for a program that says no cost and a model the
+    # worker gives no price of (item codex-usage).
+    unpriced: int = 0
 
 
 @dataclass
@@ -359,6 +362,8 @@ class SessionSpec:
     # The loop's own folder, for an engine that writes something before each session
     # (`Engine.prepare`).
     loop_dir: Path | None = None
+    # The worker's prices, for a program that says what it used and not what that cost.
+    prices: dict[str, dict] | None = None
 
 
 def _popen_options() -> dict:
@@ -414,6 +419,7 @@ def run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None = No
 
                     runner.end_tree(process.pid)
         reader.result.exit_code = process.wait()
+        reader.finish()
     finally:
         if process.poll() is None:
             process.kill()

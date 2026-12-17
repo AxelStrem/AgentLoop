@@ -87,7 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     approve.add_argument("worker")
     approve.add_argument("window", nargs="?", help="five_hour, seven_day, ...; the first it is past when left out. Extra usage (overage) is never approved: a worker's extraUsage setting allows it")
     check = sub.add_parser("check-usage", help="ask a worker's account for its usage now, as the page's Check usage now: one short "
-                                               "haiku reply, billed past the plan if the account is still on extra usage")
+                                               "haiku reply, billed past the plan if the account is still on extra usage; no model call on Codex")
     check.add_argument("worker")
     build = sub.add_parser("build", help="make a runnable copy of the app at another path")
     build.add_argument("--to", help="where to build; the settings' install field when left out")

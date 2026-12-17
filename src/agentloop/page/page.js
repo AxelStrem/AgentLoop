@@ -129,6 +129,15 @@ function money(value) {
   return "$" + (Number(value) || 0).toFixed(2);
 }
 
+// What a run has used: dollars, and the tokens no price is known for, which are never made into
+// dollars (item codex-usage).
+function costText(status) {
+  const tokens = status.unpriced || 0;
+  const said = tokens >= 1000 ? `${Math.round(tokens / 1000)}k tokens` : `${tokens} tokens`;
+  if (!tokens) return status.alive || status.cost ? money(status.cost) : "";
+  return status.cost ? `${money(status.cost)} + ${said}` : said;
+}
+
 function trackerText(tracker) {
   return tracker ? tracker.server : "";
 }
@@ -386,7 +395,8 @@ function renderLoops() {
       h("td", { "data-label": "tracker", class: "mono", text: trackerText(loop.tracker) }),
       h("td", { "data-label": "state" }, stateCell),
       h("td", { "data-label": "item at work" }, item),
-      h("td", { "data-label": "cost", text: s.alive || s.cost ? money(s.cost) : "" }),
+      h("td", { "data-label": "cost", text: costText(s),
+        title: s.unpriced ? "Tokens of models the worker's prices do not name: Codex says what a session used, not what it cost" : null }),
       h("td", { "data-label": "worker" }, loop.worker === "auto"
         ? h("span", { title: "Picks a Claude worker before each item it takes afresh, by the usage each has left and the other loops at work" },
           s.alive && s.worker ? `auto → ${s.worker}` : "auto")
@@ -509,7 +519,9 @@ function limitsText(worker) {
 function checkUsageButton(worker, loopName) {
   const button = h("button", { type: "button", class: "small",
     "aria-label": loopName ? `Check usage now, ${loopName}` : `Check usage now, ${worker}`,
-    title: `Asks ${worker}'s account for its usage now, with one short reply; billed past the plan if it is still on extra usage`,
+    title: engineOf(((state.settings || {}).workers || []).find((w) => w.name === worker) || {}) === "codex"
+      ? `Asks ${worker}'s account for its usage now, with no model call`
+      : `Asks ${worker}'s account for its usage now, with one short reply; billed past the plan if it is still on extra usage`,
     onclick: () => checkUsage(worker, button) }, "Check usage now");
   return button;
 }
@@ -1741,6 +1753,9 @@ function editWorker(name) {
       h("input", { class: "short", value: route.model || "", placeholder: "model", "aria-label": `${key} model` }),
       h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${key} effort` })];
   });
+  // What each model's tokens cost, a line each, for Codex, which says only the tokens (item codex-usage).
+  const prices = h("textarea", { class: "mono", rows: "3", spellcheck: "false", placeholder: "model input cached output" });
+  prices.value = Object.entries(worker.prices || {}).map(([model, p]) => `${model} ${p.input} ${p.cachedInput} ${p.output}`).join("\n");
   // Its own usage limits (item h87x), as %: the 5-hour and weekly windows, any other its limits or
   // its last report name, and the extra usage, which reports say is used or not, never how much.
   const limits = worker.limits || {};
@@ -1761,6 +1776,7 @@ function editWorker(name) {
       ? "A model left empty is Codex's own default, never the project's, which is Claude's; an effort left empty is the project's."
       : "What is left empty is theirs."),
       routeInputs.map(([key, model, effort]) => h("span", { class: "group" }, h("span", { class: "sub", text: key }), model, effort)), "routes"),
+    engine === "codex" ? field("prices", "For the cost of its sessions: a model a line, then dollars per million tokens of input, of cached input and of output. A model with no line is shown in tokens, with no cost.", prices, "prices") : "",
     field("a server", "The Overseer server the trackers are on, and the key its loops sign with.", h("label", { class: "group" }, hasServer, "this worker has one"), "overseer"),
     field("server", "The server's address.", server, "server"),
     field("key file", "Where the agents' key is kept: a path only, never the key.", keyFile, "keyFile"),
@@ -1790,6 +1806,15 @@ function editWorker(name) {
       }
       if (Object.keys(routes).length) w.routes = routes;
       else delete w.routes;
+      const priced = {};
+      for (const line of prices.value.split("\n").map((l) => l.trim()).filter(Boolean)) {
+        const [model, ...each] = line.split(/\s+/);
+        // A line that is not a model and three numbers is for the server to refuse, naming the model.
+        const [input, cachedInput, output] = each.map(Number);
+        priced[model] = each.length === 3 ? { input, cachedInput, output } : {};
+      }
+      if (Object.keys(priced).length) w.prices = priced;
+      else delete w.prices;
       w.overseer = hasServer.checked ? { server: server.value.trim(), keyFile: keyFile.value.trim() } : null;
       w.manager = manager.value.trim() || null;
       if (assignedOnly.checked) w.assignedOnly = true;

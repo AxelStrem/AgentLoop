@@ -212,6 +212,15 @@ def same_model(recorded: str, model: str) -> bool:
     return "-" not in model and (name == f"claude-{model}" or name.startswith(f"claude-{model}-"))
 
 
+def spent_text(cost: float, unpriced: int = 0) -> str:
+    """What was spent, as the output says it: dollars, and the tokens no price is known for, which are
+    never made into dollars (item codex-usage)."""
+    tokens = f"{round(unpriced / 1000)}k tokens" if unpriced >= 1000 else f"{unpriced} tokens"
+    if unpriced and cost:
+        return f"${figure(round(cost, 2))} and {tokens} with no price set"
+    return f"{tokens}, with no price set" if unpriced else f"${figure(round(cost, 2))}"
+
+
 def figure(value: float) -> str:
     """A figure as PowerShell writes a double, and as tracker.py reads one (`Format-Figure`): no
     trailing zeros, a point for the fraction."""
@@ -620,6 +629,8 @@ class Run:
     # that names its sessions itself (item engine-seam): empty for Claude, which is given one.
     # Replaced and never added to, so that this empty one is no run's to change.
     engine_ids: dict[str, str] = {}
+    # The tokens of the run that its cost leaves out, their model's price not known (item codex-usage).
+    run_unpriced = 0
 
     def __init__(
         self,
@@ -1332,7 +1343,7 @@ class Run:
                 route=session.Route(route["model"], route.get("effort") or None), workdir=self.workdir,
                 system_file=self.system_file, settings=self.session_settings, log=log,
                 variables=dict(self.variables), state_file=self.state_file, item=item["handle"],
-                loop_dir=self.loop_dir,
+                loop_dir=self.loop_dir, prices=self.worker.prices,
             )
             guard = OverageGuard(self._extra_usage_allowed(), self.on_start)
             r = session.run_session(spec, on_event=guard.watch(show), on_start=guard.started)
@@ -1344,7 +1355,7 @@ class Run:
             # begun afresh under the same id starts from nothing again.
             known = self.engine_id(session_id)
             was = self.session_spent.get(known)
-            # Codex says no cost, only tokens (item codex-engine): those tell it as well.
+            # A Codex session may have tokens and no cost (item codex-usage): those tell it as well.
             if not was or (r.spent.cost, r.spent.output) < (was.cost, was.output):
                 was = session.Spent()
             share = r.spent.cost - was.cost
@@ -1361,11 +1372,11 @@ class Run:
                 self.session_context = r.context
             if r.spent.cost > 0 or r.spent.output > 0:
                 self.session_spent[known] = r.spent
-            self.run_cost += share
-            self._status(cost=round(self.run_cost, 4))
+            unpriced = r.spent.unpriced - was.unpriced
+            self._count(share, unpriced)
             if final:
                 self.out("")
-                self.say(f"  [{final.get('subtype')}: {r.turns} turns, {figure(round(r.ms / 60000, 1))} min, ${figure(round(share, 2))}]", "DarkGray")
+                self.say(f"  [{final.get('subtype')}: {r.turns} turns, {figure(round(r.ms / 60000, 1))} min, {spent_text(share, unpriced)}]", "DarkGray")
             if guard.cut:
                 # Ended on its first report of extra usage, which the worker does not allow (item
                 # 83ys): what it changed stays in the tree, and it is resumed once the window resets.
@@ -1926,11 +1937,10 @@ class Run:
         """A transcription said in the output, counted in the run's cost, and recorded on its item
         as a work record of kind voice, so that what it cost shows in Stats."""
         cost = r.spent.cost
-        self.run_cost += cost
-        self._status(cost=round(self.run_cost, 4))
+        self._count(cost, r.spent.unpriced)
         language = heard.get("language") or "language not said"
         self.say(f"  {handle}: voice message transcribed ({language}), {len(text)} characters, cleaned up on "
-                 f"{route_name(route)} for ${figure(round(cost, 2))}.", "Green")
+                 f"{route_name(route)} for {spent_text(cost, r.spent.unpriced)}.", "Green")
         record = self._tracker("work", handle, "--kind", "voice", "--model", signature(r.model or called(route), route),
                                "--cost", figure(round(cost, 2)), "--read", str(round((r.spent.read + r.spent.input) / 1000)),
                                "--written", str(round(r.spent.write / 1000)), "--output", str(round(r.spent.output / 1000)),
@@ -1983,7 +1993,7 @@ class Run:
                 engine=self.engine, program=self.program, session_id=str(uuid.uuid4()), resume=False, prompt=prompt,
                 route=session.Route(route["model"], route.get("effort") or None), workdir=folder,
                 system_file=None, settings=None, log=self.log_dir / f"loop-{self.started_at}-voice.jsonl",
-                variables=variables, one_turn=True, loop_dir=self.loop_dir)
+                variables=variables, one_turn=True, loop_dir=self.loop_dir, prices=self.worker.prices)
             try:
                 r = session.run_session(spec, on_start=self.on_start)
             except OSError as error:
@@ -2225,7 +2235,7 @@ class Run:
             return None
         if isinstance(r, str):
             return f"{self.engine.name} could not be run for the filing ({r})"
-        self._count(r)
+        self._count(r.spent.cost, r.spent.unpriced)
         answer = str((r.final or {}).get("result") or "")
         if not r.final or r.final.get("is_error") or not answer.strip():
             return f"the filing call failed ({(r.final or {}).get('subtype') or 'no result'})"
@@ -2260,9 +2270,10 @@ class Run:
         self._record_call(handle, "file", route, r)
         return True
 
-    def _count(self, r: session.SessionResult) -> None:
-        self.run_cost += r.spent.cost
-        self._status(cost=round(self.run_cost, 4))
+    def _count(self, cost: float, unpriced: int = 0) -> None:
+        self.run_cost += cost
+        self.run_unpriced += unpriced
+        self._status(cost=round(self.run_cost, 4), unpriced=self.run_unpriced)
 
     def _record_call(self, handle: str, kind: str, route: dict, r: session.SessionResult) -> None:
         """A one-turn call recorded on an item as a work record of its kind, so what it cost shows in
@@ -2327,7 +2338,7 @@ class Run:
             self.lock = lock
             self.status = {}
             self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, auto=self.auto, state="running", pid=os.getpid(),
-                         started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0,
+                         started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0, unpriced=0,
                          usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
                          transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
                          assignedOnly=self.assigned_only(), unassigned=0, unheard=0, voiceProblem=None, quickAddProblem=None,
@@ -2526,7 +2537,7 @@ class Run:
 
         if self.moving_to and status == 0:
             self._hand_over()
-        self.say(f"Loop finished; its sessions came to ${figure(round(self.run_cost, 2))}.", "Green")
+        self.say(f"Loop finished; its sessions came to {spent_text(self.run_cost, self.run_unpriced)}.", "Green")
         self.usage_line()
         return status
 

@@ -53,6 +53,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -60,7 +61,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agentloop import config, session, tools, usage
-from agentloop.session import Event, SessionError, SessionResult, SessionSpec
+from agentloop.session import Event, SessionError, SessionResult, SessionSpec, Spent
 
 # How long `claude auth status` may take, in seconds, before the answer counts as unknown.
 STATUS_TIMEOUT = 30
@@ -220,7 +221,8 @@ class Engine(ABC):
     @abstractmethod
     def reader(self, on_event: Callable[[Event], None] | None = None, spec: SessionSpec | None = None) -> Any:
         """What reads the stream of the session `spec` describes: `line` takes it a line at a time,
-        passing what the session did to on_event, and `result` is the SessionResult it adds up to.
+        passing what the session did to on_event, `finish` is called once the program has ended, and
+        `result` is the SessionResult it adds up to.
         An engine whose program names its sessions itself passes an Event of kind `session` with
         that name. One that finds a call the guard did not see sets the result's `unguarded`."""
 
@@ -700,6 +702,9 @@ class ClaudeReader:
                     setattr(r.spent, key, max(getattr(r.spent, key), value))
             self._on_event(Event("result", data=e))
 
+    def finish(self) -> None:
+        """Nothing: the stream has said it all."""
+
 
 # Codex
 
@@ -713,6 +718,11 @@ _NO_TOOLS = ("shell_tool", "unified_exec", "view_image", "image_generation", "go
 
 # The folder, in a loop's own, that the guard leaves a file in for each call it lets through.
 GUARD_MARKS = "guard-ran"
+
+# How long `codex app-server` may take to say what an account has used, and then to end by itself,
+# in seconds. It answered within one when tried.
+APP_SERVER_TIMEOUT = 60
+APP_SERVER_ENDS = 10
 
 
 class Codex(Engine):
@@ -729,7 +739,10 @@ class Codex(Engine):
       `--dangerously-bypass-hook-trust`, saying nothing of it. So the guard leaves a mark for each
       call it lets through, and the reader holds the calls the stream shows against them: one with
       no mark ends the session.
-    - **It names its sessions itself,** and each is resumed by that name."""
+    - **It names its sessions itself,** and each is resumed by that name.
+    - **Its stream says nothing of the account's limits,** the context or the model. The file it saves
+      the session in as it runs, its rollout, does, and is read beside the stream (`Rollout`, item
+      codex-usage). It counts tokens and never dollars: those come of the worker's own `prices`."""
 
     name = "codex"
     home_variable = "CODEX_HOME"
@@ -868,7 +881,11 @@ class Codex(Engine):
         return {**dict.fromkeys(config.SIGN_IN.values()), **self.account_variables(account, sign_in, environ)}
 
     def reader(self, on_event: Callable[[Event], None] | None = None, spec: SessionSpec | None = None) -> CodexReader:
-        return CodexReader(on_event, self.marks(spec) if spec else None, spec.route.model if spec else None)
+        if spec is None:
+            return CodexReader(on_event)
+        account = spec.variables.get(self.home_variable)
+        rollout = Rollout(lambda name: self.find_transcript(name, account), spec.prices, spec.session_id if spec.resume else None)
+        return CodexReader(on_event, self.marks(spec), spec.route.model, rollout)
 
     def limited(self, result: SessionResult, per_use: bool = False) -> bool:
         """Whether the plan's usage limit stopped it: Codex says "You've hit your usage limit" as
@@ -882,9 +899,65 @@ class Codex(Engine):
         return not per_use and re.search(r"\busage limit\b", str((final or {}).get("result") or ""), re.I) is not None
 
     def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
-        """Never back before its time: asking would take a model call, so the loop waits for the
-        reset. Codex can tell an account's limits without one (item codex-usage)."""
-        return usage.Probe(False)
+        """Asked of `codex app-server`, which reads the account's limits from OpenAI with no model
+        call, so it costs nothing. One that does not answer - an older Codex, no login, a custom
+        provider - is not back: the loop waits for the reset, and never spends a call on asking."""
+        try:
+            answer = self._rate_limits(program, variables, logdir)
+        except (OSError, subprocess.SubprocessError):
+            answer = None
+        if answer is None:
+            return usage.Probe(False)
+        rate = codex_rate(answer.get("rateLimits"), answer.get("ordinaryUsageAllowed"))
+        return usage.Probe(rate is not None and not usage.blocked(rate), rate)
+
+    def app_server(self, program: str) -> list[str]:
+        return [program, "app-server"]
+
+    def _rate_limits(self, program: str, variables: dict[str, str | None], folder: Path) -> dict | None:
+        """What `account/rateLimits/read` gives: JSON lines on stdin and stdout, the server told who
+        asks first. It ends when its stdin does, and is ended when it takes too long."""
+        folder.mkdir(parents=True, exist_ok=True)
+        process = subprocess.Popen(self.app_server(program), cwd=folder, env=session.build_env(variables), stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **session._popen_options())
+        late = threading.Timer(APP_SERVER_TIMEOUT, _end_tree, [process])
+        late.daemon = True
+        late.start()
+
+        def send(**message) -> None:
+            process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+            process.stdin.flush()
+
+        def answer(to: int) -> dict | None:
+            for line in process.stdout:
+                try:
+                    said = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(said, dict) and said.get("id") == to:
+                    result = said.get("result")
+                    return result if isinstance(result, dict) else None
+            return None
+
+        try:
+            send(id=1, method="initialize", params={"clientInfo": {"name": "agentloop", "version": "1"}})
+            if answer(1) is None:
+                return None
+            send(method="initialized")
+            send(id=2, method="account/rateLimits/read")
+            return answer(2)
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            try:
+                process.wait(APP_SERVER_ENDS)
+            except subprocess.TimeoutExpired:
+                _end_tree(process)
+                process.wait()
+            late.cancel()
+            process.stdout.close()
 
     def find_transcript(self, session_id: str, account: str | None = None) -> Path | None:
         """<home>/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl."""
@@ -1027,17 +1100,167 @@ def _item_error(item: dict) -> str | None:
     return None
 
 
+def _window_key(minutes: Any) -> str:
+    """A window's name in a rate report: Claude's for the two lengths both have, so that limits, the
+    page and the usage line take them alike. A minute or so off is the same window."""
+    length = usage._number(minutes)
+    if not length:
+        return "window"
+    for known, key in ((300, "five_hour"), (10080, "seven_day")):
+        if abs(length - known) <= known / 100:
+            return key
+    length = round(length)
+    if length % 1440 == 0:
+        return f"days_{length // 1440}"
+    return f"hours_{length // 60}" if length % 60 == 0 else f"minutes_{length}"
+
+
+def _snake(given: Any) -> dict:
+    """An object with its keys as the rollout writes them; the app server writes them in camelCase."""
+    if not isinstance(given, dict):
+        return {}
+    return {re.sub("[A-Z]", lambda m: "_" + m.group().lower(), key): value for key, value in given.items()}
+
+
+def codex_rate(limits: Any, allowed: bool | None = None) -> dict | None:
+    """Codex's `rate_limits`, as its rollout or its app server gives them, as the rate report Claude's
+    stream gives (usage.py); None when they say nothing, as for an API key. Which window is which
+    goes by its length, never by its being the primary one. `allowed` is the app server's
+    `ordinaryUsageAllowed`.
+
+    An account with credits goes on past a full window by spending them, which is billed past the
+    plan: that is the extra usage a worker allows or not (item 83ys)."""
+    limits = _snake(limits)
+    windows: dict[str, dict] = {}
+    full: list[tuple[float, str]] = []
+    for which in ("primary", "secondary"):
+        window = _snake(limits.get(which))
+        used = usage._number(window.get("used_percent"))
+        if used is None:
+            continue
+        key = _window_key(window.get("window_minutes") or window.get("window_duration_mins"))
+        resets = usage._number(window.get("resets_at"))
+        windows[key] = {"utilization": used / 100, **({"resetsAt": resets} if resets is not None else {})}
+        if used >= 100:
+            full.append((resets or 0.0, key))
+    reached = limits.get("rate_limit_reached_type")
+    if not windows and not reached:
+        return None
+    credits = _snake(limits.get("credits"))
+    overage = (bool(full) and credits.get("has_credits") is True and not credits.get("unlimited")
+               and reached in (None, "rate_limit_reached"))
+    refused = not overage and (bool(full and not credits.get("unlimited")) or bool(reached) or allowed is False)
+    rate: dict = {"status": "rejected" if refused else "allowed", "isUsingOverage": overage, "unifiedWindows": windows}
+    if full:
+        # With both full, the account is usable again only once the later one resets.
+        resets, rate["rateLimitType"] = max(full)
+        if resets:
+            rate["resetsAt"] = resets
+    return rate
+
+
+class Rollout:
+    """What Codex saves of a session as it runs, its rollout, read on from where it was left: the
+    account's limits, the context, and the tokens, priced by the model that used them.
+
+    It holds the whole session, the runs before a resume too, and is read from its start: each call's
+    tokens then keep the price of the model they were used on, where a triage and its build are on
+    two. The limits are taken only from what this run adds. An agent the session starts has a
+    rollout of its own, which is not read."""
+
+    def __init__(self, find: Callable[[str], Path | None], prices: dict[str, dict] | None = None, resumed: str | None = None):
+        self.spent = Spent()
+        self.context = 0
+        self.rate: dict | None = None
+        self._find, self._prices = find, prices or {}
+        self._path = find(resumed) if resumed else None
+        self._model = ""
+        self._at = 0
+        # Where this run's own lines begin.
+        self._new_from = self._path.stat().st_size if self._path else 0
+        self._total = (0, 0, 0, 0)
+
+    def read(self, name: str) -> bool:
+        """Takes what was added since the last reading; whether the limits it says have changed."""
+        was = self.rate
+        try:
+            self._path = self._path or self._find(name)
+            if self._path is None:
+                return False
+            with self._path.open("rb") as file:
+                file.seek(self._at)
+                for line in file:
+                    if not line.endswith(b"\n"):
+                        # Codex is still writing it.
+                        break
+                    self._line(line, new=self._at >= self._new_from)
+                    self._at += len(line)
+        except OSError:
+            # What it has used is not worth the session: it is read again at the next line.
+            return False
+        return self.rate != was
+
+    def _line(self, line: bytes, new: bool) -> None:
+        # Most lines, and the long ones, are the conversation.
+        if b'"turn_context"' not in line and b'"token_count"' not in line:
+            return
+        try:
+            said = json.loads(line)
+        except ValueError:
+            return
+        payload = said.get("payload") if isinstance(said, dict) else None
+        if not isinstance(payload, dict):
+            return
+        if said.get("type") == "turn_context":
+            self._model = str(payload.get("model") or "")
+        elif said.get("type") == "event_msg" and payload.get("type") == "token_count":
+            info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+            if isinstance(info.get("total_token_usage"), dict):
+                self._used(_tokens(info["total_token_usage"]))
+            if isinstance(info.get("last_token_usage"), dict):
+                self.context = _tokens(info["last_token_usage"])[0]
+            rate = codex_rate(payload.get("rate_limits")) if new else None
+            if rate:
+                self.rate = rate
+
+    def _used(self, total: tuple[int, int, int, int]) -> None:
+        """Adds what was used since the last count. A count is often repeated, which adds nothing."""
+        was = self._total if all(a >= b for a, b in zip(total, self._total)) else (0, 0, 0, 0)
+        self._total = total
+        given, cached, written, output = (a - b for a, b in zip(total, was))
+        fresh = max(0, given - cached)
+        spent = self.spent
+        spent.input += fresh
+        spent.read += cached
+        spent.write += written
+        spent.output += output
+        price = self._prices.get(self._model)
+        if price:
+            spent.cost += (fresh * price["input"] + cached * price["cachedInput"] + output * price["output"]) / 1_000_000
+        else:
+            spent.unpriced += fresh + cached + output
+
+
+def _tokens(used: dict) -> tuple[int, int, int, int]:
+    """Input, the part of it that was cached, what was written to the cache, and output."""
+    return tuple(int(used.get(k) or 0) for k in ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens"))
+
+
 class CodexReader:
     """What a `codex exec --json` stream says, taken one line at a time. Its last message is the
     session's answer, put with how the turn ended into the form of Claude's result event, which the
     loop reads. `marks` is the folder the guard leaves its marks in, when the calls are to be held
-    against them."""
+    against them, and `rollout` what the program saves of the session, for what the stream leaves
+    out."""
 
-    def __init__(self, on_event: Callable[[Event], None] | None = None, marks: Path | None = None, model: str | None = None):
+    def __init__(self, on_event: Callable[[Event], None] | None = None, marks: Path | None = None, model: str | None = None,
+                 rollout: Rollout | None = None):
         # The stream names no model: the one the session was started with, when it was with one.
         self.result = SessionResult(model=model or None)
         self._on_event = on_event or (lambda event: None)
         self._marks = marks
+        self._rollout = rollout
+        self._name = ""
         self._began = time.monotonic()
         self._answer = ""
         self._shown: set[str] = set()
@@ -1057,7 +1280,7 @@ class CodexReader:
             return
         kind = e.get("type")
         if kind == "thread.started":
-            name = str(e.get("thread_id") or "")
+            name = self._name = str(e.get("thread_id") or "")
             self._on_event(Event("session", name))
             model = self.result.model or "of Codex's own choice"
             self._on_event(Event("init", model, data={"model": model, "session_id": name}))
@@ -1065,17 +1288,19 @@ class CodexReader:
             item = e.get("item")
             if isinstance(item, dict):
                 self._item(item, done=kind == "item.completed")
+                # The limits as the session works, for the page and for ending it at extra usage its
+                # worker does not allow. Not at a message or a turn's end: it may be over by then,
+                # and one ended there would be run again for nothing.
+                if item.get("type") != "agent_message" and self._limits():
+                    self._on_event(Event("rate", data=self.result.rate))
         elif kind == "error":
             self._on_event(Event("tool_error", _first_line(str(e.get("message") or "")), data=e))
         elif kind == "turn.completed":
-            # What the whole session has used, its turns before a resume included.
-            used = e.get("usage") or {}
-            cached = int(used.get("cached_input_tokens") or 0)
-            spent = self.result.spent
-            spent.input = max(0, int(used.get("input_tokens") or 0) - cached)
-            spent.read = cached
-            spent.write = int(used.get("cache_write_input_tokens") or 0)
-            spent.output = int(used.get("output_tokens") or 0)
+            # What the whole session has used, its turns before a resume included. The rollout
+            # says the same and what it cost (`finish`): this stands when there is none to read.
+            given, cached, written, output = _tokens(e.get("usage") or {})
+            fresh = max(0, given - cached)
+            self.result.spent = Spent(0.0, fresh, cached, written, output, unpriced=fresh + cached + output)
             self.result.turns += 1
             self._ended("success", self._answer)
         elif kind == "turn.failed":
@@ -1083,6 +1308,23 @@ class CodexReader:
             said = error.get("message") if isinstance(error, dict) else error
             self.result.turns += 1
             self._ended("error_during_execution", str(said or "the turn failed"), is_error=True)
+
+    def _limits(self) -> bool:
+        """Reads on in the rollout; whether it says the limits have changed."""
+        if self._rollout is None or not self._name or not self._rollout.read(self._name):
+            return False
+        self.result.rate = self._rollout.rate
+        return True
+
+    def finish(self) -> None:
+        """The rollout to its end, and what it adds up to. One stopped by a limit has used tokens
+        too, of which its stream says nothing."""
+        self._limits()
+        if self._rollout is None:
+            return
+        self.result.context = self._rollout.context
+        if self._rollout.spent != Spent():
+            self.result.spent = self._rollout.spent
 
     def _item(self, item: dict, done: bool) -> None:
         kind, name = item.get("type"), str(item.get("id"))
@@ -1159,15 +1401,20 @@ def _run_ended(argv: list[str], env: dict[str, str], timeout: float, stderr: int
         stdout, _ = process.communicate(timeout=timeout)
         return stdout
     except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
-        else:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        _end_tree(process)
         process.communicate()
         raise
+
+
+def _end_tree(process: subprocess.Popen) -> None:
+    """Ends a process started in a group of its own, with everything it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def _same_folder(a: Path, b: Path) -> bool:

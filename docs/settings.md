@@ -420,6 +420,7 @@ folder on the server, as `tracker.py projects` lists them.
 | `codex` | on a Codex worker, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on a Claude worker | |
 | `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's; what one leaves out is theirs | |
 | `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null` | `Server`, `KeyFile` |
+| `prices` | on a Codex worker, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. See "A Codex worker" below. Refused on a Claude worker, whose sessions say their cost | |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
 | `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
 | `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself. A Codex worker takes only `apiKey` | |
@@ -458,7 +459,7 @@ paid extra usage", unticked by default. Without it:
 no session runs while it is paused, so a reset done on the Claude account is not seen until that
 report's window resets - a restart reads the same file. **Check usage now**, on a paused loop's row
 and on the card of a worker past a limit (`POST /api/workers/<name>/check-usage`), or
-`agentloop check-usage <worker>`, asks the account once - one short haiku reply - and keeps its
+`agentloop check-usage <worker>`, asks the account once - one short haiku reply, or on Codex no model call at all - and keeps its
 report as the worker's last; the paused loops read it within seconds and go on if it is past none
 of its limits. It runs only when asked: if the account is still on extra usage, that one reply is
 billed. The command exits 0 when the worker is past none of its limits, 1 otherwise.
@@ -510,7 +511,18 @@ CLI. Add one on the page, choosing Codex, or with `agentloop accounts add <folde
 - **Found:** `~/.codex` is offered to be added when it holds a login and no worker is on it.
 - **`auto` never picks one** (see "The auto worker"). Choose it by name, for a loop or a run.
 - Two workers on one Codex folder are one account, as on one Claude folder.
-- Its sessions' usage and limits are not read yet (item `codex-usage`).
+- **Usage and limits** (item `codex-usage`) are read from the file Codex saves each session in, as
+  it runs, and shown, paused at and waited out as a Claude worker's. Windows are told by their
+  length: 5 hours is `five_hour`, 7 days is `seven_day`, another is named by its own (`days_30`).
+  Asking whether a limit has lifted, and **Check usage now**, go to `codex app-server`, which makes
+  no model call. If it does not answer, the loop waits for the reset time.
+- **Credits** bought for the account are its extra usage: once a window is full, Codex goes on by
+  spending them, and a worker without `extraUsage` ends the session and waits for the reset.
+- **Cost.** Codex says how many tokens a session used, not what they cost. With `prices`, the cost
+  is worked out for the model each call ran on. Tokens of a model with no price are shown as
+  tokens, and their cost is recorded as 0. On a ChatGPT plan such a cost is what the tokens would
+  have come to, not a bill. Agents a session starts are not counted.
+- On an API key it has no windows, as a Claude worker on one.
 
 What guards its sessions is under "A Codex session's guard".
 

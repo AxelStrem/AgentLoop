@@ -22,6 +22,8 @@ Differences from the script, each deliberate:
   nothing like it; its `Test-WeekUsed`, which stopped the loop at a share of the week, is retired.
 - Extra usage, billed past the plan (item 83ys), is a limit of every worker unless its
   `extraUsage` allows it, and no approval lifts it: `over_limit` honours none for it.
+- Codex's limits (item codex-usage) are put in the shape of Claude's report by its engine
+  (`engine.codex_rate`), so nothing here knows which program gave one.
 - Nothing here was tried on macOS or Linux: this machine is Windows.
 """
 

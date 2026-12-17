@@ -125,6 +125,8 @@ class LoopStatus:
     error: str | None = None
     # Set when the project is being worked by something else: another loop on it, or the script.
     busy: str | None = None
+    # The tokens its cost leaves out, no price being set for their model (item codex-usage).
+    unpriced: int = 0
     # The Overseer account its key signs in as, once an item mentions one, and the items held for
     # other accounts by their mentions, as {handle, bots, names}: usernames, and the display names
     # the page shows them by (item assign-bot).
@@ -161,8 +163,10 @@ class LoopStatus:
             parts.append(f"{self.kind} {self.item}")
         if self.until:
             parts.append(f"until {self.until}")
-        if self.alive or self.cost:
+        if self.cost or (self.alive and not self.unpriced):
             parts.append(f"${self.cost:.2f}")
+        if self.unpriced:
+            parts.append(f"{round(self.unpriced / 1000)}k tokens" if self.unpriced >= 1000 else f"{self.unpriced} tokens")
         if self.state == "failed" and self.error:
             parts.append(self.error)
         if self.busy:

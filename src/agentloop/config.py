@@ -529,6 +529,9 @@ class Worker:
     # Its own model, effort or both for the routes it names, laid over the loop's (item
     # codex-worker): {"high": {"model": ..., "effort": ...}}.
     routes: dict = field(default_factory=dict)
+    # On Codex, what each model's tokens cost, in dollars per million (item codex-usage):
+    # {"gpt-x": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}. Codex says only the tokens.
+    prices: dict = field(default_factory=dict)
 
     @property
     def enforced_limits(self) -> dict | None:
@@ -746,6 +749,27 @@ def _worker_routes(where: str, at: str, raw: Any) -> dict:
     return routes
 
 
+def _prices(where: str, at: str, raw: Any, its_engine: str) -> dict:
+    """A worker's `prices`: for each model it names, all three, since a cost made of two of them
+    would be a wrong one."""
+    if raw is None:
+        return {}
+    if its_engine != "codex":
+        raise ConfigError(where, at, "this worker runs on Claude, which says what its sessions cost: prices are a Codex worker's")
+    each = '{"input": 1.0, "cachedInput": 0.1, "output": 8.0}, dollars per million tokens'
+    if not isinstance(raw, dict):
+        raise ConfigError(where, at, f"null, or for each model {each}")
+    prices = {}
+    for model, price in raw.items():
+        if not isinstance(price, dict) or set(price) != {"input", "cachedInput", "output"}:
+            raise ConfigError(where, f"{at}.{model}", each)
+        for key, value in price.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < float("inf"):
+                raise ConfigError(where, f"{at}.{model}.{key}", "dollars per million tokens, 0 or more")
+        prices[model] = {key: float(value) for key, value in price.items()}
+    return prices
+
+
 def parse_settings(raw: dict, path: Path) -> Settings:
     where = path.name
     _check_format(where, raw)
@@ -812,7 +836,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
         if not isinstance(assigned_only, bool):
             raise ConfigError(where, f"{at}.assignedOnly", "true for its loops to take only the items assigned to its account; false or absent for those for no one too")
         workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage, assigned_only,
-                              its_engine, codex, _worker_routes(where, f"{at}.routes", w.get("routes"))))
+                              its_engine, codex, _worker_routes(where, f"{at}.routes", w.get("routes")),
+                              _prices(where, f"{at}.prices", w.get("prices"), its_engine)))
 
     # Each loop's own keys checked first, then each copy filled in from the loop it is like, which
     # may come after it in the file.

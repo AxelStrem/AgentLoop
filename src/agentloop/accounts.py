@@ -220,8 +220,8 @@ def check_usage(worker: config.Worker, setting: str | None = None) -> CheckedUsa
     gives as the worker's last (item zxwv). Its loops pause on the last report a session gave, and
     no session runs while they are paused, so a usage reset done on the account is seen only once
     the old report's window resets; this is what lets them see it sooner. Run only when a person
-    asks: on extra usage the probe's one short reply is billed past the plan, which is why no loop
-    runs it by itself (item 83ys). A report still past a limit is kept too, for its reset time is
+    asks: on extra usage Claude's probe, one short reply, is billed past the plan, which is why no
+    loop runs it by itself (item 83ys); Codex's makes no model call. A report still past a limit is kept too, for its reset time is
     the fresh one. `setting` is the program as the machine settings name it, as a loop finds it.
 
     A ValueError for a worker on an API key, or one whose sign-in variable is not set (naming the

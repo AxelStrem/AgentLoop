@@ -4,8 +4,13 @@ puts each call before the hook the profile names, in the shell Codex runs one in
 stream codex-cli 0.178.0 wrote when it was tried.
 
 A run is a list of steps: ["shell", command], ["mcp", server, tool, arguments], ["say", text],
-["fail", message], or ["unhooked", command], a command whose hook Codex did not run. One that ends
-in no failure ends with its turn completed."""
+["fail", message], ["unhooked", command], a command whose hook Codex did not run, or ["limits",
+rate_limits], what the rollout says of the account's limits from there on. One that ends in no
+failure ends with its turn completed. Its rollout holds the lines of a real one that are read (item
+codex-usage), its model the one named with `-m`, else `made-up`.
+
+As `codex app-server` it answers `account/rateLimits/read` with the first of the script's `asked`,
+the last of them again and again, and with an error when there is none."""
 import json
 import os
 import subprocess
@@ -28,8 +33,29 @@ def hooked(profile: dict, tool: str, given: dict) -> bool:
     return done.returncode != 2
 
 
+def app_server() -> int:
+    script = Path(os.environ["FAKE_CODEX"])
+    for line in sys.stdin:
+        given = json.loads(line)
+        if given["method"] == "initialize":
+            say(id=given["id"], result={"userAgent": "fake"})
+            say(method="remoteControl/status/changed", params={"status": "disabled"})
+        elif given["method"] == "account/rateLimits/read":
+            runs = json.loads(script.read_text())
+            asked = runs.get("asked") or []
+            if asked:
+                say(id=given["id"], result=asked[0])
+                runs["asked"] = asked[1:] or asked
+                script.write_text(json.dumps(runs))
+            else:
+                say(id=given["id"], error={"code": -32600, "message": "codex account authentication required to read rate limits"})
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
+    if argv == ["app-server"]:
+        return app_server()
     prompt = sys.stdin.read()
     home = Path(os.environ["CODEX_HOME"])
     profile = tomllib.loads((home / f"{argv[argv.index('-p') + 1]}.config.toml").read_text(encoding="utf-8"))
@@ -43,8 +69,20 @@ def main() -> int:
     if saved is None:
         saved = home / "sessions" / "2026" / "12" / "17" / f"rollout-2026-12-17T10-00-00-{name}.jsonl"
         saved.parent.mkdir(parents=True, exist_ok=True)
-    with saved.open("a") as rollout:
-        rollout.write("{}\n")
+    limits = None
+
+    def save(kind: str, **payload) -> None:
+        with saved.open("a") as rollout:
+            rollout.write(json.dumps({"timestamp": "2026-12-17T10:00:00.000Z", "type": kind, "payload": payload}) + "\n")
+
+    def count() -> None:
+        turns = runs.get("turns", 0)
+        used = lambda n: {"input_tokens": 100 * n, "cached_input_tokens": 40 * n, "cache_write_input_tokens": 0,  # noqa: E731
+                          "output_tokens": 10 * n, "reasoning_output_tokens": 0, "total_tokens": 110 * n}
+        info = {"total_token_usage": used(turns), "last_token_usage": used(1), "model_context_window": 258400} if turns else None
+        save("event_msg", type="token_count", info=info, rate_limits=limits)
+
+    save("turn_context", model=argv[argv.index("-m") + 1] if "-m" in argv else "made-up", effort="high")
 
     say(type="thread.started", thread_id=name)
     say(type="item.completed", item={"id": "item_0", "type": "error", "severity": "warning", "message": "hooks run without review"})
@@ -56,6 +94,9 @@ def main() -> int:
             say(type="item.completed", item={**item, "type": "agent_message", "text": rest[0]})
         elif kind == "fail":
             failed = rest[0]
+        elif kind == "limits":
+            limits = rest[0]
+            count()
         elif kind == "mcp":
             server, tool, given = rest
             if hooked(profile, f"mcp__{server}__{tool}", given):
@@ -71,6 +112,7 @@ def main() -> int:
     # What a turn says it used is the whole session's, so it grows with each run that ends well.
     if failed is None:
         runs["turns"] = runs.get("turns", 0) + 1
+    count()
     script.write_text(json.dumps(runs))
     if failed is not None:
         say(type="turn.failed", error={"message": failed})

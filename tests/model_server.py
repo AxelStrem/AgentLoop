@@ -21,6 +21,8 @@ class ModelServer:
 
     def __init__(self, *answers: list[dict]):
         self.answers, self.asked = list(answers), []
+        # Sent with each answer besides its own.
+        self.headers: dict[str, str] = {}
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -44,6 +46,8 @@ class ModelServer:
                 body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+                for header, value in outer.headers.items():
+                    self.send_header(header, value)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
