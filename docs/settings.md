@@ -417,6 +417,7 @@ folder on the server, as `tracker.py projects` lists them.
 | `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account | `Account` |
 | `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null` | `Server`, `KeyFile` |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
+| `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
 | `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself | |
 | `limits` | absent or `null` for none, or the share of each usage window its loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window claude's reports name may be given. `overage`, the extra usage, need not be given: `extraUsage` says whether it is allowed. Settings that still give it `0` load as before. See "A worker's limits" below | |
 | `extraUsage` | absent or `false` (the default): its sessions use no extra usage, billed past the plan's allowance. `true` lets them, as far as the Claude account allows. See "Extra usage" below | |
@@ -460,6 +461,23 @@ billed. The command exits 0 when the worker is past none of its limits, 1 otherw
 
 The report comes with the call that used extra usage, so that one call may be billed. The only
 guarantee that nothing is, is to turn extra usage off in the Claude account's own settings.
+
+**Only the assigned items** (item `assigned-only`): the loops of a worker with `assignedOnly: true`
+take only the items for the account its key signs in as, by their `for` column or a mention, as
+"Items for one bot" above says. The page's worker **Edit** has it as "assigned items only". For them:
+- An item for no one is held: `tracker.py next --assigned-only` does not offer it, also when a
+  session asks to go on to it (`NEXT:`), `queue --assigned-only` lists it as for `no one`, and
+  `claim --assigned-only` refuses one that is for no one by the time it is claimed.
+- Quick-add requests and voice messages are left to other loops, since neither is assigned to
+  anyone, whatever `transcribe` says. An item assigned to the account with a voice message still
+  to be transcribed waits until another loop has done it. A loop set to `transcribeOnly` takes no
+  item, and transcribes as before.
+- With nothing assigned that is free to take, the loop waits or ends as on an empty queue, and its
+  row and output say that this is why.
+- An `auto` loop picks only among workers with the same `assignedOnly` as the worker it reaches its
+  tracker as.
+
+A loop already running on the worker follows a change at its next start, as with `manager`.
 
 `claude: null` means no `CLAUDE_CONFIG_DIR` in the session's environment at all, not one naming
 `~/.claude`: given one, `claude` keeps its state inside it and starts as if new (the script's
@@ -512,7 +530,8 @@ transcript. Choosing a worker by hand is still there: `auto` is one more choice 
 
 The workers it may pick are those that reach its tracker with the same server and key file - the
 loop's own `overseer`, else the default worker's (the first with a server, if the default has
-none) - and whose sign-in is there: a `signIn` variable set, or a `claude` folder that exists. The
+none) - whose `assignedOnly` is the same as that worker's, and whose sign-in is there: a `signIn`
+variable set, or a `claude` folder that exists. The
 bot the claims are made as is so the same whichever it picks. Two workers on one Claude folder are
 one account, judged on the newest usage report either kept.
 

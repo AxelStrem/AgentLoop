@@ -852,6 +852,7 @@ class Handler(BaseHTTPRequestHandler):
                 "claude": worker.claude,
                 "overseer": worker.overseer,
                 "manager": worker.manager,
+                "assignedOnly": worker.assigned_only,
                 "default": default is not None and worker.name == default.name,
                 "login": {**said, "line": accounts.Login(**said).line()},
                 # How it signs in, naming a secret's variable and never the secret.

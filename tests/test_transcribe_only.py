@@ -46,6 +46,7 @@ def bare_run(tmp_path: Path, answers, clock=None, **settings) -> loop.Run:
     """A Run with only what _transcribe_only reads. `answers` is what each `next` says, the last
     again once they run out; each `transcribe` is recorded and writes a transcript."""
     run = object.__new__(loop.Run)
+    run.worker = SimpleNamespace(assigned_only=False)
     folder = tmp_path / "loop"
     folder.mkdir()
     run.project = "proj"

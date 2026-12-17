@@ -2,6 +2,7 @@
 voice102): the build a triage goes on to in the same session, and the item a session goes on to.
 Driven on a bare Run whose tracker calls are stubbed, as test_transcribe_only drives its wait."""
 from pathlib import Path
+from types import SimpleNamespace
 
 from agentloop import colours, config, loop
 
@@ -13,6 +14,7 @@ def bare_run(tmp_path: Path, answers, engine="whisper") -> loop.Run:
     says, the last again once they run out; each `next`'s arguments and each `transcribe` are
     recorded, and each session too."""
     run = object.__new__(loop.Run)
+    run.worker = SimpleNamespace(assigned_only=False)
     folder = tmp_path / "loop"
     folder.mkdir()
     run.loop_dir = folder

@@ -135,6 +135,10 @@ class LoopStatus:
     # be transcribed was not.
     transcribe: bool | None = None
     transcribeOnly: bool = False
+    # Whether it takes only the items for its account (item assigned-only), and how many items for
+    # no one it left to other loops at its last look.
+    assignedOnly: bool = False
+    unassigned: int = 0
     unheard: int = 0
     voiceProblem: str | None = None
     # Files left uncommitted, changed before a session and again (item leftfiles), as {repo, path,

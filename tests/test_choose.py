@@ -150,6 +150,15 @@ def test_only_workers_that_reach_the_tracker_as_it_does_and_can_sign_in(home, mo
     assert [w.name for w in choose.candidates(s, a_loop(overseer=reach(home)))] == ["w1", "other", "none"]
 
 
+def test_only_workers_that_take_the_same_items_as_the_base_worker(home):
+    f = folders(home, "c1", "c2", "c3")
+    mine = worker("mine", claude=f["c1"], overseer=reach(home), assigned_only=True)
+    any_ = worker("any", claude=f["c2"], overseer=reach(home))
+    too = worker("too", claude=f["c3"], overseer=reach(home), assigned_only=True)
+    assert [w.name for w in choose.candidates(settings_of(home, mine, any_, too), a_loop())] == ["mine", "too"]
+    assert [w.name for w in choose.candidates(settings_of(home, any_, mine, too), a_loop())] == ["any"]
+
+
 def test_an_account_another_loop_works_this_tracker_with_is_left_out_unless_it_is_the_only_free_one(home):
     f = folders(home, "c1", "c2")
     s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))

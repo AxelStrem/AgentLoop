@@ -60,6 +60,10 @@ Differences from the script, each deliberate:
 - A worker may have a manager, an Overseer username: its loops then take that user's items first,
   before those flagged first, through `tracker.py next --owner` (item manager-first). The script
   has no manager.
+- A worker may take only the items for its own account, `assignedOnly` (item assigned-only): its
+  loops pass `--assigned-only` to `tracker.py next` and `claim`, and leave the items for no one,
+  the quick-add requests and the voice messages to other loops (`assigned_only`). An item named by
+  hand, `--dry --item`, is not held to it. The script takes any item.
 - With the run setting `push` on, each session's clones are pulled before it and its commit pushed
   after it (item git-sync, sync.py); the script never pushes. A push whose replay conflicts resumes
   the session with a prompt of its own, `merge`, and the loop stops if it is not resolved, saying
@@ -847,21 +851,24 @@ class Run:
 
     def read_next(self, *args: str) -> dict | None:
         """`tracker.py next`: the item to take, or the signal. A worker with a manager asks for that
-        user's items first; every `next` goes through here so that the three cannot differ."""
-        owner = ("--owner", self.worker.manager) if self.worker.manager else ()
-        answer = self.read_tracker("next", *args, *owner)
+        user's items first, and one that takes only its account's items for those alone; every `next`
+        goes through here so that the three cannot differ."""
+        rules = (*(("--owner", self.worker.manager) if self.worker.manager else ()),
+                 *(("--assigned-only",) if self.assigned_only() else ()))
+        answer = self.read_tracker("next", *args, *rules)
         # A question answered by a click in the asking comment frees its item, which may be the
         # one to take: asked again once their flags are off (item md-controls-agents). A dry run
         # writes nothing.
         if answer is not None and self.status and self.lift_answered(answer.get("answered") or []):
-            answer = self.read_tracker("next", *args, *owner) or answer
+            answer = self.read_tracker("next", *args, *rules) or answer
         # The account the loop signs in as, and the items held for other accounts by a mention
         # (item assign-bot), for the page to warn about a bot no loop here runs. Each answer
         # replaces the last, so a mention taken back clears the warning. A dry run, whose status a run never
         # began, writes none.
         if answer is not None and self.status:
             self._status(account=answer.get("me"), others=answer.get("others") or [],
-                         unheard=len(answer.get("unheard") or []))
+                         unheard=len(answer.get("unheard") or []), assignedOnly=self.assigned_only(),
+                         unassigned=len(answer.get("unassigned") or []))
         return answer
 
     def lift_answered(self, handles: list[str]) -> bool:
@@ -900,10 +907,12 @@ class Run:
         page to show: True when it is, False when another loop has it already or it is for another
         account (item for-col) - `refused` saying which - None when tracker.py could not say.
         `hold_only` only holds it against other loops, whoever it is for, and does not make it
-        this account's: what transcribing it takes (item voice-tweaks)."""
+        this account's: what transcribing it takes (item voice-tweaks). A worker that takes only
+        its account's items is refused one for no one by now too (item assigned-only)."""
         self.refused = ""
         said = self.read_tracker("claim", handle, *(("--worker", worker) if worker else ()),
-                                 *(("--hold-only",) if hold_only else ()))
+                                 *(("--hold-only",) if hold_only else ()),
+                                 *(("--assigned-only",) if self.assigned_only() else ()))
         if not said:
             return None
         if not said.get("claimed"):
@@ -1402,7 +1411,7 @@ class Run:
             return False
         if not held:
             self.taken = item["handle"]
-            self.say(f"  {item['handle']}: {self.refused or 'another loop is working on it'} - left to it.", "DarkYellow")
+            self.say(f"  {item['handle']}: {f'{self.refused} - left alone' if self.refused else 'another loop is working on it - left to it'}.", "DarkYellow")
             return True
         self._status(item=item["handle"], title=item.get("title"), kind=kind, session=session_id)
         # Kept until the commit, for the next start to take up again if the run is cut off first.
@@ -1710,8 +1719,15 @@ class Run:
 
     # Voice messages (item voice-loop). The script has none.
 
+    def assigned_only(self) -> bool:
+        """Whether this loop takes only the items for its worker's account (item assigned-only). One
+        that only transcribes takes no item, and is asked to transcribe: it goes on as it is."""
+        return self.worker.assigned_only and not self.transcribe_only()
+
     def transcribing(self) -> bool:
-        return str((self._s("transcribe") or {}).get("engine") or "off") != "off"
+        # A voice message is assigned to no one: a loop that takes only what is assigned to its
+        # account leaves them to the others.
+        return not self.assigned_only() and str((self._s("transcribe") or {}).get("engine") or "off") != "off"
 
     def transcribe_only(self) -> bool:
         """Whether this loop only transcribes (item transcribe-only)."""
@@ -1729,8 +1745,11 @@ class Run:
         """next's answer, once the voice messages of the items it names as unheard are transcribed
         - asked again after them, with the same `args`, so that the items they held are free to
         take. With transcription off they stay held, for a loop that transcribes. An item whose
-        transcription failed is not tried again this run. A round that wrote nothing ends it: what
-        is left cannot be heard now."""
+        transcription failed is not tried again this run. A loop that takes only its account's items
+        files no request and hears nothing, as neither is assigned to anyone. A round that wrote
+        nothing ends it: what is left cannot be heard now."""
+        if self.assigned_only():
+            return answer
         # A quick-add request is filed first, one a look: what it files may be the item to take.
         waiting = [a for a in (answer or {}).get("inbox") or [] if a not in self.inbox_failed and a not in self.inbox_left]
         if waiting and self.status and not self._killed() and self.quick_add():
@@ -2246,7 +2265,8 @@ class Run:
             self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, auto=self.auto, state="running", pid=os.getpid(),
                          started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0,
                          usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
-                         transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(), unheard=0, voiceProblem=None, quickAddProblem=None,
+                         transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
+                         assignedOnly=self.assigned_only(), unassigned=0, unheard=0, voiceProblem=None, quickAddProblem=None,
                          leftFiles=None, heldFor=None)
             code = 1
             error = None
@@ -2364,6 +2384,10 @@ class Run:
                     break
                 if item.get("signal"):
                     self.say(item["signal"], "Green")
+                    if self.assigned_only():
+                        left = len(item.get("unassigned") or [])
+                        self.say(f" {self.worker.name} takes only the items assigned to its account, {item.get('me')}, and none is free to take"
+                                 + (f"; {left} for no one {'is' if left == 1 else 'are'} left to other loops." if left else "."), "Cyan")
                     if not self._auto_start():
                         self.ended_by = "empty"
                         break

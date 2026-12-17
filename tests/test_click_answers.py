@@ -15,7 +15,7 @@ def bare_run(tmp_path: Path, answers: dict, status=True) -> loop.Run:
     run.lines = []
     run.out = run.lines.append
     run.paint = colours.plain
-    run.worker = SimpleNamespace(manager=None)
+    run.worker = SimpleNamespace(manager=None, assigned_only=False)
     run.status = {"state": "running"} if status else {}
     run.answer_failed = set()
     run.asked = []

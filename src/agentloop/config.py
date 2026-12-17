@@ -519,6 +519,9 @@ class Worker:
     # 83ys). False by default: a loop pauses, or ends the session at work, once a report says extra
     # usage is being used, and no approval on the page lets it go on.
     extra_usage: bool = False
+    # Whether its loops take only the items for the account its key signs in as, by their `for`
+    # column or a mention, and leave those for no one to other loops (item assigned-only).
+    assigned_only: bool = False
 
     @property
     def enforced_limits(self) -> dict | None:
@@ -757,7 +760,12 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             extra_usage = False
         if not isinstance(extra_usage, bool):
             raise ConfigError(where, f"{at}.extraUsage", "true to let its sessions use extra usage, billed past the plan; false or absent for none")
-        workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage))
+        assigned_only = w.get("assignedOnly", False)
+        if assigned_only is None:
+            assigned_only = False
+        if not isinstance(assigned_only, bool):
+            raise ConfigError(where, f"{at}.assignedOnly", "true for its loops to take only the items assigned to its account; false or absent for those for no one too")
+        workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage, assigned_only))
 
     # Each loop's own keys checked first, then each copy filled in from the loop it is like, which
     # may come after it in the file.

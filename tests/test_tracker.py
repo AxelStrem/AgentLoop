@@ -159,7 +159,7 @@ def test_voice_is_heard_on_a_manual_item_but_not_an_asked_or_testing_one(capsys)
     assert sorted(f["handle"] for _, f in q.unheard) == ["manual", "plain"]
     assert {"asked", "both"} <= {f["handle"] for _, f in q.held}
     assert "tried" not in {f["handle"] for _, f in q.free + q.held + q.claimed}
-    tracker.next_item(t, Namespace(owner=None, prefer=None))
+    tracker.next_item(t, Namespace(owner=None, prefer=None, assigned_only=False))
     assert sorted(json.loads(capsys.readouterr().out)["unheard"]) == ["manual", "plain"]
 
 
@@ -445,7 +445,7 @@ def test_answered_lifts_the_flag_and_says_so(capsys):
                    _asked("q4", CHOSEN, flags="auto"),                             # not asked at all
                    _asked("q5", "- [x] Box <@owner>", "A later note, no controls."))  # not the last
     t = tracker.Tracker(DOC, server)
-    tracker.next_item(t, Namespace(owner=None, prefer=None))
+    tracker.next_item(t, Namespace(owner=None, prefer=None, assigned_only=False))
     assert json.loads(capsys.readouterr().out)["answered"] == ["q1"]
     tracker.answered(tracker.Tracker(DOC, server), Namespace(handles=[]))
     assert json.loads(capsys.readouterr().out) == {"lifted": ["q1"]}

@@ -317,12 +317,18 @@ function renderLoops() {
     if (onlyTranscribes) {
       stateCell.push(h("span", { class: "chip", title: "Only transcribes voice messages, for this project's other loops, and never takes an item into work", text: "transcribe only" }));
     }
+    // A worker that takes only its account's items (item assigned-only): why its loop has nothing to do.
+    if (s.assignedOnly && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
+      stateCell.push(h("span", { class: "sub",
+        text: `no item assigned to its account${s.account ? `, ${s.account},` : ""} is free to take${s.unassigned ? `; ${s.unassigned} for no one left to other loops` : ""}` }));
+    }
     if (s.unheard) {
       const off = s.transcribe === false;
       stateCell.push(h("span", { class: "chip",
-        title: off ? "Set transcribe on this loop, or run one that has it, to have them transcribed"
+        title: s.assignedOnly ? "Its worker takes only the items assigned to its account: another loop transcribes them"
+          : off ? "Set transcribe on this loop, or run one that has it, to have them transcribed"
           : onlyTranscribes ? "This loop transcribes them, for the project's other loops to take" : "Transcribed before this loop takes its next item",
-        text: `${s.unheard === 1 ? "1 item waits for its voice messages" : s.unheard + " items wait for their voice messages"} to be transcribed${off ? " - transcription is off on this loop" : ""}` }));
+        text: `${s.unheard === 1 ? "1 item waits for its voice messages" : s.unheard + " items wait for their voice messages"} to be transcribed${s.assignedOnly ? " by another loop" : off ? " - transcription is off on this loop" : ""}` }));
     }
     // Files changed before a session and again by it, left uncommitted (item leftfiles): named
     // here, and once one has been left too long the loop takes no item until they are committed
@@ -1562,6 +1568,7 @@ function drawWorkers() {
       h("div", { class: "usage c-darkcyan mono", "data-worker": worker.name, text: usageText(said && said.usage) }),
       limitCard(worker, said && said.usage),
       worker.manager ? h("div", { class: "sub" }, "manager ", h("span", { class: "mono", text: worker.manager }), ": its loops take their items first") : null,
+      worker.assignedOnly ? h("div", { class: "sub", text: "its loops take only the items assigned to its account" }) : null,
       worker.overseer ? h("div", { class: "sub" }, "server ", h("span", { class: "mono", text: overseer.server || "" }),
         ", key file ", h("span", { class: "mono", text: overseer.keyFile || "" }))
         : stranded.length ? h("div", { class: "problem", text: `no server: ${stranded.join(", ")} ${stranded.length === 1 ? "reaches its tracker" : "reach their trackers"} through this worker, and cannot run` })
@@ -1679,6 +1686,7 @@ function editWorker(name) {
   const server = h("input", { value: (worker.overseer || {}).server || "", placeholder: "https://..." });
   const keyFile = h("input", { value: (worker.overseer || {}).keyFile || "", placeholder: "~/.overseer/agent.key" });
   const manager = h("input", { value: worker.manager || "", placeholder: "empty for none" });
+  const assignedOnly = h("input", { type: "checkbox", checked: worker.assignedOnly === true });
   // How it signs in to Claude: the folder's login, or a token or key from an environment variable
   // named here - the variable, never the secret.
   const signKind = worker.signIn ? Object.keys(worker.signIn)[0] : "";
@@ -1711,6 +1719,8 @@ function editWorker(name) {
     field("paste a key", "Or paste the key itself: it is checked with the server, kept in a file only you can read, and its path goes above.",
       pasteKey(keyFile, () => ({ server: server.value.trim() })), "key"),
     field("manager", "The Overseer username whose items this worker's loops take first; empty for none.", manager, "manager"),
+    field("assigned items only", "Its loops take only the items for the account its key signs in as, by their for column or a mention. Items for no one, quick-add requests and voice messages are left to other loops.",
+      h("label", { class: "group" }, assignedOnly, "take only items assigned to its account"), "assignedOnly"),
     field("signs in with", "How its sessions sign in to Claude. A token or key is read from an environment variable where agentloop runs, as in a container.", signIn, "signIn"),
     field("variable", "The name of the environment variable holding the token or key: never the secret itself.", signVariable, "signIn"),
     ...limitInputs.map(([key, label, input]) => field(`${label} limit`,
@@ -1725,6 +1735,8 @@ function editWorker(name) {
       w.claude = claude.value.trim() || null;
       w.overseer = hasServer.checked ? { server: server.value.trim(), keyFile: keyFile.value.trim() } : null;
       w.manager = manager.value.trim() || null;
+      if (assignedOnly.checked) w.assignedOnly = true;
+      else delete w.assignedOnly;
       if (signIn.value) w.signIn = { [signIn.value]: signVariable.value.trim() };
       else delete w.signIn;
       const set = {};

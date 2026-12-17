@@ -361,7 +361,8 @@ def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
     run.project_env = {}
     run.on_start = None
     run.project_def = SimpleNamespace(description="A project for tests.")
-    run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login", extra_usage=False)
+    run.worker = SimpleNamespace(name="acct", claude=None, sign_in=None, sign_in_kind="login", extra_usage=False,
+                                 assigned_only=False)
     run.prompts = []
     answers = {**FILING, **(filing or {})}
 

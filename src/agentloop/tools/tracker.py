@@ -1,22 +1,26 @@
 """Read and edit a project tracker the way AUTOTASK.md asks, without breaking the file.
 
-    python tracker.py queue [--owner <name>]   what is free to take, in order, and the signals
-    python tracker.py next [--prefer <handle>] [--owner <name>]
+    python tracker.py queue [--owner <name>] [--assigned-only]
+                                               what is free to take, in order, and the signals
+    python tracker.py next [--prefer <handle>] [--owner <name>] [--assigned-only]
                                                the first of those, or the signal, as JSON - or the
                                                item preferred, if it is free to take; with --owner,
                                                that user's items come before everything flagged first;
                                                an item for an account - its `for` column, else
                                                one it mentions (@<name>) in its title, or at the
                                                end of its last comment not by a loop - is only
-                                               for the loops signed in as that account
-    python tracker.py claim <handle> [--worker <name>] [--hold-only]
+                                               for the loops signed in as that account; with
+                                               --assigned-only, only such items are offered, and
+                                               one for no one is held
+    python tracker.py claim <handle> [--worker <name>] [--hold-only] [--assigned-only]
                                                mark an item as an agent loop's to work - refused
                                                if another loop has it, or it is for another
                                                account - as JSON, with the name of the agent at
                                                it for the page to show; an item for no one
                                                becomes the loop's account's. --hold-only marks
                                                it as being worked and nothing more, whoever it
-                                               is for: what a loop transcribing it does
+                                               is for: what a loop transcribing it does.
+                                               --assigned-only refuses an item for no one
     python tracker.py release <handle>         let go of it again
     python tracker.py finish [<handle>]        finish an item at testing nobody is to check
                                                first - not flagged review, manual or asked - or
@@ -1091,12 +1095,15 @@ class Queue:
     some item has an assignee, or holds an @ where a mention would count; `names` gives each username's plain display
     name, for saying who an item is held for.
 
+    With `assigned_only`, for a worker that takes only the items for its own account (item
+    assigned-only), one for no one is held too, in `unassigned`, and `me` is always asked.
+
     An item with a sound in its conversation marked for transcription (REQUESTED) is none of these
     either, whoever it is for and flagged manual or not: it is `unheard`, held until a loop has
     written the transcript under the sound. One flagged asked stays `held`, and one at testing,
     later or parts is not in the queue at all: their sounds wait until the item is back."""
 
-    def __init__(self, t, owner=None):
+    def __init__(self, t, owner=None, assigned_only=False):
         self.owner = owner
         entries = t.items()
         items = [f for _, _, f in entries]
@@ -1105,7 +1112,7 @@ class Queue:
         people = t.server.people(t) if maybe else []
         named_by = {id(f): bots(f, said[id(f)], people) for f in items}
         self.names = {tag: plain(name) or tag for tag, name in people}
-        self.me = t.server.me() if any(named_by.values()) else None
+        self.me = t.server.me() if assigned_only or any(named_by.values()) else None
         open_handles = {f.get('handle') for f in items}
         holds = {h: sum(h in split(f.get('after')) for f in items) for h in open_handles}
         self.by_stage = {}
@@ -1122,6 +1129,7 @@ class Queue:
         deaf = {id(f) for top, bottom, f in entries
                 if noisy and any(unheard_sounds(c.get('body', '')) for c in t.nested(top, bottom, TALK))}
         self.free, self.waiting, self.held, self.claimed, self.others, self.unheard = [], [], [], [], [], []
+        self.unassigned = []
         for stage in PRIORITY:
             for f in sorted(self.by_stage.get(stage, []), key=order):
                 if claimed(f):
@@ -1137,6 +1145,8 @@ class Queue:
                     self.waiting.append((stage, f, waits))
                 elif (named := named_by[id(f)]) and self.me not in named:
                     self.others.append((stage, f, named))
+                elif assigned_only and not named:
+                    self.unassigned.append((stage, f))
                 else:
                     self.free.append((stage, f))
         self.free.sort(key=lambda sf: self.rank(sf[1]))
@@ -1156,7 +1166,7 @@ class Queue:
 
 
 def queue(t, args):
-    q = Queue(t, args.owner)
+    q = Queue(t, args.owner, args.assigned_only)
     print('open items by stage: ' + ', '.join(f'{s} {len(q.by_stage.get(s, []))}' for s in t.stages() if s not in CLOSING))
     for stage, f in q.held:
         print(f'  held     {stage:8} {f["handle"]:16} flagged {", ".join(held(f))}')
@@ -1166,11 +1176,14 @@ def queue(t, args):
         print(f'  claimed  {stage:8} {f["handle"]:16} an agent loop is working on it')
     for stage, f, named in q.others:
         print(f'  for      {stage:8} {f["handle"]:16} held for {", ".join(q.names.get(n, n) for n in named)}')
+    for stage, f in q.unassigned:
+        print(f'  no one   {stage:8} {f["handle"]:16} for no one, and only items for this account are taken')
     for stage, f in q.unheard:
         print(f'  unheard  {stage:8} {f["handle"]:16} waiting for its sounds to be transcribed')
     if q.me:
-        print(f'this loop signs in as {q.names.get(q.me, q.me)} ({q.me}): items mentioning it, '
-              'or no one, are its to take')
+        print(f'this loop signs in as {q.names.get(q.me, q.me)} ({q.me}): ' +
+              ('only items for it are its to take' if args.assigned_only
+               else 'items mentioning it, or no one, are its to take'))
     print()
     if q.free:
         print('free to take, in the order a loop takes them ' +
@@ -1195,12 +1208,14 @@ def next_item(t, args):
     while it is not: the owner's first comes before an agent's convenience - and so do the
     manager's items, when `--owner` names one. Otherwise the queue's own first, as if nothing had
     been asked."""
-    q = Queue(t, args.owner)
+    q = Queue(t, args.owner, args.assigned_only)
     # Who this loop is, and what is held for other bots, for the page to warn about an item
     # whose bot no loop runs: on the signal too, since a loop with nothing left is one to warn.
     bot = ({'me': q.me} if q.me else {}) | (
         {'others': [{'handle': f['handle'], 'bots': named, 'names': [q.names.get(n, n) for n in named]}
                     for _, f, named in q.others]} if q.others else {}) | (
+        # And what --assigned-only held, for the loop to say why it has nothing to take.
+        {'unassigned': [f['handle'] for _, f in q.unassigned]} if q.unassigned else {}) | (
         # And what waits for its sounds to be transcribed, for the loop to transcribe before it
         # takes an item - on the signal too, since those may be all there is.
         {'unheard': [f['handle'] for _, f in q.unheard]} if q.unheard else {}) | (
@@ -2341,8 +2356,11 @@ def claim(t, args):
 
     With --hold-only the press is all there is, whoever the item is for: a loop transcribing an
     item's voice messages holds it against other loops while it does, but that does not make the
-    item its account's (item voice-tweaks)."""
-    top, _, f = t.item(args.handle)
+    item its account's (item voice-tweaks).
+
+    With --assigned-only an item must be for this account, judged as `next` judges it, so that a
+    mention counts too: one for no one by now is refused (item assigned-only)."""
+    top, bottom, f = t.item(args.handle)
     if claimed(f):
         print(json.dumps({'handle': args.handle, 'claimed': False, 'refused': TAKEN}))
         return
@@ -2351,6 +2369,13 @@ def claim(t, args):
     if not hold_only and f.get('assignee') and f['assignee'] != me:
         print(json.dumps({'handle': args.handle, 'claimed': False, 'refused': f'it is for {f["assignee"]}'}))
         return
+    if not hold_only and getattr(args, 'assigned_only', False) and not f.get('assignee'):
+        said = (last_said(t, top, bottom) or {}).get('body', '')
+        named = bots(f, said, t.server.people(t)) if '@' in f.get('title', '') + said else []
+        if me not in named:
+            refused = f'it is for {", ".join(named) or "no one"}, and this loop takes only items for its own account'
+            print(json.dumps({'handle': args.handle, 'claimed': False, 'refused': refused}))
+            return
     try:
         t.server.event(t.name, f'{t.address_at(top)}/claim', 'click')
     except Refused as refused:
@@ -2663,10 +2688,11 @@ def main():
     doc.add_argument('--doc', default=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest='command', required=True)
     command = lambda name: sub.add_parser(name, parents=[doc])
-    p = command('queue'); p.add_argument('--owner')
+    p = command('queue'); p.add_argument('--owner'); p.add_argument('--assigned-only', action='store_true')
     p = command('next'); p.add_argument('--prefer'); p.add_argument('--owner')
+    p.add_argument('--assigned-only', action='store_true')
     p = command('claim'); p.add_argument('handle'); p.add_argument('--worker')
-    p.add_argument('--hold-only', action='store_true')
+    p.add_argument('--hold-only', action='store_true'); p.add_argument('--assigned-only', action='store_true')
     p = command('release'); p.add_argument('handle')
     p = command('finish'); p.add_argument('handle', nargs='?')
     p = command('show'); p.add_argument('handle'); p.add_argument('--json', action='store_true')
