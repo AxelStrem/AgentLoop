@@ -180,11 +180,18 @@ def check_transcribe_only(name: str, settings: dict) -> None:
 
 # Small things the script does inline
 
+def called(route: dict) -> str:
+    """A route's model as the output and the tracker name it: the one it names, or `codex` where it
+    names none and Codex runs on its own default, which its stream never says (item codex-worker).
+    No other engine runs without one."""
+    return route["model"] or engine.CODEX.name
+
+
 def route_name(route: dict) -> str:
     """`Get-RouteName`."""
     if route.get("effort"):
-        return f"{route['model']} {route['effort']}"
-    return route["model"]
+        return f"{called(route)} {route['effort']}"
+    return called(route)
 
 
 def signature(model: str, route: dict) -> str:
@@ -654,7 +661,7 @@ class Run:
         found = config.loop_worker(machine.settings, loop, worker_name)
         if found is None:
             if self.auto:
-                raise LoopError("The loop's worker is auto, but no worker names an Overseer server to reach its tracker with.")
+                raise LoopError("The loop's worker is auto, but no Claude worker names an Overseer server to reach its tracker with.")
             raise LoopError(f'No worker named "{worker_name}" in the settings.')
         self.worker = found
         self.project = loop.project
@@ -865,7 +872,13 @@ class Run:
 
     @property
     def routes(self) -> dict:
-        return self.settings["routes"]
+        """The routes on the worker the loop is on: the settings', with the worker's own model or
+        effort over each it names. Where a project's models are not the engine's - Codex - the
+        settings give only the effort, and the model is the worker's or none, the program's own
+        default (item codex-worker)."""
+        none = {} if self.engine.project_models else {"model": ""}
+        own = self.worker.routes
+        return {name: {**route, **none, **own.get(name, {})} for name, route in self.settings["routes"].items()}
 
     def _s(self, key: str):
         return self.settings[key]
@@ -1176,7 +1189,7 @@ class Run:
         p = self.phase
         line = {
             "at": datetime.fromtimestamp(self.clock.now()).strftime("%Y-%m-%dT%H:%M:%S"),
-            "handle": item["handle"], "kind": kind, "model": route["model"], "effort": route.get("effort"),
+            "handle": item["handle"], "kind": kind, "model": called(route), "effort": route.get("effort"),
             "from": item.get("stage"), "to": outcome, "points": points,
             "complexity": now.get("complexity") if now else item.get("complexity"),
             "session": self.engine_id(session_id),
@@ -1205,7 +1218,7 @@ class Run:
         if not now:
             return
         p = self.phase
-        model = signature(p.model or route["model"], route)
+        model = signature(p.model or called(route), route)
         lines = commits.session_lines(before, self.repos, own=self._own())
         record = ["work", item["handle"], "--kind", kind, "--model", model, "--moved", f"{item.get('stage')} > {now.get('stage')}",
                   "--points", str(points_of(now)), "--cost", figure(round(p.cost, 2)),
@@ -1257,8 +1270,9 @@ class Run:
     # Routing
 
     def trial_applies(self, item: dict | None) -> bool:
-        """`Test-Trial`: until its date, items of its complexity and of its points or fewer."""
-        trial = self._s("trial")
+        """`Test-Trial`: until its date, items of its complexity and of its points or fewer. Never
+        on an engine its model is not for."""
+        trial = self._s("trial") if self.engine.project_models else None
         if not trial or not item or item.get("complexity") != trial["complexity"]:
             return False
         if datetime.fromtimestamp(self.clock.now()) >= datetime.strptime(trial["until"], "%Y-%m-%d"):
@@ -1275,14 +1289,17 @@ class Run:
             if self.trial_applies(item):
                 route = self._s("trial")["route"]
             escalation = self._s("escalation")
-            if route["model"] != escalation["model"] and self.tried(item["handle"], route["model"]):
+            if self.engine.project_models and route["model"] != escalation["model"] and self.tried(item["handle"], route["model"]):
                 self.say(f"  {route['model']} has had its go at {item['handle']}; this build is on {escalation['model']}.", "DarkYellow")
                 route = escalation
             plan = Plan("build", route)
         else:
             plan = Plan("triage", self.routes["triage"])
-        if self._s("model"):
-            plan.route = {"model": self._s("model"), "effort": ""}
+        # The settings' one model is a Claude one, as their routes' are; one given for this run alone
+        # (`run --model`) is for the worker it is on.
+        model = self._s("model") if self.engine.project_models else self.overrides.get("model")
+        if model:
+            plan.route = {"model": model, "effort": ""}
         return plan
 
     def say(self, line: str, colour: str | None = None) -> None:
@@ -1438,7 +1455,7 @@ class Run:
         # What signs the comments the session adds to the tracker: the name it was started with,
         # since which model that stands for is known only once the session says. The claim shows
         # it on the item too, as the agent at work.
-        author = signature(route["model"], route)
+        author = signature(called(route), route)
         # The session's variables: that author, and where an item it files into another project
         # came from. Set before the pull, whose conflict a session of its own may resolve.
         self.variables = session.session_variables(
@@ -1747,8 +1764,8 @@ class Run:
             nxt = self.hear(self.read_next("--prefer", asked), "--prefer", asked)
             if not nxt or nxt.get("signal") or not nxt.get("preferred"):
                 why = "it is not free to take now"
-            elif nxt.get("stage") == "ready" and not nxt.get("discuss") and self.tried(nxt["handle"], route["model"]):
-                why = f"{route['model']} has had its go at building it"
+            elif nxt.get("stage") == "ready" and not nxt.get("discuss") and self.tried(nxt["handle"], called(route)):
+                why = f"{called(route)} has had its go at building it"
             elif self.repeats(nxt["handle"], nxt.get("stage"), route["model"]) >= self._s("repeatUpTo"):
                 why = f"sessions of this run have left it at {nxt.get('stage')} {self._s('repeatUpTo')} times"
         if why:
@@ -1914,7 +1931,7 @@ class Run:
         language = heard.get("language") or "language not said"
         self.say(f"  {handle}: voice message transcribed ({language}), {len(text)} characters, cleaned up on "
                  f"{route_name(route)} for ${figure(round(cost, 2))}.", "Green")
-        record = self._tracker("work", handle, "--kind", "voice", "--model", signature(r.model or route["model"], route),
+        record = self._tracker("work", handle, "--kind", "voice", "--model", signature(r.model or called(route), route),
                                "--cost", figure(round(cost, 2)), "--read", str(round((r.spent.read + r.spent.input) / 1000)),
                                "--written", str(round(r.spent.write / 1000)), "--output", str(round(r.spent.output / 1000)),
                                "--turns", str(r.turns), "--minutes", figure(round(r.ms / 60000, 1)))
@@ -1958,7 +1975,7 @@ class Run:
         it. A usage limit is waited out as a session's is, and the call made again after it. `item` is
         what the call's OVERSEER_ITEM names, `waits` what the output says while it waits."""
         variables = session.session_variables(
-            author=signature(route["model"], route), scratch=folder, tracker=self.tracker,
+            author=signature(called(route), route), scratch=folder, tracker=self.tracker,
             item=f"{Path(self.tracker).stem}:{item}", engine=self.engine, account=self.account, overseer=self.overseer,
             sign_in=self.worker.sign_in, project_env=self.project_env)
         while True:
@@ -2250,7 +2267,7 @@ class Run:
     def _record_call(self, handle: str, kind: str, route: dict, r: session.SessionResult) -> None:
         """A one-turn call recorded on an item as a work record of its kind, so what it cost shows in
         Stats - as _voice_record records a clean-up."""
-        record = self._tracker("work", handle, "--kind", kind, "--model", signature(r.model or route["model"], route),
+        record = self._tracker("work", handle, "--kind", kind, "--model", signature(r.model or called(route), route),
                                "--cost", figure(round(r.spent.cost, 2)), "--read", str(round((r.spent.read + r.spent.input) / 1000)),
                                "--written", str(round(r.spent.write / 1000)), "--output", str(round(r.spent.output / 1000)),
                                "--turns", str(r.turns), "--minutes", figure(round(r.ms / 60000, 1)))
@@ -2467,7 +2484,7 @@ class Run:
                 # should finish.
                 times = self.repeats(item["handle"], item.get("stage"), route["model"])
                 if times >= self._s("repeatUpTo"):
-                    self.say(f"{item['handle']} is still at {item.get('stage')} after {times} sessions on {route['model']} left it there. Stopping, for the owner to look.", "Red")
+                    self.say(f"{item['handle']} is still at {item.get('stage')} after {times} sessions on {called(route)} left it there. Stopping, for the owner to look.", "Red")
                     status = 1
                     break
 
@@ -3001,7 +3018,8 @@ class Run:
             route = dict(record["route"])
             old_session = str(record["session"])
             before = commits.snapshot_from(record["before"])
-            if not route.get("model"):
+            # Empty for a session on Codex's own default.
+            if not isinstance(route.get("model"), str):
                 raise ValueError("no model")
         except (KeyError, TypeError, ValueError):
             self.say(" interrupted.json does not say which session was cut off, and is let go of.", "DarkYellow")
@@ -3009,7 +3027,9 @@ class Run:
             return None
         if self.auto and record.get("worker") and record["worker"] != self.worker.name:
             on = self._settings_now().worker(str(record["worker"]))
-            if on is not None:
+            # Never onto another engine: a session begun on one, before the loop was set to auto, is
+            # begun again on this.
+            if on is not None and engine.of(on) is self.engine:
                 self.say(f" Auto: back on {on.name}, which the cut-off session on {handle} ran on.", "Cyan")
                 self._take_worker(on)
                 self._note_choice(busy=True)
@@ -3446,7 +3466,7 @@ class Run:
         # Named in the prompt as a session's would be, but not made: no session will use it.
         self.scratch = self.loop_dir / "scratch" / session_id
         self.variables = session.session_variables(
-            author=signature(plan.route["model"], plan.route), scratch=self.scratch, tracker=self.tracker,
+            author=signature(called(plan.route), plan.route), scratch=self.scratch, tracker=self.tracker,
             item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
             overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
         )

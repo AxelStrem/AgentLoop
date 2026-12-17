@@ -118,6 +118,9 @@ class Engine(ABC):
     # no variable does.
     home_variable: str
     home_name: str
+    # Whether the models a project's routes name are this program's: they are Claude's. One whose
+    # they are not is told no model, unless its worker names one (item codex-worker).
+    project_models: bool
 
     # An account's folder
 
@@ -320,6 +323,7 @@ class Claude(Engine):
     name = "claude"
     home_variable = "CLAUDE_CONFIG_DIR"
     home_name = ".claude"
+    project_models = True
 
     def account(self, worker: config.Worker) -> str | None:
         return worker.claude
@@ -730,6 +734,7 @@ class Codex(Engine):
     name = "codex"
     home_variable = "CODEX_HOME"
     home_name = ".codex"
+    project_models = False
 
     def account(self, worker: config.Worker) -> str | None:
         return worker.codex
@@ -748,11 +753,14 @@ class Codex(Engine):
             name, n = f"{self.name}-{n}", n + 1
         return [Found(name, None, folder)]
 
+    def suggest_name(self, account: str | None) -> str:
+        """`codex` for the default folder: `default` is what Claude's is called."""
+        return self.name if self.normalize(account) is None else self._suggest(config.expand(account))
+
     # The program
 
     def setting(self, settings: config.Settings) -> str | None:
-        """None: no machine setting names it yet (item codex-worker)."""
-        return None
+        return settings.codex
 
     def find_program(self, setting: str | None = None) -> str:
         if setting:
@@ -762,7 +770,7 @@ class Codex(Engine):
             return str(path)
         program = shutil.which("codex")
         if not program:
-            raise SessionError("codex not found: put it on PATH")
+            raise SessionError("codex not found: put it on PATH, or name it as codex in the settings")
         return program
 
     def shell(self) -> str:
@@ -1124,10 +1132,12 @@ class CodexReader:
 
 CLAUDE = Claude()
 CODEX = Codex()
+# Each by the name a worker's `engine` gives it.
+ENGINES: dict[str, Engine] = {its.name: its for its in (CLAUDE, CODEX)}
 
 
 def of(worker: config.Worker) -> Engine:
-    """The engine a worker's sessions run on. No setting names Codex yet (item codex-worker)."""
+    """The engine a worker's sessions run on."""
     return CODEX if getattr(worker, "engine", None) == CODEX.name else CLAUDE
 
 

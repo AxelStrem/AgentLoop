@@ -9,16 +9,16 @@
 
 // What each run setting does, in a line (docs/settings.md, "Run settings").
 const SETTINGS = {
-  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request.",
-  escalation: "The route a build moves to once its route's model has had its go at the item.",
+  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex worker takes only the efforts.",
+  escalation: "The route a build moves to once its route's model has had its go at the item. Not on a Codex worker.",
   buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
-  trial: "Until a date, builds of one complexity up to some points go on another route, to try it.",
+  trial: "Until a date, builds of one complexity up to some points go on another route, to try it. Not on a Codex worker.",
   askEveryMinutes: "While a usage limit is waited out, how often to ask whether it has lifted sooner.",
   chainUpTo: "How many items one session may work, going on to the one it asks for.",
   repeatUpTo: "Stop once sessions on one model have left an item at the same stage this many times.",
   chainContextUpTo: "A session goes on to another item only while its context is under this many tokens.",
-  model: "Every session on this model, at its default effort, whatever its route.",
+  model: "Every session on this model, at its default effort, whatever its route. Not on a Codex worker.",
   push: "Pull before each session and push its commit after it; a conflict is given to the session to resolve.",
   pushTries: "How many times a push refused because another loop pushed first is replayed and tried again.",
   autoStart: "When the queue is empty, wait for work rather than end; the Auto button in the loop's row sets this.",
@@ -32,6 +32,16 @@ const SETTINGS = {
   transcribeOnly: "Only transcribe voice messages, for this project's other loops, and never take an item into work; needs transcribe on.",
 };
 const ENGINES = ["off", "whisper", "openai"];
+
+// The programs a worker's sessions run on, by its `engine` (docs/settings.md, "Workers"): how the
+// page names each, its account's folder, and what is to be said beside that folder.
+const PROGRAMS = {
+  claude: { label: "Claude", home: "~/.claude", example: "~/.claude-account3", variable: "CLAUDE_CONFIG_DIR", note: "" },
+  codex: { label: "Codex", home: "~/.codex", example: "~/.codex-modeller", variable: "CODEX_HOME",
+    note: "A custom provider, an open model and MCP servers need no setting here: they go in the folder's own config.toml, which Codex reads and AgentLoop never writes." },
+};
+const engineOf = (worker) => worker.engine || "claude";
+const folderText = (engine, folder) => folder || `the default account (${PROGRAMS[engine].home})`;
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
 const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice", "file"];
 const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo"];
@@ -193,7 +203,7 @@ async function loadSettings() {
   state.appDefaults = data.appDefaults;
 }
 
-// claude answers for each account in a second or two, so the page asks once and keeps the answer
+// Each program answers for its accounts in a second or two, so the page asks once and keeps the answer
 // until it is asked again.
 function loadAccounts(again) {
   if (!state.accountsAsked || again) {
@@ -378,7 +388,7 @@ function renderLoops() {
       h("td", { "data-label": "item at work" }, item),
       h("td", { "data-label": "cost", text: s.alive || s.cost ? money(s.cost) : "" }),
       h("td", { "data-label": "worker" }, loop.worker === "auto"
-        ? h("span", { title: "Picks a worker before each item it takes afresh, by the usage each has left and the other loops at work" },
+        ? h("span", { title: "Picks a Claude worker before each item it takes afresh, by the usage each has left and the other loops at work" },
           s.alive && s.worker ? `auto → ${s.worker}` : "auto")
         : loop.worker, login),
       h("td", { class: "actions" },
@@ -606,7 +616,7 @@ function beforeStart(loop, worker, { blocked, unread = null }) {
   }
   if (worker && worker.login.state !== "in") {
     body.append(h("p", {}, `Its worker ${worker.name} is `, h("strong", { text: worker.login.line }),
-      worker.login.state === "unknown" ? "; claude could not say. The first session will say if it cannot start." : ". Log in to the account once, in a terminal:"));
+      worker.login.state === "unknown" ? `; ${worker.engine} could not say. The first session will say if it cannot start.` : ". Log in to the account once, in a terminal:"));
     if (worker.login.state !== "unknown") body.append(h("pre", { class: "mono", text: worker.loginCommand }));
   }
   const buttons = $("before-buttons");
@@ -1103,14 +1113,15 @@ function markInputs(root, field) {
 }
 
 // The worker select's "auto" (item auto-worker-choice): not a worker, but the loop picking one
-// before each item it takes afresh, among those that reach its tracker as it does. It needs a
-// server to reach the tracker with: the loop's own, or a worker's.
+// before each item it takes afresh, among the Claude ones that reach its tracker as it does. It
+// needs a server to reach the tracker with: the loop's own, or a worker's.
 function autoOption(selected, ownServer) {
-  const usable = !!ownServer || (state.settings.workers || []).some((w) => w.overseer);
+  const able = (state.settings.workers || []).filter((w) => engineOf(w) === "claude");
+  const usable = able.some((w) => ownServer || w.overseer);
   return h("option", {
     value: "auto", selected, disabled: !usable,
-    title: "Picks a worker before each item, by the 5-hour and weekly usage each has left, the other loops at work and on this tracker, spreading the work",
-  }, "auto - picks among the workers" + (usable ? "" : " (no server)"));
+    title: "Picks a Claude worker before each item, by the 5-hour and weekly usage each has left, the other loops at work and on this tracker, spreading the work",
+  }, "auto - picks among the Claude workers" + (usable ? "" : able.length ? " (no server)" : " (none)"));
 }
 
 // A loop's settings: project, worker, where each repository and place is, and its run settings.
@@ -1175,7 +1186,7 @@ async function editLoop(name, problems, copyOf) {
   root.append(
     field("name", "The page's name for the loop, unique on this machine: lower case, digits, - and _.", nameInput, "name"),
     field("tracker", "The tracker it reads its project from.", project, "tracker"),
-    field("worker", "The Claude account it runs on, and the server and key it reaches the tracker with.", worker, "worker"),
+    field("worker", "The account it runs on, and the server and key it reaches the tracker with.", worker, "worker"),
     placesBox, settingsBox);
 
   const body = {
@@ -1387,7 +1398,7 @@ async function addFromTracker() {
     field("address", "Overseer's address of the tracker, as its page shows it - or its name on the worker's server.",
       h("span", { class: "group address" }, addressInput, readButton), "address"),
     field("key file", "The file holding the agents' key for that server. Its path is kept; the key is never read here.", keyInput, "keyFile"),
-    field("worker", "The Claude account it runs on.", worker, "worker"),
+    field("worker", "The account it runs on.", worker, "worker"),
     field("paste a key", "Or paste the key itself, for the address's server or else the worker's: it is checked with the server, kept in a file only you can read, and its path goes in key file.",
       pasteKey(keyInput, () => ({ address: addressInput.value.trim(), worker: worker.value })), "key"),
     shownBox);
@@ -1467,7 +1478,7 @@ function editCopy(name, raw, base, problems) {
     field("name", "The page's name for the loop, unique on this machine: lower case, digits, - and _.", nameInput, "name"),
     field("copy of", `What is not set here is ${base.name}'s, and follows it when it changes.`, h("strong", { text: base.name }), "like"),
     field("tracker", "The original's.", h("select", { disabled: true }, h("option", {}, base.tracker)), "tracker"),
-    field("worker", "The Claude account it runs on: another one than the original's, to run on its usage.", worker, "worker"),
+    field("worker", "The account it runs on: another one than the original's, to run on its usage.", worker, "worker"),
     placesBox, h("h3", { text: "Run settings" }), settingsPart.el);
   const body = {
     el: root,
@@ -1524,7 +1535,7 @@ function usageText(usage) {
   return `${line} (reported ${today ? when : `${at.toLocaleDateString([], { weekday: "short" })} ${when}`})`;
 }
 
-// The usage alone is read from the workers' files, not from claude, so it is asked for on each
+// The usage alone is read from the workers' files, not from its program, so it is asked for on each
 // poll while this view is shown, and the lines are changed in place: redrawing the cards would
 // lose a worker's edit form left open.
 async function readUsage() {
@@ -1554,19 +1565,21 @@ function drawWorkers() {
     const said = accounts ? accounts.workers.find((w) => w.name === worker.name) : null;
     const overseer = worker.overseer || {};
     const stranded = loops.filter((l) => (l.worker || (original(l) || {}).worker) === worker.name && !ownServer(l, original(l))).map((l) => l.name);
-    const login = said ? said.login.line : "asking claude...";
+    const engine = engineOf(worker);
+    const login = said ? said.login.line : `asking ${engine}...`;
     box.append(h("div", { class: "card" },
       h("div", { class: "head" },
-        h("strong", { text: worker.name }),
+        h("span", {}, h("strong", { text: worker.name }), h("span", { class: "chip", text: PROGRAMS[engine].label })),
         h("span", {}, said && said.default ? h("span", { class: "sub", text: "the default for a new loop" }) :
           h("button", { type: "button", class: "small", onclick: () => setDefault(worker.name) }, "Make it the default"),
           " ", h("button", { type: "button", class: "small", onclick: () => editWorker(worker.name) }, "Edit"))),
-      h("div", { class: "mono", text: worker.claude || "the default account (~/.claude)" }),
+      h("div", { class: "mono", text: folderText(engine, worker[engine]) }),
       said && said.signIn ? h("div", { class: "sub", text: said.signIn }) : null,
       h("div", {}, h("span", { class: said && said.login.state === "in" ? "" : "problem", text: login })),
       said && said.login.state !== "in" && said.loginCommand ? h("pre", { class: "mono", text: said.loginCommand }) : null,
       h("div", { class: "usage c-darkcyan mono", "data-worker": worker.name, text: usageText(said && said.usage) }),
       limitCard(worker, said && said.usage),
+      routesText(worker) ? h("div", { class: "sub" }, "its own routes: ", h("span", { class: "mono", text: routesText(worker) })) : null,
       worker.manager ? h("div", { class: "sub" }, "manager ", h("span", { class: "mono", text: worker.manager }), ": its loops take their items first") : null,
       worker.assignedOnly ? h("div", { class: "sub", text: "its loops take only the items assigned to its account" }) : null,
       worker.overseer ? h("div", { class: "sub" }, "server ", h("span", { class: "mono", text: overseer.server || "" }),
@@ -1575,13 +1588,20 @@ function drawWorkers() {
         : h("div", { class: "sub", text: "no server of its own: each of its loops names one, as a loop added from a tracker's whole address does" })));
   }
   if (accounts && accounts.found.length) {
-    found.append(h("p", { class: "note", text: "Claude folders on this machine that no worker names yet:" }));
+    found.append(h("p", { class: "note", text: "Accounts on this machine that no worker names yet:" }));
     for (const f of accounts.found) {
       found.append(h("div", { class: "card" }, h("div", { class: "head" },
-        h("span", { class: "mono", text: f.claude || "the default account (~/.claude)" }),
-        h("button", { type: "button", class: "small", onclick: () => addWorker(f.claude, f.name) }, `Add as ${f.name}`))));
+        h("span", {}, h("span", { class: "mono", text: folderText(f.engine, f[f.engine]) }), h("span", { class: "chip", text: PROGRAMS[f.engine].label })),
+        h("button", { type: "button", class: "small", onclick: () => addWorker(f.engine, f[f.engine], f.name) }, `Add as ${f.name}`))));
     }
   }
+}
+
+// A worker's own routes, each with what it sets of one.
+function routesText(worker) {
+  return ROUTE_KEYS.map((k) => [k, (worker.routes || {})[k]])
+    .filter(([, r]) => r && (r.model || r.effort))
+    .map(([k, r]) => `${k} ${[r.model, r.effort].filter(Boolean).join("/")}`).join(", ");
 }
 
 // A worker's own limits on its card: what they are, the one it is past, and the button that lets its
@@ -1603,9 +1623,9 @@ function limitCard(worker, usage) {
   return box;
 }
 
-async function addWorker(claude, name) {
+async function addWorker(engine, folder, name) {
   try {
-    await api("POST", "/api/accounts", { claude: claude || null, name: name || undefined });
+    await api("POST", "/api/accounts", { engine, [engine]: folder || null, name: name || undefined });
     await loadSettings();
     await loadAccounts(true);
     drawWorkers();
@@ -1618,8 +1638,23 @@ async function addWorker(claude, name) {
 $("add-worker").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.target;
-  addWorker(form.claude.value.trim() || null, form.name.value.trim() || null).then(() => form.reset());
+  addWorker(form.engine.value, form.folder.value.trim() || null, form.name.value.trim() || null).then(() => {
+    form.reset();
+    addWorkerFor();
+  });
 });
+
+// The form's folder is the chosen program's.
+function addWorkerFor() {
+  const form = $("add-worker");
+  const program = PROGRAMS[form.engine.value];
+  $("add-worker-folder").textContent = `${program.label} folder`;
+  form.folder.placeholder = `${program.example}, or empty for ${program.home}`;
+  $("add-worker-note").textContent = program.note;
+  $("add-worker-note").hidden = !program.note;
+}
+$("add-worker").engine.addEventListener("change", addWorkerFor);
+addWorkerFor();
 
 async function setDefault(name) {
   try {
@@ -1681,22 +1716,31 @@ function editWorker(name) {
   const worker = (state.settings.workers || []).find((w) => w.name === name);
   if (!worker) return;
   const root = h("div");
-  const claude = h("input", { value: worker.claude || "", placeholder: "empty for the default account" });
+  const engine = engineOf(worker);
+  const program = PROGRAMS[engine];
+  const account = h("input", { value: worker[engine] || "", placeholder: `empty for the default account, ${program.home}` });
   const hasServer = h("input", { type: "checkbox", checked: !!worker.overseer });
   const server = h("input", { value: (worker.overseer || {}).server || "", placeholder: "https://..." });
   const keyFile = h("input", { value: (worker.overseer || {}).keyFile || "", placeholder: "~/.overseer/agent.key" });
   const manager = h("input", { value: worker.manager || "", placeholder: "empty for none" });
   const assignedOnly = h("input", { type: "checkbox", checked: worker.assignedOnly === true });
-  // How it signs in to Claude: the folder's login, or a token or key from an environment variable
+  // How it signs in: the folder's login, or a token or key from an environment variable
   // named here - the variable, never the secret.
   const signKind = worker.signIn ? Object.keys(worker.signIn)[0] : "";
   const signIn = h("select", {},
-    h("option", { value: "", text: "the login in its Claude folder" }),
-    h("option", { value: "token", text: "a token (claude setup-token)" }),
+    h("option", { value: "", text: `the login in its ${program.label} folder` }),
+    engine === "claude" ? h("option", { value: "token", text: "a token (claude setup-token)" }) : null,
     h("option", { value: "apiKey", text: "an API key, billed per use" }));
   signIn.value = signKind;
   const signVariable = h("input", { class: "mono", value: signKind ? worker.signIn[signKind] : "",
-    placeholder: "CLAUDE_CODE_OAUTH_TOKEN" });
+    placeholder: engine === "codex" ? "OPENAI_KEY_MAIN" : "CLAUDE_CODE_OAUTH_TOKEN" });
+  // Its own model and effort for each route; one left empty is the loop's, or Codex's default model.
+  const routeInputs = ROUTE_KEYS.map((key) => {
+    const route = (worker.routes || {})[key] || {};
+    return [key,
+      h("input", { class: "short", value: route.model || "", placeholder: "model", "aria-label": `${key} model` }),
+      h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${key} effort` })];
+  });
   // Its own usage limits (item h87x), as %: the 5-hour and weekly windows, any other its limits or
   // its last report name, and the extra usage, which reports say is used or not, never how much.
   const limits = worker.limits || {};
@@ -1712,7 +1756,11 @@ function editWorker(name) {
   // Extra usage, billed past the plan's allowance (item 83ys): none unless ticked here.
   const extraUsage = h("input", { type: "checkbox", checked: worker.extraUsage === true });
   root.append(
-    field("Claude folder", "The account's config folder, CLAUDE_CONFIG_DIR; empty for the default account.", claude, "claude"),
+    field(`${program.label} folder`, [`The account's folder, ${program.variable}; empty for the default account.`, program.note].filter(Boolean).join(" "), account, engine),
+    field("routes", "Its own model and effort for each kind of session, over the project's and the loop's. " + (engine === "codex"
+      ? "A model left empty is Codex's own default, never the project's, which is Claude's; an effort left empty is the project's."
+      : "What is left empty is theirs."),
+      routeInputs.map(([key, model, effort]) => h("span", { class: "group" }, h("span", { class: "sub", text: key }), model, effort)), "routes"),
     field("a server", "The Overseer server the trackers are on, and the key its loops sign with.", h("label", { class: "group" }, hasServer, "this worker has one"), "overseer"),
     field("server", "The server's address.", server, "server"),
     field("key file", "Where the agents' key is kept: a path only, never the key.", keyFile, "keyFile"),
@@ -1721,7 +1769,7 @@ function editWorker(name) {
     field("manager", "The Overseer username whose items this worker's loops take first; empty for none.", manager, "manager"),
     field("assigned items only", "Its loops take only the items for the account its key signs in as, by their for column or a mention. Items for no one, quick-add requests and voice messages are left to other loops.",
       h("label", { class: "group" }, assignedOnly, "take only items assigned to its account"), "assignedOnly"),
-    field("signs in with", "How its sessions sign in to Claude. A token or key is read from an environment variable where agentloop runs, as in a container.", signIn, "signIn"),
+    field("signs in with", `How its sessions sign in to ${program.label}. ${engine === "codex" ? "A" : "A token or"} key is read from an environment variable where agentloop runs, as in a container.`, signIn, "signIn"),
     field("variable", "The name of the environment variable holding the token or key: never the secret itself.", signVariable, "signIn"),
     ...limitInputs.map(([key, label, input]) => field(`${label} limit`,
       `Its loops pause before a session once this % of the ${label} allowance is used, until it resets or you approve going on past it; empty for none.`,
@@ -1732,7 +1780,16 @@ function editWorker(name) {
   openEditor(`The worker ${name}`, body, async () => {
     await saveSettings((raw) => {
       const w = raw.workers.find((x) => x.name === name);
-      w.claude = claude.value.trim() || null;
+      w[engine] = account.value.trim() || null;
+      const routes = {};
+      for (const [key, model, effort] of routeInputs) {
+        const route = {};
+        if (model.value.trim()) route.model = model.value.trim();
+        if (effort.value.trim()) route.effort = effort.value.trim();
+        if (Object.keys(route).length) routes[key] = route;
+      }
+      if (Object.keys(routes).length) w.routes = routes;
+      else delete w.routes;
       w.overseer = hasServer.checked ? { server: server.value.trim(), keyFile: keyFile.value.trim() } : null;
       w.manager = manager.value.trim() || null;
       if (assignedOnly.checked) w.assignedOnly = true;
@@ -1764,12 +1821,14 @@ function drawMachineSettings() {
   const port = h("input", { type: "number", class: "short", min: "0", max: "65535", value: (raw.server || {}).port ?? "", placeholder: "8765" });
   const install = h("input", { value: raw.install || "", placeholder: "not built yet" });
   const claude = h("input", { value: raw.claude || "", placeholder: "found on PATH" });
+  const codex = h("input", { value: raw.codex || "", placeholder: "found on PATH" });
   const defaults = settingsEditor(raw.defaults || {}, beneathOf([["the app", state.appDefaults]]));
   const problem = h("p", { class: "problems", hidden: true });
   form.append(
     field("page's port", "The port agentloop serve listens on, on 127.0.0.1; used from the next start of the server.", port, "server.port"),
     field("build installed at", "Where agentloop build puts the copy of the app that runs.", install, "install"),
     field("claude", "The claude to run, where it is not on PATH.", claude, "claude"),
+    field("codex", "The codex to run, where it is not on PATH.", codex, "codex"),
     h("h3", { text: "Run settings for every loop here" }),
     h("p", { class: "note", text: "Beneath each project's and each loop's own." }),
     defaults.el, problem,
@@ -1784,6 +1843,8 @@ function drawMachineSettings() {
         else if (r.server) delete r.server.port;
         r.install = install.value.trim() || null;
         r.claude = claude.value.trim() || null;
+        if (codex.value.trim()) r.codex = codex.value.trim();
+        else delete r.codex;
         // An Overseer library named here once means nothing now: the server hands out the template.
         delete r.overseer;
         // The empty list of bundle folders settings held before bundles went (item drop-bundle-source).

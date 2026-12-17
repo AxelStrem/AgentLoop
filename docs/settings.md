@@ -8,7 +8,7 @@ A loop is made of three things:
 | | is | lives in | handed to someone? |
 | --- | --- | --- | --- |
 | **Project** | its definition, a document beside its tracker, and its tools beside that | on the Overseer server | by the tracker's address, and a share |
-| **Worker** | who does the work: a Claude account and an Overseer account | machine settings | no |
+| **Worker** | who does the work: a Claude or a Codex account, and an Overseer account | machine settings | no |
 | **Loop** | a project, a worker, and where the project's repositories are on this PC | machine settings | no |
 
 A loop is what the page starts, stops, kills and starts again. A project holds nothing of a PC: no
@@ -404,6 +404,7 @@ One `settings.json`, in this OS's place for an app's settings.
 | `install` | where the build is installed (item `build`); absent until a build is |
 | `server` | the page's `host` (`127.0.0.1`) and `port` (item `ui-server`). Another `host` (`0.0.0.0`) puts the page on the network; `AGENTLOOP_HOST` and `serve --host` go before it. `names`: the Host names it may be reached by when it does, each `host` or `host:port`; absent lets in any. `tokenFile`: the path of a file holding the page's token, at least 16 characters; `AGENTLOOP_TOKEN` goes before it, and with neither a new token is printed at each start. The token itself is never a setting (item `serve-lan`, and `docs/install.md`) |
 | `claude` | the path of the `claude` to run, for a PC where it is not on `PATH`; absent or `null` finds it on `PATH` (`claude.cmd` on Windows) (item `session`) |
+| `codex` | the path of the `codex` to run, in the same way (item `codex-worker`) |
 | `overseer` | none now. In settings written earlier, `{"library": ...}` named Overseer's library folder, where `tracker.py` found the template a tracker inherits, and `{"bin": ...}` the `overseer-server` it once served tracker files with. Both are let be and mean nothing: the server a worker names hands out the template too (item `own-server`) |
 
 The "other projects' trackers" a session's prompt names are the other documents in its tracker's
@@ -414,11 +415,14 @@ folder on the server, as `tracker.py projects` lists them.
 | field | what it is | today |
 | --- | --- | --- |
 | `name` | for the page; unique | |
-| `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account | `Account` |
+| `engine` | the program its sessions run on: `"claude"`, the default, or `"codex"`. See "A Codex worker" below | |
+| `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account. Refused on a Codex worker | `Account` |
+| `codex` | on a Codex worker, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on a Claude worker | |
+| `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's; what one leaves out is theirs | |
 | `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null` | `Server`, `KeyFile` |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
 | `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
-| `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself | |
+| `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself. A Codex worker takes only `apiKey` | |
 | `limits` | absent or `null` for none, or the share of each usage window its loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window claude's reports name may be given. `overage`, the extra usage, need not be given: `extraUsage` says whether it is allowed. Settings that still give it `0` load as before. See "A worker's limits" below | |
 | `extraUsage` | absent or `false` (the default): its sessions use no extra usage, billed past the plan's allowance. `true` lets them, as far as the Claude account allows. See "Extra usage" below | |
 
@@ -489,6 +493,27 @@ servers through two workers, one for each (as in [the example](examples/settings
 `tracker.py` reads the project template a tracker inherits from that same server, so nothing of
 Overseer is needed on the machine.
 
+**A Codex worker** (item `codex-worker`): a worker with `engine: "codex"` runs its sessions on Codex
+CLI. Add one on the page, choosing Codex, or with `agentloop accounts add <folder> --engine codex`
+(`default` for `~/.codex`).
+- **Models.** The models a project's `routes` name are Claude's, so none is passed to Codex. With no
+  model in the worker's own `routes`, Codex uses its own default, at the effort the project's route
+  gives. Such a session is signed `codex (high)` in the tracker, since Codex does not say which
+  model it ran. `escalation`, `trial` and the run setting `model` do not apply on a Codex worker;
+  `agentloop run --model`, given for one run, does.
+- **Custom providers, open models and MCP servers** need no setting here. They go in the
+  `config.toml` of the worker's Codex folder, which AgentLoop never writes.
+- **Signing in.** Its login is the one in its folder, made by `codex login` with `CODEX_HOME` set to
+  it, and asked of `codex login status`. Or `signIn` is `{"apiKey": VARIABLE}`: each session then
+  gets the key as `CODEX_API_KEY`, the variable `codex exec` reads one from (not `OPENAI_API_KEY`).
+  `codex login status` knows nothing of that key, so such a worker is told by its variable alone.
+- **Found:** `~/.codex` is offered to be added when it holds a login and no worker is on it.
+- **`auto` never picks one** (see "The auto worker"). Choose it by name, for a loop or a run.
+- Two workers on one Codex folder are one account, as on one Claude folder.
+- Its sessions' usage and limits are not read yet (item `codex-usage`).
+
+What guards its sessions is under "A Codex session's guard".
+
 **The Claude half** (item `accounts`, `agentloop accounts` until the page has it):
 - **Found:** `~/.claude` as the default account and every `~/.claude-account*` folder that no
   worker names yet are offered to be added, named `default` or the folder's name less `.claude-`.
@@ -528,10 +553,11 @@ going on to its build, an item a session goes on to (`NEXT:`), a merge, and a se
 taken up at the next start stay on the worker their session ran on, whose folder holds its
 transcript. Choosing a worker by hand is still there: `auto` is one more choice in the select.
 
-The workers it may pick are those that reach its tracker with the same server and key file - the
-loop's own `overseer`, else the default worker's (the first with a server, if the default has
-none) - whose `assignedOnly` is the same as that worker's, and whose sign-in is there: a `signIn`
-variable set, or a `claude` folder that exists. The
+The workers it may pick are the Claude workers that reach its tracker with the same server and key
+file - the loop's own `overseer`, else the default worker's (the first Claude worker with a server,
+if the default has none or is a Codex worker) - whose `assignedOnly` is the same as that worker's, and whose sign-in is there: a `signIn`
+variable set, or a `claude` folder that exists. A Codex worker is never picked, so that a loop's
+work does not move to another company's models because an account has more usage left. The
 bot the claims are made as is so the same whichever it picks. Two workers on one Claude folder are
 one account, judged on the newest usage report either kept.
 
@@ -867,9 +893,8 @@ remove it.
 
 ## A Codex session's guard
 
-Sessions can run on Codex CLI as well as on Claude (item `codex-engine`). No setting names a Codex
-worker yet; that is item `codex-worker`'s. Such a session has the permissions a Claude session
-has: Codex's own sandbox and approvals are off, and the guard stands in front of its calls.
+The sessions of a Codex worker (see "Workers") run on Codex CLI (item `codex-engine`). Such a
+session has the permissions a Claude session has: Codex's own sandbox and approvals are off, and the guard stands in front of its calls.
 
 - **What the guard looks at:** every shell command; the files a patch names (not what it writes in
   them); and every text an MCP call is given, as if it were a command, since a server may run it.

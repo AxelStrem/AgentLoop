@@ -539,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
         worker = config.loop_worker(machine.settings, found)
         overseer = config.overseer_for(machine.settings, found)
         if worker is None:
-            said = "no worker names a server to reach its tracker with" if found.worker == config.AUTO else f"no worker named {found.worker}"
+            said = "no Claude worker names a server to reach its tracker with" if found.worker == config.AUTO else f"no worker named {found.worker}"
             problems.append(config.ConfigError(f'loop "{found.name}"', "worker", said))
         elif found.overseer and not config.expand(found.overseer["keyFile"]).is_file():
             problems.append(config.ConfigError(f'loop "{found.name}"', "overseer.keyFile",
@@ -842,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
                 return dataclasses.asdict(engine.Login("unknown", its.name, detail=f"{its.name} was not found"))
             return dataclasses.asdict(its.status(program, its.account(worker), sign_in=worker.sign_in))
 
-        # claude answers in a second or two for each account, so all are asked at once.
+        # Each program answers in a second or two for each account, so all are asked at once.
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(settings.workers))) as pool:
             logins = list(pool.map(login, settings.workers))
         default = settings.default_worker
@@ -851,7 +851,9 @@ class Handler(BaseHTTPRequestHandler):
             its = engine.of(worker)
             workers.append({
                 "name": worker.name,
+                "engine": its.name,
                 "claude": worker.claude,
+                "codex": worker.codex,
                 "overseer": worker.overseer,
                 "manager": worker.manager,
                 "assignedOnly": worker.assigned_only,
@@ -862,7 +864,8 @@ class Handler(BaseHTTPRequestHandler):
                 "loginCommand": its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(its.account(worker)),
                 "usage": worker_usage(worker),
             })
-        found = [{"name": f.name, "claude": f.account} for f in engine.CLAUDE.found(settings.workers)]
+        found = [{"name": f.name, "engine": its.name, its.name: f.account}
+                 for its in engine.ENGINES.values() for f in its.found(settings.workers)]
         self._json({"version": version(settings.path), "workers": workers, "found": found})
 
     def route_get_usage(self) -> None:
@@ -907,14 +910,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_add_account(self) -> None:
         body = self._body()
-        claude = body.get("claude")
-        if claude is not None and not isinstance(claude, str):
-            raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"claude": folder or null, "name": ...}.')
-        name = body.get("name") or engine.CLAUDE.suggest_name(claude)
+        named = body.get("engine") or engine.CLAUDE.name
+        its = engine.ENGINES.get(named) if isinstance(named, str) else None
+        folder = body.get(its.name) if its else None
+        if its is None or (folder is not None and not isinstance(folder, str)):
+            raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"claude": folder or null, "name": ...}, or {"engine": "codex", "codex": ...}.')
+        name = body.get("name") or its.suggest_name(folder)
         if not isinstance(name, str):
             raise Refused(HTTPStatus.BAD_REQUEST, "A worker's name is text.")
         with self.server.settings_lock:
-            accounts.add_worker(name, claude)
+            accounts.add_worker(name, folder, its=its)
         self._json({"added": name})
 
     def route_default_account(self) -> None:

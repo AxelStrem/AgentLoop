@@ -155,7 +155,7 @@ def bare_run(tmp_path: Path, monkeypatch, allowed: bool = False) -> loop.Run:
     run.iteration = 1
     run.program = "claude"
     run.on_start = None
-    run.worker = SimpleNamespace(name="w", claude=None, sign_in=None, sign_in_kind=None, extra_usage=allowed)
+    run.worker = SimpleNamespace(name="w", claude=None, routes={}, sign_in=None, sign_in_kind=None, extra_usage=allowed)
     monkeypatch.setattr(run, "_worker_now", lambda: run.worker)
     monkeypatch.setattr(run, "prompt", lambda kind, item, from_: "Work the item.")
     monkeypatch.setattr(run, "_keep_rate", lambda rate: None)

@@ -2,7 +2,7 @@
 in, the default worker, two loops on one account, and the last usage each worker's sessions reported.
 
 What an account is - its folder, whether it is logged in, the command that logs it in - is its
-engine's to say (engine.py). A worker's `claude` is the Claude half of it (docs/settings.md); the
+engine's to say (engine.py). A worker's `claude` or `codex` names that folder (docs/settings.md); the
 Overseer half is config's.
 
 Differences from the script, each deliberate:
@@ -47,8 +47,8 @@ def run_login(program: str, worker: config.Worker) -> int:
 
 # Adding one, and the default
 
-def add_worker(name: str, claude: str | None, path: Path | None = None) -> config.Settings:
-    """A worker on a Claude account, with no Overseer half, added to the settings. A second worker
+def add_worker(name: str, folder: str | None, path: Path | None = None, its: engine.Engine = engine.CLAUDE) -> config.Settings:
+    """A worker on an account of the engine `its`, with no Overseer half, added to the settings. A second worker
     of the name, or on the same account, is refused; the folder need not exist yet, since logging
     in makes it."""
     settings = config.load_settings(path)
@@ -59,13 +59,14 @@ def add_worker(name: str, claude: str | None, path: Path | None = None) -> confi
         raise config.ConfigError(where, "workers", f'there is a worker named "{name}" already')
     if name == config.AUTO:
         raise config.ConfigError(where, "workers", f'"{config.AUTO}" is kept for a loop that has its worker picked for it: give the worker another name')
-    claude = engine.CLAUDE.normalize(claude)
-    other = next((w for w in settings.workers
-                  if engine.of(w) is engine.CLAUDE and engine.CLAUDE.same_home(w.claude, claude)), None)
+    folder = its.normalize(folder)
+    other = next((w for w in settings.workers if engine.of(w) is its and its.same_home(its.account(w), folder)), None)
     if other:
         raise config.ConfigError(where, "workers", f"worker {other.name} is on that account already")
     raw = settings.raw
-    raw.setdefault("workers", []).append({"name": name, "claude": claude, "overseer": None})
+    # A Claude worker is written as it was before there was another engine.
+    named = {} if its is engine.CLAUDE else {"engine": its.name}
+    raw.setdefault("workers", []).append({"name": name, **named, its.name: folder, "overseer": None})
     return config.save_settings(raw, settings.path)
 
 

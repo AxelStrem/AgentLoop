@@ -237,7 +237,7 @@ def bare_run(tmp_path, monkeypatch, its: Naming) -> loop.Run:
     run.run_cost, run.iteration, run.started_at = 0.0, 1, "20261217-000000"
     run.killed, run.on_start, run.program = False, None, "naming"
     run.tracker, run.overseer, run.project_env = "p.os", None, None
-    run.worker = SimpleNamespace(name="w", claude=None, sign_in=None, sign_in_kind=None, extra_usage=False)
+    run.worker = SimpleNamespace(name="w", claude=None, routes={}, sign_in=None, sign_in_kind=None, extra_usage=False)
     run._worker_now = lambda: run.worker
     run.prompt = lambda kind, item, from_: "Work it."
     run.wait_limit = lambda *args, **named: True

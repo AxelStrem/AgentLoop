@@ -49,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run one loop in the terminal, as run-agent-loop.ps1 does")
     run.add_argument("loop", help="the loop's name, in the settings; add names it after its project")
     run.add_argument("--model", help="every session on this model, at its default effort (model)")
-    run.add_argument("--worker", help="this run on another worker of the settings: another Claude account, or auto to pick one before each item")
+    run.add_argument("--worker", help="this run on another worker of the settings: another account, or auto to pick a Claude one before each item")
     run.add_argument("--colour", choices=["auto", "always", "never"], default="auto",
                      help="the script's colours, as ANSI codes: auto gives them to a terminal unless NO_COLOR is set")
     run.add_argument("--dry", action="store_true",
@@ -96,11 +96,12 @@ def _parser() -> argparse.ArgumentParser:
                                              "for a project's script run by hand - agentloop tracker <loop> append ...")
     tracker.add_argument("loop")
     tracker.add_argument("args", nargs=argparse.REMAINDER, help="the command and its arguments, as tracker.py takes them")
-    acc = sub.add_parser("accounts", help="this machine's Claude accounts: list them, add one as a worker, log one in")
+    acc = sub.add_parser("accounts", help="this machine's Claude and Codex accounts: list them, add one as a worker, log one in")
     acc_sub = acc.add_subparsers(dest="action", metavar="action")
     acc_sub.add_parser("list", help="the workers, whether each is logged in, and the folders found not yet added (the default)")
-    add = acc_sub.add_parser("add", help="add a worker on a Claude config folder")
-    add.add_argument("folder", help="the config folder, or default for the default account (~/.claude)")
+    add = acc_sub.add_parser("add", help="add a worker on a Claude config folder, or with --engine codex on a Codex one")
+    add.add_argument("folder", help="the config folder, or default for the default account (~/.claude, or ~/.codex)")
+    add.add_argument("--engine", choices=["claude", "codex"], default="claude", help="the program its sessions run on")
     add.add_argument("--name", help="the worker's name; the one list suggests when left out")
     login = acc_sub.add_parser("login", help="print the command that logs a worker's account in, for this OS's shell, or run it")
     login.add_argument("worker")
@@ -119,7 +120,7 @@ def _parser() -> argparse.ArgumentParser:
     new.add_argument("--key-stdin", action="store_true",
                      help="read the agents' key from standard input - asked for unseen on a terminal - and keep it in a "
                           "file only you can read, in the config folder's keys/; never on the command line")
-    new.add_argument("--worker", help="the Claude account it runs on; the default worker when left out")
+    new.add_argument("--worker", help="the worker, and so the account, it runs on; the default worker when left out")
     new.add_argument("--name", help="the loop's name; the project's when left out")
     new.add_argument("--repo", action="append", metavar="NAME=PATH", help="where a repository the project names is; asked for when left out")
     new.add_argument("--place", action="append", metavar="NAME=PATH", help="where a place the project names is; asked for when left out")
@@ -209,10 +210,11 @@ def _accounts(args: argparse.Namespace) -> int:
     try:
         settings = config.load_settings()
         if args.action == "add":
-            claude = engine.CLAUDE.normalize(args.folder)
-            name = args.name or engine.CLAUDE.suggest_name(claude)
-            accounts.add_worker(name, claude)
-            print(f"worker  {name}  {claude or '(default account)'}")
+            its = engine.ENGINES[args.engine]
+            folder = its.normalize(args.folder)
+            name = args.name or its.suggest_name(folder)
+            accounts.add_worker(name, folder, its=its)
+            print(f"worker  {name}  {its.name}  {folder or '(default account)'}")
             return 0
         if args.action == "login":
             worker = settings.worker(args.worker)
@@ -226,22 +228,35 @@ def _accounts(args: argparse.Namespace) -> int:
         if args.action == "default":
             accounts.set_default(args.worker)
             return 0
-        # Each program looked for once, before anything is said: a missing one is the whole answer.
-        programs = {its: its.find_program(its.setting(settings))
-                    for its in {engine.of(worker) for worker in settings.workers} or {engine.CLAUDE}}
+        # Each program looked for once, before anything is said: a missing one is the whole answer,
+        # unless another is there to say the rest of it.
+        programs: dict[engine.Engine, str] = {}
+        absent: dict[engine.Engine, session.SessionError] = {}
+        for its in {engine.of(worker) for worker in settings.workers} or {engine.CLAUDE}:
+            try:
+                programs[its] = its.find_program(its.setting(settings))
+            except session.SessionError as error:
+                absent[its] = error
+        if absent and not programs:
+            raise next(iter(absent.values()))
         default = settings.default_worker
         for worker in settings.workers:
             mark = "*" if default and worker.name == default.name else " "
             its = engine.of(worker)
             account = its.account(worker)
-            login = its.status(programs[its], account, sign_in=worker.sign_in)
-            print(f"{mark} {worker.name:<16} {account or '(default account)':<28} {login.line()}")
+            if its in absent:
+                login = engine.Login("unknown", its.name, detail=str(absent[its]))
+            else:
+                login = its.status(programs[its], account, sign_in=worker.sign_in)
+            print(f"{mark} {worker.name:<16} {its.name:<7} {account or '(default account)':<28} {login.line()}")
             print(f"  {'':<16} {its.sign_in_line(account, worker.sign_in)}")
             if login.state != "in":
                 how = its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(account)
                 print(f"  {'':<16} log in with: {how}")
-        for f in engine.CLAUDE.found(settings.workers):
-            print(f"  {f.name:<16} {f.account or '(default account)':<28} not added: agentloop accounts add {f.account or 'default'}")
+        for its in engine.ENGINES.values():
+            on = "" if its is engine.CLAUDE else f" --engine {its.name}"
+            for f in its.found(settings.workers):
+                print(f"  {f.name:<16} {its.name:<7} {f.account or '(default account)':<28} not added: agentloop accounts add {f.account or 'default'}{on}")
         return 0
     except (config.ConfigError, session.SessionError) as error:
         print(f"agentloop accounts: {error}", file=sys.stderr)

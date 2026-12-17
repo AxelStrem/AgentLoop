@@ -102,7 +102,7 @@ line naming both versions and saying which side to update.
    address the project gives.
 5. **Add a worker:** on **This machine**, or `agentloop accounts list`, which also lists the
    Claude config folders it found that are not added yet. `agentloop accounts add <folder>` adds one
-   (`default` for `~/.claude`), and `agentloop accounts login <worker>` prints the command that logs
+   (`default` for `~/.claude`; with `--engine codex`, a Codex folder, `default` for `~/.codex`), and `agentloop accounts login <worker>` prints the command that logs
    it in. Give the worker the server's address and the agents' key: paste it into **Paste a key**,
    and AgentLoop checks it signs in and keeps it in a file only you can read - or give the path of
    a key file of your own. The key itself never goes in the settings. The server and key belong to the worker, so one

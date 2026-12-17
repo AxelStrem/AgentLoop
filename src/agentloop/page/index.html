@@ -47,14 +47,16 @@
 
   <section id="view-machine" class="view" hidden>
     <div class="bar"><h2>Workers</h2></div>
-    <p class="note">Each worker is a Claude account, and the Overseer server its loops reach the trackers on, with the path of the agents' key file. The key itself is never shown.</p>
+    <p class="note">Each worker is a Claude or a Codex account, and the Overseer server its loops reach the trackers on, with the path of the agents' key file. The key itself is never shown.</p>
     <div id="workers"></div>
     <div id="found"></div>
     <form id="add-worker" class="inline">
-      <label>Claude folder <input name="claude" placeholder="~/.claude-account3, or empty for the default account"></label>
+      <label>runs on <select name="engine"><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+      <label><span id="add-worker-folder">Claude folder</span> <input name="folder"></label>
       <label>name <input name="name" placeholder="suggested from the folder"></label>
       <button type="submit">Add a worker</button>
     </form>
+    <p id="add-worker-note" class="note" hidden></p>
 
     <div class="bar"><h2>Settings</h2></div>
     <form id="machine-settings" class="fields"></form>

@@ -507,8 +507,8 @@ class Worker:
     overseer: dict | None
     # The Overseer username whose items this worker's loops take first, before items flagged first.
     manager: str | None = None
-    # How its sessions sign in to Claude when not by the folder's own login (item claude-container):
-    # {"token": VAR} or {"apiKey": VAR}, VAR naming the environment variable that holds the secret.
+    # How its sessions sign in when not by the folder's own login (item claude-container):
+    # {"token": VAR}, on Claude only, or {"apiKey": VAR}, VAR naming the environment variable that holds the secret.
     # The secret itself is never in the settings.
     sign_in: dict | None = None
     # The share of each usage window its loops may use before they pause, until the window resets
@@ -523,9 +523,12 @@ class Worker:
     # column or a mention, and leave those for no one to other loops (item assigned-only).
     assigned_only: bool = False
     # The program its sessions run on, and on Codex the account's folder, as `claude` is on Claude
-    # (item codex-engine). The settings name neither yet (item codex-worker).
+    # (items codex-engine, codex-worker): the one of the two that is not its engine's is None.
     engine: str = "claude"
     codex: str | None = None
+    # Its own model, effort or both for the routes it names, laid over the loop's (item
+    # codex-worker): {"high": {"model": ..., "effort": ...}}.
+    routes: dict = field(default_factory=dict)
 
     @property
     def enforced_limits(self) -> dict | None:
@@ -551,6 +554,10 @@ class Worker:
 # What a worker's `signIn` may name, and the variable claude reads each from.
 SIGN_IN = {"token": "CLAUDE_CODE_OAUTH_TOKEN", "apiKey": "ANTHROPIC_API_KEY"}
 VARIABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# The programs a worker's sessions may run on, each also the name of the worker's setting that
+# holds its account's folder (engine.py).
+ENGINES = ("claude", "codex")
 
 
 @dataclass
@@ -583,14 +590,12 @@ AUTO = "auto"
 
 def auto_base(settings: "Settings", loop: Loop) -> "Worker | None":
     """The worker an auto loop reaches its tracker as, and starts on until its first pick: any, when
-    the loop names its own server and key file - the default one then - else the default worker if
-    it names a server, else the first worker that does. None when no worker would do."""
+    the loop names its own server and key file, else one that names a server - the default worker
+    if it will do, else the first that does. Only a Claude worker: auto never picks a Codex one
+    (item codex-worker). None when no worker would do."""
+    able = [w for w in settings.workers if w.engine == "claude" and (loop.overseer or w.overseer)]
     default = settings.default_worker
-    if loop.overseer:
-        return default
-    if default is not None and default.overseer:
-        return default
-    return next((w for w in settings.workers if w.overseer), None)
+    return default if default in able else next(iter(able), None)
 
 
 def loop_worker(settings: "Settings", loop: Loop, worker: str | None = None) -> "Worker | None":
@@ -662,6 +667,8 @@ class Settings:
     defaults: dict = field(default_factory=dict)
     # The claude to run, for a PC where it is not on PATH; None finds it there.
     claude: str | None = None
+    # The codex to run, in the same way.
+    codex: str | None = None
     # The worker a loop made on the page starts with; None is the first (item accounts).
     default_worker_name: str | None = None
 
@@ -717,6 +724,28 @@ def _limits(where: str, at: str, raw) -> dict | None:
     return limits or None
 
 
+def _worker_routes(where: str, at: str, raw: Any) -> dict:
+    """A worker's `routes`: for each route it names, a model, an effort or both. What it leaves
+    out, or gives as null, is the loop's."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(where, at, "null, or an object with a route for any of " + ", ".join(ROUTE_KEYS))
+    routes = {}
+    for name, route in raw.items():
+        if name not in ROUTE_KEYS:
+            raise ConfigError(where, f"{at}.{name}", "no such route; the routes are " + ", ".join(ROUTE_KEYS))
+        if not isinstance(route, dict):
+            raise ConfigError(where, f"{at}.{name}", 'a route is {"model": ..., "effort": ...}, either left out for the loop\'s')
+        for key, value in route.items():
+            if key not in ("model", "effort"):
+                raise ConfigError(where, f"{at}.{name}.{key}", "a route has only model and effort")
+            if value is not None and not _text(value):
+                raise ConfigError(where, f"{at}.{name}.{key}", "a name, or null for the loop's")
+        routes[name] = {key: value for key, value in route.items() if value is not None}
+    return routes
+
+
 def parse_settings(raw: dict, path: Path) -> Settings:
     where = path.name
     _check_format(where, raw)
@@ -740,9 +769,19 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             raise ConfigError(where, f"{at}.name", f'a second worker named "{name}"')
         if name == AUTO:
             raise ConfigError(where, f"{at}.name", f'"{AUTO}" is not a worker name: a loop names it to have its worker picked for it')
-        claude = w.get("claude")
+        its_engine = w.get("engine") or "claude"
+        if its_engine not in ENGINES:
+            raise ConfigError(where, f"{at}.engine", " or ".join(f'"{v}"' for v in ENGINES) + ", the program its sessions run on")
+        claude, codex = w.get("claude"), w.get("codex")
+        # One engine's folder on a worker of the other is a worker set up as something it is not.
+        if claude is not None and its_engine != "claude":
+            raise ConfigError(where, f"{at}.claude", "this worker runs on Codex: its folder goes in codex")
+        if codex is not None and its_engine != "codex":
+            raise ConfigError(where, f"{at}.codex", 'this worker runs on Claude: its folder goes in claude, unless its engine is "codex"')
         if claude is not None and not _text(claude):
             raise ConfigError(where, f"{at}.claude", "the Claude config folder, or null for the default account")
+        if codex is not None and not _text(codex):
+            raise ConfigError(where, f"{at}.codex", "the Codex folder, CODEX_HOME, or null for ~/.codex")
         overseer = w.get("overseer")
         if overseer is not None:
             if not isinstance(overseer, dict) or not _text(overseer.get("server")) or not _text(overseer.get("keyFile")):
@@ -758,6 +797,9 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             raise ConfigError(where, f"{at}.signIn",
                               "null for the folder's login, or {\"token\": VARIABLE} or {\"apiKey\": VARIABLE}: "
                               "the name of the environment variable holding it, never the secret")
+        if sign_in is not None and its_engine == "codex" and "token" in sign_in:
+            raise ConfigError(where, f"{at}.signIn", "a token is Claude's: a Codex worker signs in by its folder's login, or with "
+                              '{"apiKey": VARIABLE}')
         limits = _limits(where, f"{at}.limits", w.get("limits"))
         extra_usage = w.get("extraUsage", False)
         if extra_usage is None:
@@ -769,7 +811,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             assigned_only = False
         if not isinstance(assigned_only, bool):
             raise ConfigError(where, f"{at}.assignedOnly", "true for its loops to take only the items assigned to its account; false or absent for those for no one too")
-        workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage, assigned_only))
+        workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage, assigned_only,
+                              its_engine, codex, _worker_routes(where, f"{at}.routes", w.get("routes"))))
 
     # Each loop's own keys checked first, then each copy filled in from the loop it is like, which
     # may come after it in the file.
@@ -852,13 +895,16 @@ def parse_settings(raw: dict, path: Path) -> Settings:
     claude = raw.get("claude")
     if claude is not None and not _text(claude):
         raise ConfigError(where, "claude", "the path of the claude to run, or null for the one on PATH")
+    codex = raw.get("codex")
+    if codex is not None and not _text(codex):
+        raise ConfigError(where, "codex", "the path of the codex to run, or null for the one on PATH")
     default_worker = raw.get("defaultWorker")
     if default_worker is not None and not any(w.name == default_worker for w in workers):
         raise ConfigError(where, "defaultWorker", f'no worker named "{default_worker}"')
     # An `overseer` - {"bin": ..., "library": ...}, where tracker.py once found the server that
     # served a tracker file and then Overseer's library - is let be in settings written then, and
     # means nothing now: the template comes from the server a worker names (item own-server).
-    return Settings(path, raw, workers, loops, raw.get("defaults") or {}, claude, default_worker)
+    return Settings(path, raw, workers, loops, raw.get("defaults") or {}, claude, codex, default_worker)
 
 
 def _list(raw: dict, key: str, where: str) -> list:

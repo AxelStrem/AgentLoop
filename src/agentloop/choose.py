@@ -19,7 +19,8 @@ The candidates are the workers that reach the loop's tracker with the server and
 reached with: the loop's own, else those of its base worker (`config.auto_base`). The bot the
 claims are made as is so the same whichever worker is picked; only the Claude half changes. They
 also have the base worker's `assignedOnly` (item assigned-only), so that which items the loop may
-take does not change from one to the next. Two
+take does not change from one to the next. Only Claude workers are candidates (item codex-worker):
+a Codex one is picked by hand, never by `auto`. Two
 workers on one Claude folder are one account (`engine.same_account`): they share its usage
 report, the newest either of them kept, and its count of loops at work.
 
@@ -169,13 +170,16 @@ def candidates(settings: config.Settings, loop: config.Loop) -> list[config.Work
     """The workers an auto loop may be on: those that reach its tracker with the server and key
     file it is reached with, whose sign-in is there to use - a token or key variable set, or the
     folder of a login - in the settings' order, and that take only assigned items if its base
-    worker does, and any if it does not."""
+    worker does, and any if it does not. Claude workers only: work planned for Claude's models
+    does not go to another company's because an account has more usage left."""
     reach = config.overseer_for(settings, loop, config.AUTO)
     if reach is None:
         return []
     base = config.auto_base(settings, loop)
     found = []
     for w in settings.workers:
+        if engine.of(w) is not engine.CLAUDE:
+            continue
         theirs = config.overseer_for(settings, loop, w.name)
         if not theirs or not _same_reach(theirs, reach):
             continue
