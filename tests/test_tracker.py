@@ -656,6 +656,34 @@ def test_file_review_without_a_note_is_refused(monkeypatch):
     assert server.appends == []
 
 
+# Item file-for: file --for sets the new item's `for` column, for an account the server keeps.
+def _filed_assignees(server):
+    return [fields.get("assignee") for _, address, fields in server.appends if address.endswith("/Items")]
+
+
+def test_file_for_sets_the_items_assignee(monkeypatch, capsys):
+    monkeypatch.delenv("OVERSEER_ITEM", raising=False)
+    monkeypatch.setattr(tracker, "add_comment", lambda *given, **named: "comment added")
+    server = _review_server(3, V3_FLAGS)
+    server.people = lambda t: [("ap31", "Axel"), ("blender_ap31", "Blender")]
+    tracker.file(tracker.Tracker(DOC, server), _filing(for_="blender_ap31"))
+    assert _filed_assignees(server) == [{"String": "blender_ap31"}]
+    assert "filed followup for blender_ap31" in capsys.readouterr().out
+    # Without --for the column is left as the template has it: for no one.
+    server = _review_server(3, V3_FLAGS)
+    tracker.file(tracker.Tracker(DOC, server), _filing())
+    assert _filed_assignees(server) == [None]
+
+
+def test_file_for_an_unknown_account_is_refused_and_files_nothing(monkeypatch):
+    monkeypatch.delenv("OVERSEER_ITEM", raising=False)
+    server = _review_server(3, V3_FLAGS)
+    server.people = lambda t: [("ap31", "Axel"), ("blender_ap31", "Blender")]
+    with pytest.raises(SystemExit, match="no account blendr_ap31 .*its accounts are ap31, blender_ap31"):
+        tracker.file(tracker.Tracker(DOC, server), _filing(for_="blendr_ap31"))
+    assert server.appends == []
+
+
 # Item tracker-advanced: tracker.py topic starts a Discussion topic.
 class TopicServer(WritingServer):
     """The writing stub, which also writes an appended topic into the document, as the server does."""

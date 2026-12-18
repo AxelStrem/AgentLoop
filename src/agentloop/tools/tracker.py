@@ -57,6 +57,8 @@
                                                is to check at testing
                            [--into project]    ... in another project's tracker, for work that is
                                                its
+                           [--for username]    ... for that account, its `for` column (assignee)
+                                               set: only when a person or the project says so
     python tracker.py topic <handle> <title> [--note text]
                                                a new topic on the Discussion tab, for something to
                                                talk over that is neither an item nor a feature; the
@@ -91,6 +93,7 @@
                                                a transcript written under a sound in the request
                                                of <added>, as heard writes one in a comment
     python tracker.py take <added> <handle> <title> [--labels a,b] [--parent h] [--after a,b]
+                         [--for username]
                                                the request of <added> filed as an item - the
                                                request's owner its owner, the request's text its
                                                first comment - and taken off the list; as JSON
@@ -135,6 +138,11 @@ claiming at once cannot both have it. The press also records the account whose k
 draws that account's chip beside the model while the item is worked; release takes both out.
 An item for no one - its `for` column, `assignee`, empty - is then given that account, which
 release leaves: the item stays that bot's, and only its loops take it again.
+
+file --for <username> (and take --for) files an item for a named account, as the page's `for`
+column does: refused unless the server keeps that account (people). Only the column counts - a
+mention in --note does not, the note being a loop's comment. A session uses it only when told to,
+by a person in the item it works or by the project's definition, never to route work by itself.
 
 A quick-add request (item quick-add) is an entry of the template's Inbox list, keyed by its
 `added`: an `owner` and a `text`, which may hold a recording as a comment does. A loop files each
@@ -1686,7 +1694,8 @@ def take(t, args):
         note_ = FROM_REQUEST.format(added=f.get('added'), owner=owner or 'someone not signed in') + '\n\n' + text
         given = argparse.Namespace(handle=args.handle, title=args.title, labels=args.labels,
                                    milestones=args.milestones, parent=args.parent,
-                                   after=args.after, points=1, ask=None, review=False, note=None)
+                                   after=args.after, points=1, ask=None, review=False, note=None,
+                                   for_=getattr(args, 'for_', None))
         # The note is given whole, past text_of: a request's text may begin with an @.
         with contextlib.redirect_stdout(io.StringIO()):
             file_in(t, given, owner=owner, auto=False)
@@ -2281,9 +2290,19 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
         sys.exit('--ask with no question: never a flag without its question')
     if getattr(args, 'review', False):
         review_allowed(t, args, args.handle)
+    # The `for` column: an account the server keeps, as the page's picker offers them, so a slip
+    # in the name never files an item no loop will ever take. Whether the tracker is shared with
+    # it cannot be told: the server shows sharing only to the document's owner, not to a bot's key.
+    assignee = getattr(args, 'for_', None)
+    if assignee:
+        known = [tag for tag, _ in t.server.people(t)]
+        if assignee not in known:
+            sys.exit(f'no account {assignee} on the server of {t.project}; its accounts are {", ".join(known)}')
     fields = {'added': quoted(now()), 'handle': quoted(args.handle)}
     if owner:
         fields['owner'] = quoted(owner)
+    if assignee:
+        fields['assignee'] = quoted(assignee)
     fields['title'] = quoted(args.title)
     if question:
         fields['stage'] = quoted('planning')
@@ -2312,7 +2331,8 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
     if question:
         said.append(add_comment(t, args.handle, question, literal=True))
     where = f' in {t.project}' if into else ''
-    print(f'filed {args.handle}{where}' + (f', flagged {", ".join(flags)}' if flags else '')
+    print(f'filed {args.handle}{where}' + (f' for {assignee}' if assignee else '')
+          + (f', flagged {", ".join(flags)}' if flags else '')
           + (' at planning' if question else '') + ''.join(f'; {s}' for s in said))
 
 
@@ -2709,6 +2729,7 @@ def main():
     p = command('file'); p.add_argument('handle'); p.add_argument('title')
     p.add_argument('--labels'); p.add_argument('--milestones'); p.add_argument('--points', default=1); p.add_argument('--parent')
     p.add_argument('--after'); p.add_argument('--note'); p.add_argument('--ask'); p.add_argument('--into')
+    p.add_argument('--for', dest='for_', metavar='USERNAME', help='the account the item is for, its assignee - only when told to')
     p.add_argument('--review', action='store_true',
                    help='flag it review: a person checks it at testing before it closes - with a --note saying what')
     p = command('topic'); p.add_argument('handle'); p.add_argument('title'); p.add_argument('--note')
@@ -2728,6 +2749,7 @@ def main():
     p = command('inbox-heard'); p.add_argument('added'); p.add_argument('path'); p.add_argument('text')
     p = command('take'); p.add_argument('added'); p.add_argument('handle'); p.add_argument('title')
     p.add_argument('--labels'); p.add_argument('--milestones'); p.add_argument('--parent'); p.add_argument('--after')
+    p.add_argument('--for', dest='for_', metavar='USERNAME', help='the account the item is for, its assignee')
     p = command('inbox-drop'); p.add_argument('added')
     p = command('inbox-claim'); p.add_argument('added')
     p = command('inbox-release'); p.add_argument('added')

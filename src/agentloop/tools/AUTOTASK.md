@@ -357,6 +357,12 @@ one, `Stages`, `Labels` and `Flags` the vocabularies. An open item looks like th
   question, `tracker.py file <handle> <title> --ask @<path>`: at `planning`, flagged `asked`, in
   one step - filed without it, it would be handed to the next session, which could only ask again.
   Do not fix it in the same session unless the item you are on cannot be finished without it.
+- **Filing for an account.** `tracker.py file ... --for <username>` files an item for that account,
+  setting its `for` column, which a loop that takes only its own account's items goes by; a
+  mention in `--note` does not count. Use it only when you are told to: by a person in the item
+  you work, or by the project's description or brief, which may say what kind of item goes to
+  which account. Never route work among accounts of your own accord. `tracker.py people` lists
+  the accounts.
 - **After any edit, `tracker.py check`** - it asks the server for the open list.
 
 The tracker has no file to edit: everything goes through `tracker.py`, and each change is written
