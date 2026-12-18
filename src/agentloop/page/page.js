@@ -9,7 +9,8 @@
 
 // What each run setting does, in a line (docs/settings.md, "Run settings").
 const SETTINGS = {
-  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex worker takes only the efforts.",
+  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex worker takes only the efforts: its models are in codexRoutes.",
+  codexRoutes: "On a Codex worker, the model, effort or both each kind of session gets, over the efforts of routes; a model left empty is Codex's own default. A worker's own routes go over these.",
   escalation: "The route a build moves to once its route's model has had its go at the item. Not on a Codex worker.",
   buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
@@ -44,6 +45,8 @@ const engineOf = (worker) => worker.engine || "claude";
 const folderText = (engine, folder) => folder || `the default account (${PROGRAMS[engine].home})`;
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
 const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice", "file"];
+// The run settings whose layers merge route by route (config.ROUTE_SETTINGS).
+const ROUTE_SETTINGS = ["routes", "codexRoutes"];
 const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo"];
 // The SGR codes colours.py writes, by the class the page draws each in.
 const SGR = {
@@ -58,7 +61,7 @@ const PANE_MIN_WIDTH = 420;
 
 const state = {
   loops: [], loopsVersion: null,
-  settings: null, settingsVersion: null, appDefaults: null,
+  settings: null, settingsVersion: null, appDefaults: null, codexModels: [],
   accounts: null, accountsAsked: null,
   panes: new Map(), active: null,
 };
@@ -152,7 +155,7 @@ function merged(...layers) {
   const out = {};
   for (const layer of layers) {
     for (const [key, value] of Object.entries(layer || {})) {
-      if (key === "routes") out.routes = { ...(out.routes || {}), ...copy(value) };
+      if (ROUTE_SETTINGS.includes(key)) out[key] = { ...(out[key] || {}), ...copy(value) };
       else out[key] = copy(value);
     }
   }
@@ -162,6 +165,11 @@ function merged(...layers) {
 function valueText(key, value) {
   if (value === null || value === undefined) return key === "trial" ? "none" : key === "model" ? "each route's own" : "";
   if (key === "routes") return ROUTE_KEYS.map((k) => `${k} ${routeText(value[k])}`).join(", ");
+  if (key === "codexRoutes") {
+    const set = ROUTE_KEYS.filter((k) => value[k] && (value[k].model || value[k].effort));
+    return set.length ? set.map((k) => `${k} ${[value[k].model || "default", value[k].effort].filter(Boolean).join("/")}`).join(", ")
+      : "Codex's default model, at the efforts of routes";
+  }
   if (key === "escalation") return routeText(value);
   if (key === "buildAfterTriage") return value.length ? value.join(", ") : "none";
   if (key === "push" || key === "autoStart" || key === "transcribeOnly") return value ? "on" : "off";
@@ -210,6 +218,36 @@ async function loadSettings() {
   state.settings = data.settings;
   state.settingsVersion = data.version;
   state.appDefaults = data.appDefaults;
+  state.codexModels = data.codexModels || [];
+}
+
+// The Codex models a Codex route is offered (item codex-models), as datalists the page keeps one
+// of: the models, shown by name, and the efforts of each, or of them all for a model not among
+// them. Only an offer: any name may be typed, another provider's model too.
+function codexLists() {
+  const all = [...new Set(state.codexModels.flatMap((m) => m.efforts))];
+  const lists = [["codex-models", state.codexModels.map((m) => [m.model, m.name])],
+    ["codex-efforts", all.map((e) => [e, ""])],
+    ...state.codexModels.map((m) => [`codex-efforts-${m.model}`, m.efforts.map((e) => [e, ""])])];
+  for (const [id, options] of lists) {
+    const list = $(id) || document.body.appendChild(h("datalist", { id }));
+    list.replaceChildren(...options.map(([value, label]) => h("option", { value, label: label || null })));
+  }
+}
+
+// A model and an effort input for a Codex route, offered the roster: the efforts offered follow
+// the model typed.
+function codexRouteInputs(route, name, empty = "Codex's default") {
+  codexLists();
+  const model = h("input", { class: "short", value: route.model || "", placeholder: empty, list: "codex-models", "aria-label": `${name} model` });
+  const effort = h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${name} effort` });
+  const follow = () => {
+    const known = state.codexModels.some((m) => m.model === model.value.trim());
+    effort.setAttribute("list", known ? `codex-efforts-${model.value.trim()}` : "codex-efforts");
+  };
+  model.addEventListener("input", follow);
+  follow();
+  return [model, effort];
 }
 
 // Each program answers for its accounts in a second or two, so the page asks once and keeps the answer
@@ -976,6 +1014,27 @@ function settingRow(key, value, beneath) {
       }
       return out;
     };
+  } else if (key === "codexRoutes") {
+    // Like routes, but either half may be left empty: Codex's default model, routes' effort.
+    const pairs = {};
+    for (const name of ROUTE_KEYS) {
+      const route = (value && value[name]) || (beneath.value && beneath.value[name]) || {};
+      const [model, effort] = codexRouteInputs(route, name);
+      pairs[name] = { model, effort, set: !!(value && value[name]) };
+      inputs.push(model, effort);
+      control.append(h("span", { class: "group" }, h("span", { class: "sub", text: name }), model, effort));
+    }
+    collect = () => {
+      const out = {};
+      for (const [name, pair] of Object.entries(pairs)) {
+        const route = {};
+        if (pair.model.value.trim()) route.model = pair.model.value.trim();
+        if (pair.effort.value.trim()) route.effort = pair.effort.value.trim();
+        const under = (beneath.value || {})[name] || {};
+        if (pair.set || (route.model || "") !== (under.model || "") || (route.effort || "") !== (under.effort || "")) out[name] = route;
+      }
+      return out;
+    };
   } else if (key === "escalation") {
     const model = h("input", { class: "short", value: (shown || {}).model || "", "aria-label": "model" });
     const effort = h("input", { class: "short", value: (shown || {}).effort || "", "aria-label": "effort" });
@@ -1072,7 +1131,7 @@ function beneathOf(layers) {
     let from = "the app";
     for (const [name, layer] of layers) {
       if (layer && Object.prototype.hasOwnProperty.call(layer, key)) {
-        value = key === "routes" ? { ...(value || {}), ...copy(layer[key]) } : copy(layer[key]);
+        value = ROUTE_SETTINGS.includes(key) ? { ...(value || {}), ...copy(layer[key]) } : copy(layer[key]);
         from = name;
       }
     }
@@ -1749,6 +1808,8 @@ function editWorker(name) {
   // Its own model and effort for each route; one left empty is the loop's, or Codex's default model.
   const routeInputs = ROUTE_KEYS.map((key) => {
     const route = (worker.routes || {})[key] || {};
+    // A Codex worker's are offered the Codex models (item codex-models).
+    if (engine === "codex") return [key, ...codexRouteInputs(route, key, "model")];
     return [key,
       h("input", { class: "short", value: route.model || "", placeholder: "model", "aria-label": `${key} model` }),
       h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${key} effort` })];
@@ -1773,7 +1834,7 @@ function editWorker(name) {
   root.append(
     field(`${program.label} folder`, [`The account's folder, ${program.variable}; empty for the default account.`, program.note].filter(Boolean).join(" "), account, engine),
     field("routes", "Its own model and effort for each kind of session, over the project's and the loop's. " + (engine === "codex"
-      ? "A model left empty is Codex's own default, never the project's, which is Claude's; an effort left empty is the project's."
+      ? "A model left empty is the run setting codexRoutes', else Codex's own default, never the project's, which is Claude's; an effort left empty is codexRoutes', else the project's."
       : "What is left empty is theirs."),
       routeInputs.map(([key, model, effort]) => h("span", { class: "group" }, h("span", { class: "sub", text: key }), model, effort)), "routes"),
     engine === "codex" ? field("prices", "For the cost of its sessions: a model a line, then dollars per million tokens of input, of cached input and of output. A model with no line is shown in tokens, with no cost.", prices, "prices") : "",

@@ -814,7 +814,9 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.settings_lock:
             settings = config.load_settings(path)
             # The app's own run settings too, beneath every layer: the page says where a value is from.
-            self._json({"version": version(path), "settings": settings.raw, "appDefaults": config.DEFAULTS})
+            # And the Codex models a Codex route is offered (item codex-models).
+            self._json({"version": version(path), "settings": settings.raw, "appDefaults": config.DEFAULTS,
+                        "codexModels": engine.CODEX_MODELS})
 
     def route_put_settings(self) -> None:
         body = self._body()

@@ -885,11 +885,16 @@ class Run:
     def routes(self) -> dict:
         """The routes on the worker the loop is on: the settings', with the worker's own model or
         effort over each it names. Where a project's models are not the engine's - Codex - the
-        settings give only the effort, and the model is the worker's or none, the program's own
-        default (item codex-worker)."""
-        none = {} if self.engine.project_models else {"model": ""}
+        settings' `routes` give only the effort, `codexRoutes` the model, the effort or both over
+        that, and the worker's own over both; a model none of them names is none, the program's
+        own default (items codex-worker, codex-models)."""
+        if self.engine.project_models:
+            over, none = {}, {}
+        else:
+            over, none = self.settings.get("codexRoutes") or {}, {"model": ""}
         own = self.worker.routes
-        return {name: {**route, **none, **own.get(name, {})} for name, route in self.settings["routes"].items()}
+        return {name: {**route, **none, **over.get(name, {}), **own.get(name, {})}
+                for name, route in self.settings["routes"].items()}
 
     def _s(self, key: str):
         return self.settings[key]

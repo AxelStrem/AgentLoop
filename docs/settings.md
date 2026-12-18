@@ -418,7 +418,7 @@ folder on the server, as `tracker.py projects` lists them.
 | `engine` | the program its sessions run on: `"claude"`, the default, or `"codex"`. See "A Codex worker" below | |
 | `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account. Refused on a Codex worker | `Account` |
 | `codex` | on a Codex worker, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on a Claude worker | |
-| `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's; what one leaves out is theirs | |
+| `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's, and on a Codex worker over `codexRoutes`; what one leaves out is theirs | |
 | `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null` | `Server`, `KeyFile` |
 | `prices` | on a Codex worker, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. See "A Codex worker" below. Refused on a Claude worker, whose sessions say their cost | |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
@@ -497,10 +497,15 @@ Overseer is needed on the machine.
 **A Codex worker** (item `codex-worker`): a worker with `engine: "codex"` runs its sessions on Codex
 CLI. [codex.md](codex.md) is a guide to setting one up. Add one on the page, choosing Codex, or with `agentloop accounts add <folder> --engine codex`
 (`default` for `~/.codex`).
-- **Models.** The models a project's `routes` name are Claude's, so none is passed to Codex. With no
-  model in the worker's own `routes`, Codex uses its own default, at the effort the project's route
-  gives. Such a session is signed `codex (high)` in the tracker, since Codex does not say which
-  model it ran. `escalation`, `trial` and the run setting `model` do not apply on a Codex worker;
+- **Models.** The models a project's `routes` name are Claude's, so none is passed to Codex: its
+  model comes from the run setting `codexRoutes` (item `codex-models`), in the machine's `defaults`,
+  a project's or a loop's settings, and the worker's own `routes` go over that. Each route's model
+  and effort is the worker's, else `codexRoutes`', else - the effort only - `routes`'. With no model
+  in either, Codex uses its own default, and such a session is signed `codex (high)` in the
+  tracker, since Codex does not say which model it ran. The page offers the models of Codex's own
+  catalog in a Codex route - Astra 6.3 (`gpt-6.3-astra`), Sol 6.2 (`gpt-6.2-sol`), Terra 6.1
+  (`gpt-6.1-terra`) and Luna 6 (`gpt-6-luna`), read from codex-cli 0.178.0 with
+  `codex debug models --bundled` - but a route may name any model, another provider's too. `escalation`, `trial` and the run setting `model` do not apply on a Codex worker;
   `agentloop run --model`, given for one run, does.
 - **Custom providers, open models and MCP servers** need no setting here. They go in the
   `config.toml` of the worker's Codex folder, which AgentLoop never writes.
@@ -650,6 +655,7 @@ One set of keys, wherever they are written:
 | key | default | the script's |
 | --- | --- | --- |
 | `routes` | `triage` opus/medium, `trivial` sonnet/medium, `low` sonnet/high, `medium` opus/medium, `high` opus/high, `unassigned` opus/medium, `voice` sonnet/medium, `file` sonnet/medium | `$Routes`; `voice` and `file` are not the script's |
+| `codexRoutes` | `{}`: on a Codex worker, the model, effort or both for any of the routes, over the efforts of `routes`: `{"high": {"model": "gpt-6.3-astra", "effort": "xhigh"}}`. A route or a half left out is Codex's own default model and the effort of `routes`. See "A Codex worker" | not the script's |
 | `escalation` | opus/medium | `$Escalation` |
 | `buildAfterTriage` | `["medium", "high"]` | `$BuildAfterTriage` |
 | `buildInTriageUpTo` | `2` | `$BuildInTriageUpTo` |
@@ -836,8 +842,8 @@ Read in this order, each layer overriding the one before:
 3. the project's `settings`, from its definition;
 4. the loop's `settings`.
 
-The project's choice beats a machine-wide default, and a loop's own beats both. `routes` merge per
-key, as the script merges `$Routes` (a layer that names `low` replaces `low` only); every other key
+The project's choice beats a machine-wide default, and a loop's own beats both. `routes` and
+`codexRoutes` merge per key, as the script merges `$Routes` (a layer that names `low` replaces `low` only); every other key
 replaces. An unknown key is an error, so a misspelling does not pass silently. `loop-settings.json`
 (permissions and the guard hook) is not a setting: it stays the app's, and is written for each
 session with this machine's paths (item `tools`).

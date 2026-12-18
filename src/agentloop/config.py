@@ -52,6 +52,11 @@ DEFAULTS: dict[str, Any] = {
         "voice": {"model": "sonnet", "effort": "medium"},
         "file": {"model": "sonnet", "effort": "medium"},
     },
+    # Not the script's, which has no Codex (item codex-models): the model, effort or both each
+    # route gets on a Codex worker, whose sessions take only the efforts of `routes`, since its
+    # models are Claude's. A route it leaves out, or a field, is Codex's own default model and the
+    # effort `routes` gives; a worker's own `routes` go over it.
+    "codexRoutes": {},
     "escalation": {"model": "opus", "effort": "medium"},
     "buildAfterTriage": ["medium", "high"],
     "buildInTriageUpTo": 2,
@@ -241,6 +246,8 @@ def check_run_settings(where: str, field: str, settings: Any) -> None:
                 if name not in ROUTE_KEYS:
                     raise ConfigError(where, f"{at}.{name}", "no such route; the routes are " + ", ".join(ROUTE_KEYS))
                 _check_route(where, f"{at}.{name}", route)
+        elif key == "codexRoutes":
+            settings[key] = _partial_routes(where, at, value, "Codex's default")
         elif key == "escalation":
             _check_route(where, at, value)
         elif key == "buildAfterTriage":
@@ -730,6 +737,12 @@ def _limits(where: str, at: str, raw) -> dict | None:
 def _worker_routes(where: str, at: str, raw: Any) -> dict:
     """A worker's `routes`: for each route it names, a model, an effort or both. What it leaves
     out, or gives as null, is the loop's."""
+    return _partial_routes(where, at, raw, "the loop's")
+
+
+def _partial_routes(where: str, at: str, raw: Any, beneath: str) -> dict:
+    """Routes laid over others, a worker's or the run setting `codexRoutes`: for each route named,
+    a model, an effort or both, what is left out or null being `beneath`'s. The nulls are dropped."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -739,12 +752,12 @@ def _worker_routes(where: str, at: str, raw: Any) -> dict:
         if name not in ROUTE_KEYS:
             raise ConfigError(where, f"{at}.{name}", "no such route; the routes are " + ", ".join(ROUTE_KEYS))
         if not isinstance(route, dict):
-            raise ConfigError(where, f"{at}.{name}", 'a route is {"model": ..., "effort": ...}, either left out for the loop\'s')
+            raise ConfigError(where, f"{at}.{name}", 'a route is {"model": ..., "effort": ...}, either left out for ' + beneath)
         for key, value in route.items():
             if key not in ("model", "effort"):
                 raise ConfigError(where, f"{at}.{name}.{key}", "a route has only model and effort")
             if value is not None and not _text(value):
-                raise ConfigError(where, f"{at}.{name}.{key}", "a name, or null for the loop's")
+                raise ConfigError(where, f"{at}.{name}.{key}", "a name, or null for " + beneath)
         routes[name] = {key: value for key, value in route.items() if value is not None}
     return routes
 
@@ -953,14 +966,18 @@ def load_machine(path: Path | None = None) -> Machine:
 
 # Run settings, layered
 
+# The run settings whose layers merge route by route: one that names `low` replaces `low` only.
+ROUTE_SETTINGS = ("routes", "codexRoutes")
+
+
 def merge_layers(*layers: dict | None) -> dict:
     """Layers of run settings made one, as effective_settings lays them over each other: what a copy
     of a loop runs with is the loop's settings, then its own."""
     result: dict = {}
     for layer in layers:
         for key, value in (layer or {}).items():
-            if key == "routes":
-                result["routes"] = {**result.get("routes", {}), **copy.deepcopy(value)}
+            if key in ROUTE_SETTINGS:
+                result[key] = {**result.get(key, {}), **copy.deepcopy(value)}
             else:
                 result[key] = copy.deepcopy(value)
     return result
@@ -968,13 +985,13 @@ def merge_layers(*layers: dict | None) -> dict:
 
 def effective_settings(*layers: dict | None) -> dict:
     """The app's defaults, then each layer in turn: the machine's `defaults`, the project's
-    `settings`, the loop's `settings`. `routes` merge per route, as the script merges a project's
-    Routes over `$Routes`; every other key replaces."""
+    `settings`, the loop's `settings`. `routes` and `codexRoutes` merge per route, as the script
+    merges a project's Routes over `$Routes`; every other key replaces."""
     result = copy.deepcopy(DEFAULTS)
     for layer in layers:
         for key, value in (layer or {}).items():
-            if key == "routes":
-                result["routes"].update(copy.deepcopy(value))
+            if key in ROUTE_SETTINGS:
+                result[key].update(copy.deepcopy(value))
             else:
                 result[key] = copy.deepcopy(value)
     return result

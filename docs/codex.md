@@ -35,8 +35,11 @@ variable's name. The key itself never goes in the settings.
    - **a server**: tick it, give the server's address, paste the new account's key and **Save key**;
    - **assigned items only**: tick it. Its loops then take only the items for its account, by their
      `for` column or a mention. Without it they take items for no one too;
-   - **routes**: the model and effort for each kind of session. With no model, Codex uses its own
-     default. The project's `opus` and `sonnet` are never passed to Codex;
+   - **routes**: this worker's own model and effort for each kind of session, offered Codex's models:
+     Astra 6.3, Sol 6.2, Terra 6.1 and Luna 6. To set them for every Codex worker at once, use the run
+     setting **codexRoutes** instead, under **Run settings for every loop here** on **This machine**, or in a project's or a
+     loop's settings; a worker's own go over it. With no model in either, Codex uses its own default.
+     The project's `opus` and `sonnet` are never passed to Codex;
    - **prices**: dollars per million tokens, a model a line. Without them a session shows its tokens
      and a cost of 0, since Codex does not report a cost;
    - **extra usage**: leave it unticked, and a session ends once the plan's allowance is used up,

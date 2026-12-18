@@ -1370,6 +1370,20 @@ class CodexReader:
         self._on_event(Event("result", data=r.final))
 
 
+# The models Codex runs, for the page to offer in a Codex route (item codex-models): each by the
+# name `codex -m` takes, the name people know it by, and the efforts it takes. Read from the
+# catalog codex-cli 0.178.0 ships with, `codex debug models --bundled`, which makes no model call:
+# the current version of each family, the newest first, as the catalog orders them. Only an
+# offer: a route may name any model, another provider's through Codex's config.toml too.
+CODEX_MODELS: tuple[dict, ...] = (
+    {"model": "gpt-6.3-astra", "name": "Astra 6.3",
+     "efforts": ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")},
+    {"model": "gpt-6.2-sol", "name": "Sol 6.2", "efforts": ("low", "medium", "high", "xhigh", "max", "ultra")},
+    {"model": "gpt-6.1-terra", "name": "Terra 6.1", "efforts": ("low", "medium", "high", "xhigh", "max", "ultra")},
+    {"model": "gpt-6-luna", "name": "Luna 6", "efforts": ("low", "medium", "high", "xhigh", "max")},
+)
+
+
 # Which engine
 
 CLAUDE = Claude()
