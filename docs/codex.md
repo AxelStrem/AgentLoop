@@ -5,8 +5,8 @@ another provider's through Codex. This guide sets one up for one kind of work - 
 Blender is the example - while the other loops go on as before. What each setting does in full is in
 [settings.md](settings.md), under "A Codex worker" and "A Codex session's guard".
 
-Tried on Windows with Codex 0.178.0 and Blender 5.2, against a made-up model. macOS and Linux are
-untried.
+Tried on Windows with Codex 0.178.0 and Blender 5.2, against a made-up model. On Linux, Codex
+and the guard were tried in the container image with 0.179.0, without Blender. macOS is untried.
 
 ## Codex and its login
 
@@ -18,6 +18,11 @@ codex login                # a ChatGPT plan; or use an API key, below
 The login is kept in Codex's folder, `~/.codex`. A worker can have a folder of its own, with its own
 login, models and MCP servers: name the folder when you add the worker, then log in with the command
 that the worker's card, or `agentloop accounts login <worker>`, gives.
+
+On a Linux machine with no display, such as a server or a container, that command is `codex login
+--device-auth`, which gives an address and a code to enter on any machine. Device code login has to
+be allowed first, in ChatGPT's security settings. [container.md](container.md), "Codex", has the
+whole of it for the container image, which installs Codex by itself.
 
 To pay per use with an API key instead, put the key in an environment variable where `agentloop`
 runs. In the worker's **Edit**, set **signs in with** to an API key and **variable** to that

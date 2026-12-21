@@ -161,7 +161,7 @@ def test_on_the_command_line(machine, capsys, monkeypatch):
     said = capsys.readouterr().out
     assert "unknown: codex not found" in said and "logged in (CLAUDE)" in said and "not added" not in said
     assert cli.main(["accounts", "login", "codex"]) == 0
-    assert capsys.readouterr().out.strip().endswith("codex login")
+    assert "codex login" in capsys.readouterr().out
 
 
 def test_on_the_page(machine):

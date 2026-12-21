@@ -33,7 +33,8 @@ from agentloop import config, engine, session, usage
 def run_login(program: str, worker: config.Worker) -> int:
     """Runs the login in this terminal, with the worker's account folder in its variable, the folder
     made first so that a container's volume holds it. claude prints an address to open on any
-    machine and reads the code back, so no browser is needed here."""
+    machine and reads the code back, and codex one to enter its code at where there is no display, so
+    no browser is needed here."""
     its = engine.of(worker)
     argv = its.login_argv(program, worker.sign_in)
     account = its.account(worker)

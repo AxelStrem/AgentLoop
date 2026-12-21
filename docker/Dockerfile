@@ -11,7 +11,8 @@
 # claude is not in the image (item docker-claude-runtime): the entrypoint installs it as the user into
 # the /data volume on the first start, with Anthropic's native installer, and it updates itself
 # there. The image has neither node nor npm (item docker-image-size): a project that needs node
-# lists it in its Brewfile.
+# lists it in its Brewfile. OpenAI's codex is installed there in the same way, when AGENTLOOP_CODEX
+# is 1 (item codex-in-docker).
 FROM python:3.12-slim-bookworm
 
 # git and ssh for the loops; tini to pass docker's stop on to serve and reap what dies; gosu to run
@@ -42,18 +43,20 @@ RUN PIP_ROOT_USER_ACTION=ignore pip install --no-cache-dir /tmp/wheels/*.whl && 
 
 COPY docker/entrypoint.sh /usr/local/bin/agentloop-entrypoint
 COPY docker/ensure-claude.sh /usr/local/bin/agentloop-ensure-claude
-RUN chmod 755 /usr/local/bin/agentloop-entrypoint /usr/local/bin/agentloop-ensure-claude
+COPY docker/ensure-codex.sh /usr/local/bin/agentloop-ensure-codex
+RUN chmod 755 /usr/local/bin/agentloop-entrypoint /usr/local/bin/agentloop-ensure-claude \
+      /usr/local/bin/agentloop-ensure-codex
 
 # Settings, logs, the workers' Claude folders, key files and each project's tools under /data, and
 # the user's home there too, so that ~/.claude, ~/.ssh, git's settings and claude itself (in
-# ~/.local, where it updates itself) outlast a new image.
+# ~/.local, where it updates itself), and codex beside it, outlast a new image.
 ENV AGENTLOOP_HOME=/data \
     HOME=/data/home \
     AGENTLOOP_HOST=0.0.0.0 \
     PUID=99 \
     PGID=100
 # The one folder every project's repositories are cloned under (a single mount), what
-# `brew shellenv` would set, claude's folder in the volume, and brew's own update at most once a
+# `brew shellenv` would set, claude's and codex's folder in the volume, and brew's own update at most once a
 # day rather than before every install.
 ENV AGENTLOOP_CODE=/code \
     AGENTLOOP_BREW=1 \

@@ -12,6 +12,9 @@
 # source takes minutes. A release is also what the loops talk to, since the deployed server is one.
 # In CI those tests fail rather than skip when the binary is missing, so they cannot quietly stop
 # running.
+#
+# On Linux it has Codex too (item codex-in-docker), for the tests that hold the guard against the real
+# program, with a made-up model on loopback and no account.
 
 name: tests
 
@@ -118,6 +121,16 @@ jobs:
             esac
           fi
           ffmpeg -hide_banner -version | head -1
+
+      # The latest, as the container image installs it: a Codex update that takes the guard away
+      # should fail here.
+      - name: Install Codex
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/codex-install.sh" https://chatgpt.com/codex/install.sh
+          CODEX_NON_INTERACTIVE=1 sh "$RUNNER_TEMP/codex-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/codex" --version
 
       # -rsfE lists every skipped test and why, and every failed or errored one. Failed tests are
       # also made annotations of the job (tests/conftest.py), which anyone can read through the API,

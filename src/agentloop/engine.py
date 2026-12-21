@@ -727,8 +727,8 @@ APP_SERVER_ENDS = 10
 
 class Codex(Engine):
     """Codex CLI, `codex` (item codex-engine). Its account is the folder CODEX_HOME names. Written
-    against codex-cli 0.178.0 and tried with it on Windows, its model a made-up one on loopback;
-    macOS and Linux are untried.
+    against codex-cli 0.178.0 and tried with it on Windows, and with 0.179.0 on Linux, its model a
+    made-up one on loopback; macOS is untried.
 
     - **Its settings are a profile,** `agentloop-<loop>.config.toml` in the account's folder,
       written before each session: the system prompt, the effort and the guard hook. Codex lays it
@@ -1021,19 +1021,28 @@ class Codex(Engine):
 
     def login_command(self, account: str | None, windows: bool | None = None) -> str:
         windows = os.name == "nt" if windows is None else windows
+        login = " ".join(["codex", *self._login_arguments()])
         if account is None:
             if windows:
-                return "Remove-Item Env:CODEX_HOME -ErrorAction SilentlyContinue; codex login"
-            return "env -u CODEX_HOME codex login"
+                return f"Remove-Item Env:CODEX_HOME -ErrorAction SilentlyContinue; {login}"
+            return f"env -u CODEX_HOME {login}"
         folder = str(self.home(account))
         if windows:
-            return f"$env:CODEX_HOME = {_quote_powershell(folder)}; codex login"
-        return f"CODEX_HOME={shlex.quote(folder)} codex login"
+            return f"$env:CODEX_HOME = {_quote_powershell(folder)}; {login}"
+        return f"CODEX_HOME={shlex.quote(folder)} {login}"
+
+    @staticmethod
+    def _login_arguments() -> list[str]:
+        """`login`, which opens a browser that comes back to a port of this machine. A Linux with no
+        display - a container, a server over SSH - has no browser that could, so there Codex gives
+        an address and a code to enter on any machine instead (item codex-in-docker)."""
+        headless = config.this_system() == "linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+        return ["login", "--device-auth"] if headless else ["login"]
 
     def login_argv(self, program: str, sign_in: dict | None) -> list[str]:
         if sign_in:
             raise SessionError("An API key is made on OpenAI's platform, not by codex: " + self.sign_in_hint(sign_in) + ".")
-        return [program, "login"]
+        return [program, *self._login_arguments()]
 
     def sign_in_line(self, account: str | None, sign_in: dict | None, environ: dict[str, str] | None = None) -> str:
         environ = os.environ if environ is None else environ

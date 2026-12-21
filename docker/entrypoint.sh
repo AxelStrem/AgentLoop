@@ -5,7 +5,8 @@
 # --dangerously-skip-permissions as root, and what sessions write to the mounted clones must belong
 # to the person, not to root. Started as another user already (`docker run --user`), it does none of
 # this and runs the command as it is. Either way it first makes sure claude is installed in the
-# volume, as the user (agentloop-ensure-claude, item docker-claude-runtime).
+# volume, as the user (agentloop-ensure-claude, item docker-claude-runtime), and codex when asked
+# for (agentloop-ensure-codex, item codex-in-docker).
 #
 #   PUID, PGID         the user and group to run as; 99 and 100 when unset. Never 0.
 #   EXTRA_PACKAGES     Debian packages a project needs beyond the image's, installed at each start
@@ -18,6 +19,8 @@
 #                      the user when root owns it, as a new mount does, and nothing inside it
 #   AGENTLOOP_BREW     1 (the image's): Homebrew at its prefix, filled from the image's copy when
 #                      empty, and given to the user (item brew-tools)
+#   AGENTLOOP_CODEX    1 to install OpenAI's codex in the volume and update it at each start
+#   CODEX_RELEASE      the version of codex to install; the latest when unset
 #
 # An SSH key needs nothing here: put it in /data/home/.ssh, with a known_hosts beside it.
 # No secret is printed.
@@ -27,6 +30,7 @@ set -eu
 if [ "$(id -u)" != "0" ]; then
     # A claude that cannot be installed leaves the page running, to report it.
     agentloop-ensure-claude || true
+    agentloop-ensure-codex || true
     exec "$@"
 fi
 
@@ -102,6 +106,8 @@ as_user() { gosu "$PUID:$PGID" env HOME="$HOME" "$@"; }
 # claude lives in the user's home in the volume and updates itself there. One that cannot be
 # installed leaves the page running, to report it, rather than the container restarting over it.
 as_user agentloop-ensure-claude || true
+# codex too, when AGENTLOOP_CODEX is 1; it is brought up to date at each start.
+as_user agentloop-ensure-codex || true
 
 [ -z "${GIT_USER_NAME:-}" ] || as_user git config --global user.name "$GIT_USER_NAME"
 [ -z "${GIT_USER_EMAIL:-}" ] || as_user git config --global user.email "$GIT_USER_EMAIL"

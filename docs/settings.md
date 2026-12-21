@@ -510,7 +510,8 @@ CLI. [codex.md](codex.md) is a guide to setting one up. Add one on the page, cho
 - **Custom providers, open models and MCP servers** need no setting here. They go in the
   `config.toml` of the worker's Codex folder, which AgentLoop never writes.
 - **Signing in.** Its login is the one in its folder, made by `codex login` with `CODEX_HOME` set to
-  it, and asked of `codex login status`. Or `signIn` is `{"apiKey": VARIABLE}`: each session then
+  it, and asked of `codex login status`. On Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` set
+  the login is `codex login --device-auth`, which needs no browser there. Or `signIn` is `{"apiKey": VARIABLE}`: each session then
   gets the key as `CODEX_API_KEY`, the variable `codex exec` reads one from (not `OPENAI_API_KEY`).
   `codex login status` knows nothing of that key, so such a worker is told by its variable alone.
 - **Found:** `~/.codex` is offered to be added when it holds a login and no worker is on it.
@@ -552,7 +553,7 @@ What guards its sessions is under "A Codex session's guard".
   session counts as limited only when a rate report refuses it, never by the words of an error, so
   an API rate limit is a failed session and not a wait. Its usage line says it is billed per use.
 - **Logging in inside a container:** `agentloop accounts login <worker> --run` runs the login in
-  the terminal it is given (`docker exec -it`). It makes the worker's folder first, and runs
+  the terminal it is given (`docker exec -it -u <PUID>:<PGID>`). It makes the worker's folder first, and runs
   `claude setup-token` for a token worker. claude prints an address to open on any machine and
   reads the code back.
 - **Two loops on one account** share its usage: two workers on the same Claude folder are one
@@ -930,7 +931,7 @@ session has the permissions a Claude session has: Codex's own sandbox and approv
   `write_stdin`). A session that starts a shell and types a `git push` into it is not stopped. The
   guide tells sessions not to, and nothing enforces it.
 
-Tried with codex-cli 0.178.0 on Windows, against a made-up model; macOS and Linux are untried.
+Tried with codex-cli 0.178.0 on Windows and 0.179.0 on Linux, against a made-up model; macOS is untried.
 
 ## What a session is told of the machine
 

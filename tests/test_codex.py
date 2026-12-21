@@ -113,7 +113,8 @@ def test_its_variables(home):
     assert {"CODEX_", "OPENAI_"} <= set(setup.REFUSED_PREFIXES)
 
 
-def test_its_worker_and_commands(tmp_path, home):
+def test_its_worker_and_commands(tmp_path, home, monkeypatch):
+    monkeypatch.setenv("DISPLAY", ":0")
     on = config.Worker("modeller", None, None, engine="codex", codex=str(home))
     other = config.Worker("claude", None, None)
     assert engine.of(on) is CODEX and engine.of(other) is engine.CLAUDE
@@ -127,6 +128,21 @@ def test_its_worker_and_commands(tmp_path, home):
     (tmp_path / "nobody" / ".codex" / "auth.json").write_text("{}")
     assert [(f.name, f.account) for f in CODEX.found([other])] == [("codex", None)]
     assert CODEX.found([config.Worker("modeller", None, None, engine="codex")]) == []
+
+
+@pytest.mark.parametrize("system, display, device", [
+    ("linux", None, True), ("linux", "DISPLAY", False), ("linux", "WAYLAND_DISPLAY", False),
+    ("macos", None, False), ("windows", None, False)])
+def test_its_login_where_no_browser_can_come_back(home, monkeypatch, system, display, device):
+    monkeypatch.setattr(config, "this_system", lambda: system)
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    if display:
+        monkeypatch.setenv(display, ":0")
+    login = ["login", "--device-auth"] if device else ["login"]
+    assert CODEX.login_argv("c", None) == ["c", *login]
+    for account in (None, str(home)):
+        assert CODEX.login_command(account, windows=system == "windows").endswith(" codex " + " ".join(login))
 
 
 @pytest.mark.parametrize("said, state, method", [

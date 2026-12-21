@@ -13,7 +13,8 @@
 # The container image (item docker-image, docker/Dockerfile) is built from the same wheel and tried:
 # started with an empty /data and a token, the page must send a visitor to its sign-in, take the
 # token and refuse a wrong one, run as the user 99 and not as root, install claude into the volume
-# at its first start and keep it there at the next (item docker-claude-runtime), carry no node (item
+# at its first start and keep it there at the next (item docker-claude-runtime), codex too when
+# asked for (item codex-in-docker), carry no node (item
 # docker-image-size), install a Brewfile's jq as that user (item brew-tools) and update its shallow
 # Homebrew, and end at once on docker stop.
 # On a tag, once the image was tried, the publish job pushes it to ghcr.io/<owner>/agentloop as
@@ -325,10 +326,10 @@ jobs:
           token="$(openssl rand -hex 24)"
           data="$RUNNER_TEMP/data"
           mkdir -p "$data"
-          docker run -d --name agentloop-try -e AGENTLOOP_TOKEN="$token" -v "$data:/data" -p 8765:8765 agentloop:try
+          docker run -d --name agentloop-try -e AGENTLOOP_TOKEN="$token" -e AGENTLOOP_CODEX=1 -v "$data:/data" -p 8765:8765 agentloop:try
           page=http://127.0.0.1:8765
           answer() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
-          # The first start downloads claude into the volume before serve starts.
+          # The first start downloads claude and codex into the volume before serve starts.
           for i in $(seq 300); do
             [ "$(answer "$page/")" = "303" ] && break
             sleep 1
@@ -346,7 +347,7 @@ jobs:
           uid="$(docker top agentloop-try -eo pid,uid,args | awk '/agentloop serve/ && !/tini/ {print $2; exit}')"
           [ "$uid" = "99" ] || fail "serve runs as uid '$uid', not 99"
           [ "$(stat -c %u "$data/home")" = "99" ] || fail "/data/home does not belong to 99"
-          for tool in "claude --version" "git --version" "agentloop --version" "brew --version"; do
+          for tool in "claude --version" "codex --version" "git --version" "agentloop --version" "brew --version"; do
             docker exec -u 99:100 -e HOME=/data/home agentloop-try $tool || fail "$tool did not run as the user"
           done
           # A Brewfile's tools install as the user, from a bottle, into Homebrew's prefix.
@@ -358,6 +359,9 @@ jobs:
           [ "$found" = "/data/home/.local/bin/claude" ] || fail "claude is at '$found', not in the volume's /data/home/.local/bin"
           docker logs agentloop-try 2>&1 | grep -q "claude .* installed in /data/home/.local" \
             || fail "the first start did not say it installed claude"
+          # So was codex, which AGENTLOOP_CODEX asked for.
+          found="$(docker exec -u 99:100 -e HOME=/data/home agentloop-try sh -c 'command -v codex')" || true
+          [ "$found" = "/data/home/.local/bin/codex" ] || fail "codex is at '$found', not in the volume's /data/home/.local/bin"
           # The image has no node: it belongs in a project's Brewfile.
           if docker exec -u 99:100 -e HOME=/data/home agentloop-try sh -c 'command -v node || command -v npm'; then
             fail "the image has node or npm, which it should leave to the Brewfiles"
@@ -376,6 +380,10 @@ jobs:
             || fail "the second start installed claude again"
           docker logs agentloop-try 2>&1 | grep -q "in /data/home/.local, updating itself there" \
             || fail "the second start did not find claude in the volume"
+          docker logs agentloop-try 2>&1 | grep -q "codex.* is in /data/home/.local" \
+            || fail "the second start did not find codex in the volume"
+          docker exec -u 99:100 -e HOME=/data/home agentloop-try codex --version \
+            || fail "codex did not run after the second start"
           # docker stop reaches serve through tini, and serve ends on it rather than being killed
           # after docker's 10 s.
           started="$(date +%s)"
