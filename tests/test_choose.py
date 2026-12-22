@@ -300,3 +300,99 @@ def test_a_cut_off_session_is_taken_up_on_the_worker_it_ran_on(tmp_path, monkeyp
     monkeypatch.setattr(engine.CLAUDE, "find_transcript", lambda sid, claude=None: Path(sid) if claude == str(home / "c2") else None)
     taken = run.take_interrupted()
     assert run.worker.name == "w2" and taken is not None and taken.resume
+
+
+# Which workers take part (item auto-select-agent-modes)
+
+def test_a_worker_is_included_on_claude_and_excluded_on_codex_unless_named():
+    claude, codex = worker("c"), worker("x", engine="codex")
+    assert (choose.mode(claude, {}), choose.mode(codex, None)) == ("include", "exclude")
+    assert (choose.mode(claude, {"c": "exclude"}), choose.mode(codex, {"x": "force"})) == ("exclude", "force")
+
+
+def test_an_excluded_worker_is_no_candidate(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    assert [w.name for w in choose.candidates(s, a_loop(), {"w1": "exclude"})] == ["w2"]
+    accounts.save_usage("w1", rate(used5=0.0, used7=0.0), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.5, used7=0.9), NOW - 60)
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, modes={"w1": "exclude"})
+    assert picked.worker.name == "w2" and [j.worker.name for j in picked.judged] == ["w2"]
+
+
+def test_a_forced_worker_ignores_its_week():
+    # Little of its week left, and most of the week still to go: forced, it scores as though full.
+    plain = judged(rate(used5=0.1, used7=0.9, days7=6))
+    forced = judged(rate(used5=0.1, used7=0.9, days7=6), forced=True)
+    assert forced.score > plain.score and forced.score == pytest.approx(choose.WEEK_CAP)
+    # Its blocks are any other's.
+    assert judged(rate(used5=0.1, used7=1.0), forced=True).blocked
+    assert judged(rate(used5=0.1, used7=0.6), forced=True, limits={"seven_day": 0.5}).blocked
+
+
+def test_a_forced_worker_with_five_hour_room_is_picked_first(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    accounts.save_usage("w1", rate(used5=0.0, used7=0.0, days7=0.5), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.6, used7=0.8, days7=6), NOW - 60)
+    assert choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, take=False).worker.name == "w1"
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, take=False, modes={"w2": "force"})
+    assert picked.worker.name == "w2" and "forced" in picked.line()
+
+
+def test_a_forced_worker_low_on_five_hour_usage_gives_way(home):
+    f = folders(home, "c1", "c2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=reach(home)))
+    accounts.save_usage("w1", rate(used5=0.0, used7=0.3), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.95, used7=0.5), NOW - 60)
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, take=False, modes={"w2": "force"})
+    assert picked.worker.name == "w1"
+    # Loops at work on it take its 5-hour room as well.
+    accounts.save_usage("w2", rate(used5=0.5, used7=0.5), NOW - 60)
+    choose.note("a", "proj", "a/projects/x.os", "w2", busy=True, now=NOW)
+    choose.note("b", "proj", "a/projects/y.os", "w2", busy=True, now=NOW)
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, take=False, modes={"w2": "force"})
+    assert picked.worker.name == "w1"
+
+
+def test_autoworkers_is_checked_merged_per_worker_and_not_a_projects():
+    config.check_run_settings("s", "defaults", {"autoWorkers": {"a": "force", "gone": "exclude"}})
+    with pytest.raises(config.ConfigError, match="autoWorkers.a"):
+        config.check_run_settings("s", "defaults", {"autoWorkers": {"a": "on"}})
+    with pytest.raises(config.ConfigError, match="autoWorkers"):
+        config.check_run_settings("s", "defaults", {"autoWorkers": ["a"]})
+    merged = config.effective_settings({"autoWorkers": {"a": "force", "b": "exclude"}}, {"autoWorkers": {"b": "include"}})
+    assert merged["autoWorkers"] == {"a": "force", "b": "include"}
+    assert config.merge_layers({"autoWorkers": {"a": "force"}}, {"autoWorkers": {"b": "include"}})["autoWorkers"] == {"a": "force", "b": "include"}
+    with pytest.raises(config.ConfigError, match="settings.autoWorkers"):
+        config.check_project({"repos": ["x"], "settings": {"autoWorkers": {"a": "force"}}}, "proj")
+
+
+def test_an_auto_loop_picks_by_the_loops_autoworkers_over_the_machines(tmp_path, monkeypatch, repo, home):
+    (tmp_path / "run").mkdir()
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.1), NOW - 60)
+    accounts.save_usage("w2", rate(used5=0.1, used7=0.9), NOW - 60)
+    run = auto_run(tmp_path, monkeypatch, repo, home, [], [])
+    s = run.machine.settings
+    s.defaults = {"autoWorkers": {"w1": "exclude", "w2": "exclude"}}
+    looped = config.Loop("l", "proj", config.AUTO, {}, {"autoWorkers": {"w2": "force"}}, tracker=run.tracker)
+    s.loops = [looped]
+    run.overrides = {}
+    assert run._auto_modes(s) == {"w1": "exclude", "w2": "force"}
+    assert run._pause() is None and run.worker.name == "w2"
+
+
+def test_a_pick_onto_another_engine_writes_its_guide_again(tmp_path, monkeypatch, repo, home):
+    (tmp_path / "run").mkdir()
+    run = auto_run(tmp_path, monkeypatch, repo, home, [], [])
+    f = folders(home, "x1")
+    codex = worker("codex", engine="codex", codex=f["x1"], overseer=reach(home))
+    written = []
+    run._write_system = lambda: written.append(run.engine.name)
+    run.system_file.write_text("claude's")
+    run._take_worker(run.machine.settings.workers[1])
+    assert written == []
+    run._take_worker(codex)
+    assert written == ["codex"]
+    run._take_worker(run.machine.settings.workers[0])
+    assert written == ["codex", "claude"]

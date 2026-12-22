@@ -11,6 +11,7 @@
 const SETTINGS = {
   routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex worker takes only the efforts: its models are in codexRoutes.",
   codexRoutes: "On a Codex worker, the model, effort or both each kind of session gets, over the efforts of routes; a model left empty is Codex's own default. A worker's own routes go over these.",
+  autoWorkers: "How each worker takes part in an auto loop's pick: exclude leaves it out, include judges it with the rest, force picks it first whatever weekly usage it has left, while its 5-hour window has room. One not set is include on Claude, exclude on Codex.",
   escalation: "The route a build moves to once its route's model has had its go at the item. Not on a Codex worker.",
   buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
@@ -46,7 +47,10 @@ const folderText = (engine, folder) => folder || `the default account (${PROGRAM
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
 const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice", "file"];
 // The run settings whose layers merge route by route (config.ROUTE_SETTINGS).
-const ROUTE_SETTINGS = ["routes", "codexRoutes"];
+const ROUTE_SETTINGS = ["routes", "codexRoutes", "autoWorkers"];
+// What a worker's mode in autoWorkers may be (config.AUTO_MODES), and its mode when not named.
+const AUTO_MODES = ["exclude", "include", "force"];
+const autoDefault = (worker) => (engineOf(worker) === "claude" ? "include" : "exclude");
 const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo"];
 // The SGR codes colours.py writes, by the class the page draws each in.
 const SGR = {
@@ -171,6 +175,10 @@ function valueText(key, value) {
       : "Codex's default model, at the efforts of routes";
   }
   if (key === "escalation") return routeText(value);
+  if (key === "autoWorkers") {
+    const set = Object.entries(value).map(([name, mode]) => `${name} ${mode}`);
+    return [...set, "others: Claude include, Codex exclude"].join(", ");
+  }
   if (key === "buildAfterTriage") return value.length ? value.join(", ") : "none";
   if (key === "push" || key === "autoStart" || key === "transcribeOnly") return value ? "on" : "off";
   if (key === "trial") return `until ${value.until}: ${value.complexity} up to ${value.upTo} points on ${routeText(value.route)}`;
@@ -1035,6 +1043,27 @@ function settingRow(key, value, beneath) {
       }
       return out;
     };
+  } else if (key === "autoWorkers") {
+    // A select for each worker of the machine, and for any name set here that no worker has now,
+    // kept as it is; empty is the layers' beneath, or the worker's engine's default.
+    const under = beneath.value || {};
+    const names = [...(state.settings.workers || []).map((w) => w.name), ...Object.keys(value || {})];
+    const selects = {};
+    for (const name of [...new Set(names)]) {
+      const worker = (state.settings.workers || []).find((w) => w.name === name);
+      const left = under[name] || (worker ? autoDefault(worker) : "include");
+      const select = h("select", { "aria-label": `${name} in auto` },
+        h("option", { value: "", selected: !(value && value[name]) }, `as beneath: ${left}`),
+        AUTO_MODES.map((m) => h("option", { value: m, selected: !!(value && value[name] === m) }, m)));
+      selects[name] = select;
+      inputs.push(select);
+      control.append(h("span", { class: "group" }, h("span", { class: "sub", text: name }), select));
+    }
+    collect = () => {
+      const out = {};
+      for (const [name, select] of Object.entries(selects)) if (select.value) out[name] = select.value;
+      return out;
+    };
   } else if (key === "escalation") {
     const model = h("input", { class: "short", value: (shown || {}).model || "", "aria-label": "model" });
     const effort = h("input", { class: "short", value: (shown || {}).effort || "", "aria-label": "effort" });
@@ -1184,15 +1213,16 @@ function markInputs(root, field) {
 }
 
 // The worker select's "auto" (item auto-worker-choice): not a worker, but the loop picking one
-// before each item it takes afresh, among the Claude ones that reach its tracker as it does. It
-// needs a server to reach the tracker with: the loop's own, or a worker's.
+// before each item it takes afresh, among those the run setting autoWorkers lets take part (item
+// auto-select-agent-modes) that reach its tracker as it does. It needs a server to reach the
+// tracker with: the loop's own, or a worker's.
 function autoOption(selected, ownServer) {
-  const able = (state.settings.workers || []).filter((w) => engineOf(w) === "claude");
+  const able = state.settings.workers || [];
   const usable = able.some((w) => ownServer || w.overseer);
   return h("option", {
     value: "auto", selected, disabled: !usable,
-    title: "Picks a Claude worker before each item, by the 5-hour and weekly usage each has left, the other loops at work and on this tracker, spreading the work",
-  }, "auto - picks among the Claude workers" + (usable ? "" : able.length ? " (no server)" : " (none)"));
+    title: "Picks a worker before each item, among those autoWorkers lets take part, by the 5-hour and weekly usage each has left, the other loops at work and on this tracker, spreading the work",
+  }, "auto - picks among the workers autoWorkers lets take part" + (usable ? "" : able.length ? " (no server)" : " (none)"));
 }
 
 // A loop's settings: project, worker, where each repository and place is, and its run settings.

@@ -98,7 +98,7 @@ def test_a_session_with_no_model_is_signed_codex():
 
 # The auto worker
 
-def test_auto_is_for_claude_workers_only(home):
+def test_auto_leaves_codex_workers_out_unless_autoworkers_brings_them_in(home):
     f = folders(home, "c1", "x1")
     codex = worker("codex", engine="codex", codex=f["x1"], overseer=reach(home))
     claude = worker("claude", claude=f["c1"], overseer=reach(home))
@@ -106,8 +106,13 @@ def test_auto_is_for_claude_workers_only(home):
     assert config.auto_base(both, a_loop()).name == "claude"
     assert config.auto_base(both, a_loop(overseer=reach(home))).name == "claude"
     assert [w.name for w in choose.candidates(both, a_loop())] == ["claude"]
+    # item auto-select-agent-modes: a Codex worker takes part once autoWorkers says so.
+    assert [w.name for w in choose.candidates(both, a_loop(), {"codex": "include"})] == ["codex", "claude"]
     alone = settings_of(home, codex)
-    assert config.auto_base(alone, a_loop()) is None and choose.candidates(alone, a_loop()) == []
+    assert choose.candidates(alone, a_loop()) == []
+    # With no Claude worker, the base is the Codex one, which reaches the tracker.
+    assert config.auto_base(alone, a_loop()).name == "codex"
+    assert [w.name for w in choose.candidates(alone, a_loop(), {"codex": "force"})] == ["codex"]
 
 
 def test_auto_does_not_go_back_to_codex_for_a_cut_off_session(tmp_path, monkeypatch, repo, home):

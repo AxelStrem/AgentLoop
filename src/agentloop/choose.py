@@ -19,8 +19,14 @@ The candidates are the workers that reach the loop's tracker with the server and
 reached with: the loop's own, else those of its base worker (`config.auto_base`). The bot the
 claims are made as is so the same whichever worker is picked; only the Claude half changes. They
 also have the base worker's `assignedOnly` (item assigned-only), so that which items the loop may
-take does not change from one to the next. Only Claude workers are candidates (item codex-worker):
-a Codex one is picked by hand, never by `auto`. Two
+take does not change from one to the next. Which workers take part is the run setting
+`autoWorkers` (item auto-select-agent-modes), the machine's defaults and then the loop's own, worker
+by worker: "exclude" leaves a worker out, "include" judges it with the rest, and "force" picks it
+before the others whatever weekly usage it has left - its week is to be spent first - as long as
+its 5-hour window has room (FORCE_ROOM5); with less, it is judged with the rest on its score, the
+week still not counted against it. A worker the setting does not name is "include" on Claude and
+"exclude" on Codex, so that work planned for Claude's models goes to another company's only when
+the owner says so. Two
 workers on one Claude folder are one account (`engine.same_account`): they share its usage
 report, the newest either of them kept, and its count of loops at work.
 
@@ -62,6 +68,9 @@ UNKNOWN_USED = 0.5
 # The account this loop was on for its last item counts this much of its score, so that two
 # accounts about equal take turns rather than one taking every item.
 LAST_FACTOR = 0.9
+# A forced worker goes before every other while what is left of its 5-hour window, after the tasks
+# at work on it, is at least this much.
+FORCE_ROOM5 = ROOM5
 # A report that refuses the account and names no reset holds it for this long after it came.
 REFUSAL_HOLDS = 3600
 
@@ -126,6 +135,9 @@ class Judged:
     running: int = 0
     same_tracker: bool = False
     reported: bool = True
+    forced: bool = False
+    # What is left of its 5-hour window after the tasks at work on it.
+    spare5: float | None = None
 
     def line(self) -> str:
         if self.blocked:
@@ -142,6 +154,8 @@ class Judged:
             said += f", {self.running} other {'loop' if self.running == 1 else 'loops'} at work on its account"
         if self.same_tracker:
             said += ", another loop is on this tracker with it"
+        if self.forced:
+            said += ", forced"
         return f"{self.worker.name}: {said} (score {self.score:.2f})"
 
 
@@ -166,19 +180,27 @@ def _percent(share: float | None) -> str:
     return f"{round(max(0.0, share or 0.0) * 100)}%"
 
 
-def candidates(settings: config.Settings, loop: config.Loop) -> list[config.Worker]:
-    """The workers an auto loop may be on: those that reach its tracker with the server and key
-    file it is reached with, whose sign-in is there to use - a token or key variable set, or the
-    folder of a login - in the settings' order, and that take only assigned items if its base
-    worker does, and any if it does not. Claude workers only: work planned for Claude's models
-    does not go to another company's because an account has more usage left."""
+def mode(worker: config.Worker, modes: dict | None) -> str:
+    """How a worker takes part in a pick, by the run setting `autoWorkers`: its own entry, else
+    "include" on Claude and "exclude" on Codex."""
+    named = (modes or {}).get(worker.name)
+    if named in config.AUTO_MODES:
+        return named
+    return "include" if engine.of(worker) is engine.CLAUDE else "exclude"
+
+
+def candidates(settings: config.Settings, loop: config.Loop, modes: dict | None = None) -> list[config.Worker]:
+    """The workers an auto loop may be on: those `autoWorkers` (`modes`) does not exclude, that
+    reach its tracker with the server and key file it is reached with, whose sign-in is there to
+    use - a token or key variable set, or the folder of a login - in the settings' order, and that
+    take only assigned items if its base worker does, and any if it does not."""
     reach = config.overseer_for(settings, loop, config.AUTO)
     if reach is None:
         return []
     base = config.auto_base(settings, loop)
     found = []
     for w in settings.workers:
-        if engine.of(w) is not engine.CLAUDE:
+        if mode(w, modes) == "exclude":
             continue
         theirs = config.overseer_for(settings, loop, w.name)
         if not theirs or not _same_reach(theirs, reach):
@@ -262,12 +284,13 @@ def account_report(settings: config.Settings, worker: config.Worker) -> tuple[fl
 
 
 def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: dict, now: float,
-          running: int = 0, same_tracker: bool = False, was_last: bool = False) -> Judged:
+          running: int = 0, same_tracker: bool = False, was_last: bool = False, forced: bool = False) -> Judged:
     """One worker judged: blocked - its 5-hour or weekly window used up, past a limit of its own and
     not approved, or refused by its last report until a reset still ahead - or scored, higher the
-    better (see the weights above)."""
+    better (see the weights above). A `forced` one's weekly part of the score is WEEK_CAP, whatever
+    is left of its week: its blocks and its 5-hour window count as any other's."""
     at, rate = report if report else (None, None)
-    j = Judged(worker, running=running, same_tracker=same_tracker, reported=rate is not None)
+    j = Judged(worker, running=running, same_tracker=same_tracker, reported=rate is not None, forced=forced)
     over = usage.over_limit(rate, worker.enforced_limits, approved, now)
     if over is not None:
         j.blocked = (f"past its own {usage.window_name(over.window)} limit"
@@ -292,8 +315,9 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
     if resets7 is not None:
         j.days7 = max(0.0, (resets7 - now) / 86400)
     share = max(WEEK_FLOOR, min(1.0, week_left if week_left is not None else 0.5))
-    weekly = min(WEEK_CAP, j.left7 / share)
+    weekly = WEEK_CAP if forced else min(WEEK_CAP, j.left7 / share)
     spare5 = j.left5 - running * TASK5
+    j.spare5 = spare5
     five = max(FLOOR5, min(1.0, spare5 / ROOM5))
     j.score = weekly * five / (1 + SPREAD * running)
     if was_last:
@@ -302,14 +326,15 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
 
 
 def pick(settings: config.Settings, loop: config.Loop, tracker: str, *, alive: Callable[[str, dict], bool],
-         last: str | None = None, now: float | None = None, take: bool = True, busy: bool = True) -> Picked:
+         last: str | None = None, now: float | None = None, take: bool = True, busy: bool = True,
+         modes: dict | None = None) -> Picked:
     """The worker an auto loop takes for its next item, judged as the module says; with `take`, the
     loop's line in auto.json is set to it - `busy`, unless it is picked while waiting for work -
     under the lock the judging read under. `alive`
     says whether another loop's line, by its name, is of a loop still running. `last` is the worker
-    this loop was on for its last item."""
+    this loop was on for its last item. `modes` is the loop's `autoWorkers`."""
     now = time.time() if now is None else now
-    found = candidates(settings, loop)
+    found = candidates(settings, loop, modes)
     with commits._file_lock(_lock_file()):
         data = _read()
         others = {name: e for name, e in data["loops"].items()
@@ -331,14 +356,16 @@ def pick(settings: config.Settings, loop: config.Loop, tracker: str, *, alive: C
             account = _account(settings, w)
             judged.append(judge(w, _newest_report(settings, account), accounts.approvals(w.name), now,
                                 running=at_work.get(account, 0), same_tracker=account in here,
-                                was_last=account == last_account))
+                                was_last=account == last_account, forced=mode(w, modes) == "force"))
         free = [j for j in judged if not j.blocked]
         # Another loop on this tracker with the account is left out, unless that leaves none.
         preferred = [j for j in free if not j.same_tracker] or free
         recent = data["picked"]
 
         def order(j: Judged):
-            return (-j.score, float(recent.get(_account(settings, j.worker)) or 0.0), j.worker.name)
+            # A forced worker with room in its 5-hour window goes before every other.
+            first = j.forced and j.spare5 is not None and j.spare5 >= FORCE_ROOM5
+            return (not first, -j.score, float(recent.get(_account(settings, j.worker)) or 0.0), j.worker.name)
 
         preferred.sort(key=order)
         chosen = preferred[0] if preferred else None

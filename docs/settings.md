@@ -515,7 +515,8 @@ CLI. [codex.md](codex.md) is a guide to setting one up. Add one on the page, cho
   gets the key as `CODEX_API_KEY`, the variable `codex exec` reads one from (not `OPENAI_API_KEY`).
   `codex login status` knows nothing of that key, so such a worker is told by its variable alone.
 - **Found:** `~/.codex` is offered to be added when it holds a login and no worker is on it.
-- **`auto` never picks one** (see "The auto worker"). Choose it by name, for a loop or a run.
+- **`auto` picks one only when the run setting `autoWorkers` says so** (see "The auto worker"):
+  a Codex worker it does not name is excluded. Otherwise choose it by name, for a loop or a run.
 - Two workers on one Codex folder are one account, as on one Claude folder.
 - **Usage and limits** (item `codex-usage`) are read from the file Codex saves each session in, as
   it runs, and shown, paused at and waited out as a Claude worker's. Windows are told by their
@@ -571,12 +572,30 @@ going on to its build, an item a session goes on to (`NEXT:`), a merge, and a se
 taken up at the next start stay on the worker their session ran on, whose folder holds its
 transcript. Choosing a worker by hand is still there: `auto` is one more choice in the select.
 
-The workers it may pick are the Claude workers that reach its tracker with the same server and key
-file - the loop's own `overseer`, else the default worker's (the first Claude worker with a server,
-if the default has none or is a Codex worker) - whose `assignedOnly` is the same as that worker's, and whose sign-in is there: a `signIn`
-variable set, or a `claude` folder that exists. A Codex worker is never picked, so that a loop's
-work does not move to another company's models because an account has more usage left. The
-bot the claims are made as is so the same whichever it picks. Two workers on one Claude folder are
+The workers it may pick are those the run setting `autoWorkers` lets take part that reach its
+tracker with the same server and key file - the loop's own `overseer`, else the default worker's
+(the first Claude worker with a server, if the default has none or is a Codex worker; a Codex
+worker only when no Claude worker has one) - whose `assignedOnly` is the same as that worker's,
+and whose sign-in is there: a `signIn` variable set, or a `claude` (or `codex`) folder that exists.
+The bot the claims are made as is so the same whichever it picks.
+
+`autoWorkers` (item `auto-select-agent-modes`) gives each worker, by its name, one of three modes,
+in the machine's `defaults` and overridden worker by worker in a loop's `settings` - never a
+project's:
+
+- **`"exclude"`**: never picked by `auto`.
+- **`"include"`**: judged with the rest, as below.
+- **`"force"`**: its weekly usage is to be spent first, whatever is left of the week. Its weekly
+  part of the score is the cap, 3, however much is left; and while what is left of its 5-hour
+  window, after the loops at work on it, is 30% or more, it is picked before every worker not
+  forced (several forced: by score). With less 5-hour room it is judged with the rest on that
+  score, so a fresher worker can win. Its blocks - a window used up, a refusal, a limit of its own -
+  hold it as any other's.
+
+A worker `autoWorkers` does not name is `"include"` on Claude and `"exclude"` on Codex, so that a
+loop's work moves to another company's models only when the owner says so. A pick that moves the
+loop to a worker on the other engine writes that engine's guide and session settings before its
+next session. Two workers on one Claude folder are
 one account, judged on the newest usage report either kept.
 
 From each account's last usage report, as the page shows it:
@@ -589,6 +608,7 @@ From each account's last usage report, as the page shows it:
   first - capped at 3.
 - **5-hour:** each loop of this machine at work on the account is taken to use 15% of the window;
   what is left after them below 30% lowers the score in proportion.
+- **Forced:** see `autoWorkers` above.
 - **Spreading:** the score is divided by 1 + 0.35 for each loop at work on the account, and the
   account the loop had for its last item counts 90%, so that two about equal take turns. A large
   imbalance still wins: 80% of the week left with two loops at work beats 40% left and idle.
@@ -657,6 +677,7 @@ One set of keys, wherever they are written:
 | --- | --- | --- |
 | `routes` | `triage` opus/medium, `trivial` sonnet/medium, `low` sonnet/high, `medium` opus/medium, `high` opus/high, `unassigned` opus/medium, `voice` sonnet/medium, `file` sonnet/medium | `$Routes`; `voice` and `file` are not the script's |
 | `codexRoutes` | `{}`: on a Codex worker, the model, effort or both for any of the routes, over the efforts of `routes`: `{"high": {"model": "gpt-6.3-astra", "effort": "xhigh"}}`. A route or a half left out is Codex's own default model and the effort of `routes`. See "A Codex worker" | not the script's |
+| `autoWorkers` | `{}`: how each worker, by its name, takes part in an `auto` loop's pick: `"exclude"`, `"include"` or `"force"`, as `{"codex-a": "force", "claude-b": "exclude"}`. One it does not name is `"include"` on Claude, `"exclude"` on Codex. Merged per worker. Not in a project's settings. See "The auto worker" | not the script's |
 | `escalation` | opus/medium | `$Escalation` |
 | `buildAfterTriage` | `["medium", "high"]` | `$BuildAfterTriage` |
 | `buildInTriageUpTo` | `2` | `$BuildInTriageUpTo` |
@@ -844,7 +865,8 @@ Read in this order, each layer overriding the one before:
 4. the loop's `settings`.
 
 The project's choice beats a machine-wide default, and a loop's own beats both. `routes` and
-`codexRoutes` merge per key, as the script merges `$Routes` (a layer that names `low` replaces `low` only); every other key
+`codexRoutes` merge per key, as the script merges `$Routes` (a layer that names `low` replaces `low` only), and
+`autoWorkers` per worker; every other key
 replaces. An unknown key is an error, so a misspelling does not pass silently. `loop-settings.json`
 (permissions and the guard hook) is not a setting: it stays the app's, and is written for each
 session with this machine's paths (item `tools`).

@@ -672,7 +672,7 @@ class Run:
         found = config.loop_worker(machine.settings, loop, worker_name)
         if found is None:
             if self.auto:
-                raise LoopError("The loop's worker is auto, but no Claude worker names an Overseer server to reach its tracker with.")
+                raise LoopError("The loop's worker is auto, but no worker names an Overseer server to reach its tracker with.")
             raise LoopError(f'No worker named "{worker_name}" in the settings.')
         self.worker = found
         self.project = loop.project
@@ -3233,6 +3233,18 @@ class Run:
         except (config.ConfigError, OSError):
             return self.machine.settings
 
+    def _auto_modes(self, settings: config.Settings) -> dict:
+        """autoWorkers as it is now - the machine's defaults, then the loop's own settings, which a
+        project's never say - so that a change on the page reaches the next pick; the run's own
+        when the loop is not in the settings just now."""
+        found = settings.loop(self.loop.name)
+        if found is None:
+            return dict(self.settings.get("autoWorkers") or {})
+        # A run's own override replaces it whole, as it does at the start.
+        if "autoWorkers" in self.overrides:
+            return dict(self.overrides["autoWorkers"])
+        return config.effective_settings(settings.defaults, found.settings)["autoWorkers"]
+
     def _alive_other(self, name: str, entry: dict) -> bool:
         """Whether another loop's line in auto.json is of a loop still running: its run lock held."""
         project = str(entry.get("project") or "")
@@ -3261,7 +3273,12 @@ class Run:
         limits and manager are the worker's, and its last usage the one the worker last reported.
         The tracker is reached as before: every worker a pick may take reaches it so."""
         changed = worker.name != self.worker.name
+        was = self.engine
         self.worker = worker
+        # A pick may move the run to a worker on another engine (item auto-select-agent-modes):
+        # its sessions then need that engine's guide and settings, written as the run's were.
+        if self.engine is not was and self.system_file.exists():
+            self._write_system()
         if changed:
             last = accounts.last_usage(worker.name)
             self.last_rate = last[1] if last else None
@@ -3277,8 +3294,10 @@ class Run:
         paused = False
         while True:
             try:
-                picked = choose.pick(self._settings_now(), self.loop, self.tracker, alive=self._alive_other,
-                                     last=self.worker.name if self.iteration > 0 else None, now=self.clock.now(), busy=busy)
+                settings = self._settings_now()
+                picked = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other,
+                                     last=self.worker.name if self.iteration > 0 else None, now=self.clock.now(), busy=busy,
+                                     modes=self._auto_modes(settings))
             except OSError as error:
                 self.say(f" Auto: who works where could not be read ({type(error).__name__}); staying on {self.worker.name}.", "DarkYellow")
                 return None

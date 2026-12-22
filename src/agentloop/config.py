@@ -57,6 +57,12 @@ DEFAULTS: dict[str, Any] = {
     # models are Claude's. A route it leaves out, or a field, is Codex's own default model and the
     # effort `routes` gives; a worker's own `routes` go over it.
     "codexRoutes": {},
+    # Not the script's, which has one account (item auto-select-agent-modes): how each worker, by
+    # its name, takes part in an auto loop's pick (choose.py) - "exclude", "include", or "force",
+    # picked before the others whatever weekly usage it has left, while its 5-hour window has room.
+    # A worker it does not name is "include" on Claude and "exclude" on Codex. The machine's to
+    # say, in its defaults or a loop's settings, merged worker by worker - never a project's.
+    "autoWorkers": {},
     "escalation": {"model": "opus", "effort": "medium"},
     "buildAfterTriage": ["medium", "high"],
     "buildInTriageUpTo": 2,
@@ -108,6 +114,9 @@ RETIRED = ("maxIterations", "stopAtWeeklyUse")
 
 # What acceptDefinition may be.
 ACCEPT_DEFINITION = ("auto", "ask")
+
+# What a worker's mode in autoWorkers may be.
+AUTO_MODES = ("exclude", "include", "force")
 
 # What setup may be.
 SETUP = ("auto", "off")
@@ -248,6 +257,13 @@ def check_run_settings(where: str, field: str, settings: Any) -> None:
                 _check_route(where, f"{at}.{name}", route)
         elif key == "codexRoutes":
             settings[key] = _partial_routes(where, at, value, "Codex's default")
+        elif key == "autoWorkers":
+            # A name no worker has is kept: the worker may be added later, or was removed.
+            if not isinstance(value, dict):
+                raise ConfigError(where, at, 'an object, each worker\'s name to ' + " | ".join(f'"{v}"' for v in AUTO_MODES))
+            for name, mode in value.items():
+                if mode not in AUTO_MODES:
+                    raise ConfigError(where, f"{at}.{name}", " or ".join(f'"{v}"' for v in AUTO_MODES))
         elif key == "escalation":
             _check_route(where, at, value)
         elif key == "buildAfterTriage":
@@ -436,7 +452,7 @@ def check_project(raw: dict, where: str) -> None:
     # loop to say, not for the project that changes it (item doc-change) - and so is whether a
     # loop only transcribes, which would leave a project with no loop to work it (item transcribe-only).
     if isinstance(raw.get("settings"), dict):
-        for key in ("acceptDefinition", "setup", "transcribeOnly"):
+        for key in ("acceptDefinition", "setup", "transcribeOnly", "autoWorkers"):
             if key in raw["settings"]:
                 raise ConfigError(where, f"settings.{key}", "is for each machine to set, in its defaults or a loop's settings, not a project")
 
@@ -601,11 +617,18 @@ AUTO = "auto"
 def auto_base(settings: "Settings", loop: Loop) -> "Worker | None":
     """The worker an auto loop reaches its tracker as, and starts on until its first pick: any, when
     the loop names its own server and key file, else one that names a server - the default worker
-    if it will do, else the first that does. Only a Claude worker: auto never picks a Codex one
-    (item codex-worker). None when no worker would do."""
-    able = [w for w in settings.workers if w.engine == "claude" and (loop.overseer or w.overseer)]
+    if it will do, else the first that does. A Claude worker when one will do, since a worker that
+    `autoWorkers` does not name takes part only on Claude; else a worker on another engine, for a
+    machine whose auto loops are on those alone (item auto-select-agent-modes). None when no
+    worker would do."""
+    able = [w for w in settings.workers if loop.overseer or w.overseer]
     default = settings.default_worker
-    return default if default in able else next(iter(able), None)
+    for group in ([w for w in able if w.engine == "claude"], able):
+        if default in group:
+            return default
+        if group:
+            return group[0]
+    return None
 
 
 def loop_worker(settings: "Settings", loop: Loop, worker: str | None = None) -> "Worker | None":
@@ -967,7 +990,7 @@ def load_machine(path: Path | None = None) -> Machine:
 # Run settings, layered
 
 # The run settings whose layers merge route by route: one that names `low` replaces `low` only.
-ROUTE_SETTINGS = ("routes", "codexRoutes")
+ROUTE_SETTINGS = ("routes", "codexRoutes", "autoWorkers")
 
 
 def merge_layers(*layers: dict | None) -> dict:
@@ -985,7 +1008,7 @@ def merge_layers(*layers: dict | None) -> dict:
 
 def effective_settings(*layers: dict | None) -> dict:
     """The app's defaults, then each layer in turn: the machine's `defaults`, the project's
-    `settings`, the loop's `settings`. `routes` and `codexRoutes` merge per route, as the script
+    `settings`, the loop's `settings`. `routes` and `codexRoutes` merge per route, and `autoWorkers` per worker, as the script
     merges a project's Routes over `$Routes`; every other key replaces."""
     result = copy.deepcopy(DEFAULTS)
     for layer in layers:

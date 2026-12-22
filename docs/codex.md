@@ -53,6 +53,9 @@ variable's name. The key itself never goes in the settings.
    how much of its allowance is used.
 5. **Add a loop** on the project with this worker: **Add from a tracker**. If another loop works the
    same project, give this one clones of its own: two loops cannot share a repository's folder.
+   A loop whose worker is `auto` leaves a Codex worker out unless the run setting **autoWorkers**
+   sets it to `include`, or to `force` to spend its weekly allowance first ([settings.md](settings.md),
+   "The auto worker").
 
 An item is this worker's once its `for` column names the worker's account. An item you add on the
 page starts flagged `manual`, which keeps every loop off it: take that flag off. Flag it `review` if
