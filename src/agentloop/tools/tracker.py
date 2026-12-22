@@ -192,8 +192,9 @@ is written, so that the record goes to History with it - unless a person is to c
 flagged review, a person's flag (the project template from version 3), or manual or asked, which
 are a person's already (item autoaccept). On a template from before review - its Flags without it -
 only an item flagged trusted, the flag review replaced, is finished. finish is the loop's, like
-claim, release and work: it refuses anything else, or an item with open parts, and move still
-refuses finished to everyone.
+claim, release and work: it refuses anything else, an item with open parts, or one a loop has
+claimed - that loop lets go of it once its work is committed and pushed, and finishes it then
+(item finish-after-push) - and move still refuses finished to everyone.
 """
 import argparse
 import contextlib
@@ -2466,7 +2467,13 @@ def finishable(t, f, review=None):
     """Why an open item may not be finished by the loop, or None when it may: at testing, with no
     open parts, and no person to check it first (item autoaccept) - not flagged review, manual or
     asked. On a template whose flags have no review, the rule from before it (item trusted-item):
-    only an item flagged trusted. `review` says which, when the caller has read it already."""
+    only an item flagged trusted. `review` says which, when the caller has read it already.
+
+    Never one a loop has claimed: its session's work is committed and pushed before the loop lets
+    go of it, and finishing it sooner frees the items after it for other loops' clones while the
+    work they build on is not upstream yet (item finish-after-push)."""
+    if claimed(f):
+        return f'{f["handle"]} is claimed - the loop working it finishes it once its work is pushed'
     if review is None:
         review = REVIEW in t.flag_words()
     if review:

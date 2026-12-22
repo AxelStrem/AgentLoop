@@ -757,8 +757,8 @@ before it was cut off is not known, and is in no work record.
 An item is finished by the loop once it reaches `testing` (items trusted-item, autoaccept), unless
 a person is to check it first: it is flagged `review` - a flag a person sets, in the project
 template from version 3 - or `manual` or `asked`, which are a person's already. It is finished
-right after the session that moved it there has its work record written, so the record goes to
-History with it, and before each pick for one that came to `testing` otherwise - moved there by
+once the session that moved it there has its work record written, so the record goes to History
+with it, and its commit pushed (item finish-after-push), and before each pick for one that came to `testing` otherwise - moved there by
 hand, or a parent moved on from `parts`. It has no setting: the flag is the choice, item by item.
 On a tracker whose template is from before `review` (version 2, whose flags have `trusted` in its
 place) the loop keeps the rule of then, finishing only an item flagged `trusted`, so that no
@@ -832,6 +832,14 @@ ends with `MERGED: <how>`, or leaves them and ends with `UNMERGED: <why>`. Unres
 conflict markers left, or anything changed in the clone itself - the replay is aborted, the commit
 left local, and the loop stops. A push that fails otherwise - the remote out of reach - leaves the
 commits local, and the next session's push carries them.
+
+The item stays claimed until the session's commit is pushed (item finish-after-push). The tracker
+shows the stage a session set as soon as it sets it, but the work reaches the other loops' clones
+only with the push: an item finished sooner frees the items after it, and a loop that takes one up
+pulls a clone without the work it builds on. `tracker.py finish` leaves a claimed item alone, so
+neither the loop nor any other finishes it before then. When the push stops the loop the item stays
+claimed, and the next start of the loop lets go of it - push the commit by hand first, as the loop's
+message says. A push that fails otherwise lets go of it as usual.
 
 ### HTTPS or SSH
 

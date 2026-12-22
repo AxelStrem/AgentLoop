@@ -52,7 +52,11 @@ Differences from the script, each deliberate:
   to the new build with `agentloop start --after <its pid>` (`_hand_over`, item autoloops-update).
   The script runs from AgenticLoop's files, and has no builds to move between.
 - Each session claims its item before it begins and releases it when it ends, however it ends,
-  so that other loops leave it alone (item tracker-claim); the script does neither. It is claimed
+  so that other loops leave it alone (item tracker-claim); the script does neither. A session that
+  ends well is released only once its commit is pushed, and one whose push stops the loop not at
+  all, until the next start: the tracker shows the stage a session set at once, but its work
+  reaches the other loops' clones only with the push, so no loop finishes a claimed item and the
+  items after it wait (item finish-after-push). It is claimed
   with `tracker.py claim` once the session's snapshot is taken, as the session's own work begins.
   A claimed item another loop has is skipped. claims.json in the loop's folder names
   what the run holds, for the next start - or the runner, when it ends a loop by force - to let go
@@ -121,8 +125,9 @@ Differences from the script, each deliberate:
   first reads the tracker, clearing one a killed run left. The script has no bench.
 - An item is finished by the loop once it is at testing (items trusted-item, autoaccept,
   `finish_tested`), unless a person is to check it first - it is flagged review, manual or asked;
-  on a template from before review, only one flagged trusted: after the session's work record, and
-  before each pick for one that came to testing otherwise. The script finishes nothing.
+  on a template from before review, only one flagged trusted: after the session's work record,
+  commit and push, once its claim is let go of, and before each pick for one that came to testing
+  otherwise. `tracker.py finish` leaves a claimed item alone. The script finishes nothing.
 - A file a session changed that was changed before it too is left uncommitted, as `Commit-Session`
   leaves it, but not only said in the output (item leftfiles, `keep_left`): it is counted in
   `left.json` beside status.json from session to session, named on the page and in a comment on
@@ -792,6 +797,9 @@ class Run:
         self.status: dict = {}
         # The items this run holds now, and the one a session could not have: another loop's.
         self.claimed: set[str] = set()
+        # Of those, the ones whose commit could not be pushed: kept past the run, for the next start
+        # to let go of, so that no loop finishes them while their work is local (item finish-after-push).
+        self.kept: set[str] = set()
         # The quick-add requests it holds, by their `added`, while it files them.
         self.requests_claimed: set[str] = set()
         self.taken: str | None = None
@@ -1484,7 +1492,8 @@ class Run:
         if self._s("push") and not self.pull(item, route):
             return False
         before = resumed.before if resumed is not None else commits.snapshot(self.repos)
-        # Claimed once the snapshot is taken, and let go of before the commit.
+        # Claimed once the snapshot is taken, and let go of once the session's work is committed
+        # and pushed (`settle_session`).
         held = self.claim(item["handle"], author)
         if held is None:
             self.say(f"tracker.py could not claim {item['handle']}. Stopping.", "Red")
@@ -1505,10 +1514,26 @@ class Run:
         })
         self.resuming = resumed
         try:
-            final = self.run_phase(prompt_kind, item, route, session_id, resume, from_)
+            try:
+                final = self.run_phase(prompt_kind, item, route, session_id, resume, from_)
+            finally:
+                self.resuming = None
+            went_on = self.settle_session(item, kind, route, session_id, before, final)
         finally:
-            self.resuming = None
-            self.release(item["handle"])
+            if item["handle"] not in self.kept:
+                self.release(item["handle"])
+        if went_on:
+            # Committed and pushed: the item is free to finish, and the ones after it to start.
+            self.finish_tested(self.last_shown)
+        return went_on
+
+    def settle_session(self, item: dict, kind: str, route: dict, session_id: str,
+                       before: commits.Snapshot, final: dict | None) -> bool:
+        """What follows a session on an item, with the item still claimed (item finish-after-push):
+        its record, its commit and the push. A tracker read by other loops shows the session's
+        stage as soon as the session sets it, but its work reaches the upstream only with the push;
+        while the item is claimed no loop finishes it, and the items after it wait. Finished, if
+        nobody is to check it first, once the claim is let go of (`complete_session`)."""
         now = self.read_tracker("show", item["handle"], "--json")
         self.last_shown = now
         # Killed: during a wait, or with its program ended mid-session - whatever it last said.
@@ -1561,7 +1586,6 @@ class Run:
         # The item it would go on to, given what it has read: taken up by the loop if it can be.
         self.suggested = lines.next
         self.add_work_record(before, item, kind, route, now)
-        self.finish_tested(now)
         done = commits.commit_session(before, message, self.repos, own=self._own())
         if done.ok:
             remove(self.interrupted_file)
@@ -1585,6 +1609,10 @@ class Run:
         stopped = sync.push(self.repos, self.worktrees, resolve, self.say, tries=self._s("pushTries"))
         if stopped is None:
             return True
+        # The commit is local: the item stays claimed, so that no loop finishes it and frees the
+        # items after it before its work is upstream. The next start lets go of it (claims.json).
+        self.kept.add(item["handle"])
+        self.say(f"  {item['handle']} stays claimed until this loop starts again.", "Yellow")
         if self.killed:
             remove(self.kill_file)
             self.say(f"Stopped at once, as asked, while {item['handle']}'s commit was replayed: it is left local. To carry the session on by hand:", "Yellow")
@@ -2366,7 +2394,7 @@ class Run:
                 raise
             finally:
                 # Each session lets go of its item as it ends; this is for an error between the two.
-                for handle in sorted(self.claimed):
+                for handle in sorted(self.claimed - self.kept):
                     self.release(handle)
                 remove(self.state_file)
                 self._leave_choice()

@@ -201,3 +201,61 @@ def test_the_loop_stops_before_the_item_when_a_pulls_conflict_is_not_resolved(wo
     assert "could not be pushed" in text and "item is not begun" in text and "README.md" in text
     assert "both rewrote the same line" in text and run.specs[0].session_id in text
     assert [(a["kind"], a["to"]) for a in attempts(run)] == [("merge", "unmerged: both rewrote the same line")]
+
+
+# Item finish-after-push: the tracker shows the stage a session set at once, but its work reaches
+# the other loops' clones only with the push. Until then the item stays claimed, so that no loop
+# finishes it and the items after it wait.
+
+def _watched(run, upstream, mine):
+    """What happened to the item, in order: each release, with whether the session's new.py was
+    upstream by then, and each finish asked of tracker.py, with whether the item was claimed."""
+    seen = []
+    release, tracker = run.release, run._tracker
+
+    def released(handle):
+        pushed = "new.py" in git(upstream, "ls-tree", "--name-only", "main")
+        seen.append(("release", pushed))
+        release(handle)
+
+    def finishing(*args):
+        if args[0] == "finish":
+            seen.append(("finish", "item" in run.claimed))
+        return tracker(*args)
+
+    run.release, run._tracker = released, finishing
+    return seen
+
+
+def test_the_item_is_let_go_of_and_finished_only_once_its_work_is_pushed(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+
+    def work(spec):
+        (mine / "new.py").write_text("y = 1\n")
+        return done()
+
+    run = _loop_run(tmp_path, monkeypatch, mine, [work])
+    seen = _watched(run, upstream, mine)
+    assert run._loop() == 0
+    assert "new.py" in git(mine, "show", "--name-only", "--format=", "HEAD")
+    assert ("finish", True) not in seen
+    let_go = seen.index(("release", True))
+    assert ("finish", False) in seen[let_go:]
+
+
+def test_an_item_whose_push_stops_the_loop_stays_claimed(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+
+    def work(spec):
+        # Another loop pushes a change to the same line while this session works.
+        _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
+        (mine / "README.md").write_text("one\nmine\nthree\n", encoding="utf-8", newline="\n")
+        return done()
+
+    run = _loop_run(tmp_path, monkeypatch, mine, [work, lambda spec: done("UNMERGED: both rewrote the same line")])
+    seen = _watched(run, upstream, mine)
+    assert run._loop() == 1
+    assert run.claimed == run.kept == {"item"}
+    assert not [what for what, _ in seen if what == "release"]
+    assert ("finish", True) not in seen
+    assert "item stays claimed until this loop starts again" in "\n".join(run.lines)

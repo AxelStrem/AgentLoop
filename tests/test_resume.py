@@ -98,6 +98,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     run.last_shown = None
     run.resuming = None
     run.claimed = set()
+    run.kept = set()
     run.taken = None
     run.refused = ""
     run.told_untouched = set()

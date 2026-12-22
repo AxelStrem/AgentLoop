@@ -510,6 +510,20 @@ def test_finish_takes_every_item_at_testing_nobody_is_to_check():
     assert _finished(server)[-1] == "plain"
 
 
+def test_finish_leaves_a_claimed_item_to_the_loop_working_it():
+    # Item finish-after-push: a loop lets go of its item only once its work is pushed, and
+    # finishing it sooner frees the items after it before that work is upstream.
+    server = _finishing_server(3, ["manual", "auto", "first", "asked", "discuss", "review"])
+    server.texts[DOC] = server.texts[DOC].replace('            - handle = "plain"\n',
+                                                  '            - handle = "plain"\n            - working = true\n', 1)
+    t = tracker.Tracker(DOC, server)
+    tracker.finish(t, Namespace(handle=None))
+    assert _finished(server) == ["trusted"]
+    with pytest.raises(SystemExit) as refused:
+        tracker.finish(t, Namespace(handle="plain"))
+    assert "claimed" in refused.value.code
+
+
 def test_finish_on_a_template_from_before_review_takes_only_trusted_items():
     # Item trusted-item, kept for a version-2 template: only an item flagged trusted is finished.
     server = _finishing_server(2, ["manual", "auto", "first", "asked", "discuss", "trusted"])
