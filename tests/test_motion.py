@@ -216,6 +216,45 @@ def test_a_slice_has_a_line_a_frame_and_shows_the_square(tmp_path, capsys):
     assert png_size(line) == (60 + 44, 40)
 
 
+def pixels(path: Path) -> tuple[int, bytes]:
+    """A picture's width, and its pixels as RGB."""
+    raw = subprocess.run([shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", str(path),
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+    return png_size(path)[0], raw
+
+
+@needs_ffmpeg
+def test_a_video_with_half_resolution_colour_is_cropped_to_the_pixel(tmp_path, capsys):
+    # What Godot's --write-movie writes: MJPEG in 4:2:0, where ffmpeg's crop rounds to even numbers.
+    frames = clip(tmp_path / "frames", EVEN)
+    video = tmp_path / "movie.avi"
+    subprocess.run([shutil.which("ffmpeg"), "-hide_banner", "-loglevel", "error", "-framerate", str(FPS),
+                    "-i", str(frames / "frame%04d.png"), "-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj420p",
+                    str(video)], check=True)
+    out = tmp_path / "out.png"
+    for row in (26, 27):
+        run(capsys, "slice", video, "--row", row, "--repeat", 1, "--out", out)
+        assert png_size(out) == (WIDTH + 44, 40)
+        width, rgb = pixels(out)
+        for index in (0, 20, 39):
+            line = rgb[(index * width + 44) * 3:(index + 1) * width * 3]
+            assert line[(EVEN[index] + SIZE // 2) * 3] > 200
+            assert line[((EVEN[index] + WIDTH // 2) % WIDTH) * 3] < 80
+    for column in (30, 31):
+        run(capsys, "slice", video, "--column", column, "--across", "--repeat", 1, "--out", out)
+        assert png_size(out) == (40, HEIGHT + 44)
+        width, rgb = pixels(out)
+        # The square is over the column while its left edge is within SIZE of it.
+        over = next(i for i, x in enumerate(EVEN) if x + SIZE // 2 >= column)
+        brightest = [max(rgb[(y * width + i) * 3] for y in range(44 + 20, 44 + 20 + SIZE)) for i in (over, 39)]
+        assert brightest[0] > 200 and brightest[1] < 80
+    result = timeline(capsys, video, "--region", f"0,27,{WIDTH},1")
+    assert len(result["frames"]) == 40
+    assert result["summary"]["median_speed"] == pytest.approx(3 * FPS, rel=0.2)
+    run(capsys, "trail", video, "--region", "1,11,101,41", "--out", out)
+    assert png_size(out) == (101, 41)
+
+
 @needs_ffmpeg
 def test_a_sheet_and_a_trail_are_written(tmp_path, capsys):
     folder = clip(tmp_path / "jump", JUMPED)

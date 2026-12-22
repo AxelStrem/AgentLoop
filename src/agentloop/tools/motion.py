@@ -206,10 +206,13 @@ def fit(w: int, h: int, max_width: int) -> tuple[int, int]:
     return max_width, max(1, round(h * max_width / w))
 
 
-def crop_and_scale(region: tuple[int, int, int, int], size: tuple[int, int]) -> list[str]:
+def crop_and_scale(region: tuple[int, int, int, int], size: tuple[int, int], pix_fmt: str) -> list[str]:
+    """The filters that cut `region` out of a frame at `size`, in the pixel format to be decoded."""
     x, y, w, h = region
+    # The format comes first: most videos keep colour at half resolution, and ffmpeg's crop rounds
+    # sizes and offsets on those down to even numbers, so that a line one pixel high has no height.
     # Nearest-neighbour keeps edges hard, so a moving edge is not smeared into its neighbours.
-    return [f"crop={w}:{h}:{x}:{y}", f"scale={size[0]}:{size[1]}:flags=neighbor"]
+    return [f"format={pix_fmt}", f"crop={w}:{h}:{x}:{y}", f"scale={size[0]}:{size[1]}:flags=neighbor"]
 
 
 # -- images --------------------------------------------------------------------------------------
@@ -324,15 +327,15 @@ def timeline(source: Source, region_text: str | None, threshold: int, width: int
     area = w * h
     scale_x, scale_y = region[2] / w, region[3] / h
     sample = set(choose_frames(times, 15, None))
-    grey = [frame for index, frame in enumerate(decode(source, crop_and_scale(region, (w, h)), "gray", area))
+    grey = [frame for index, frame in enumerate(decode(source, crop_and_scale(region, (w, h), "gray"), "gray", area))
             if index in sample]
     middle = len(grey) // 2
     scene = bytes(sorted(values)[middle] for values in zip(*grey))
     scene_file = workdir / "scene.png"
     write_png(scene_file, w, h, bytes(v for v in scene for _ in range(3)))
-    chain = ",".join(crop_and_scale(region, (w, h)))
+    chain = ",".join(crop_and_scale(region, (w, h), "gray"))
     graph = ["-loop", "1", "-i", str(scene_file), "-filter_complex",
-             f"[0:v]{chain},format=gray[a];[1:v]format=gray[b];[a][b]blend=all_mode=difference:shortest=1"]
+             f"[0:v]{chain}[a];[1:v]format=gray[b];[a][b]blend=all_mode=difference:shortest=1"]
     mask = bytes(1 if value >= threshold else 0 for value in range(256))
     frames, previous = [], None
     for index, diff in enumerate(decode(source, [], "gray", area, graph)):
@@ -464,7 +467,8 @@ def time_slice(source: Source, args) -> Path:
     box_h = max(y for _, y in points) - top + 1
     offsets = [((y - top) * box_w + (x - left)) * 3 for x, y in points]
     lines = []
-    for frame in decode(source, crop_and_scale((left, top, box_w, box_h), (box_w, box_h)), "rgb24", box_w * box_h * 3):
+    for frame in decode(source, crop_and_scale((left, top, box_w, box_h), (box_w, box_h), "rgb24"),
+                        "rgb24", box_w * box_h * 3):
         lines.append(b"".join(frame[o:o + 3] for o in offsets))
     lines = lines[:len(times)]
     if not lines:
@@ -519,7 +523,8 @@ def chosen_frames(source: Source, args, max_width: int):
     size = fit(region[2], region[3], max_width)
     chosen = choose_frames(times, args.frames, args.every)
     wanted, frames = set(chosen), {}
-    for index, frame in enumerate(decode(source, crop_and_scale(region, size), "rgb24", size[0] * size[1] * 3)):
+    for index, frame in enumerate(decode(source, crop_and_scale(region, size, "rgb24"), "rgb24",
+                                          size[0] * size[1] * 3)):
         if index in wanted:
             frames[index] = frame
         if index >= chosen[-1]:
