@@ -37,7 +37,8 @@ there is no need to read any of them; and in the prompt, the item as `tracker.py
 and what the project says about the tags it carries - no need to ask for those either. A session
 on a `filed` or `planning` item is a triage: it ends once the item is moved, without building
 anything. The loop chooses who builds it from the complexity you give it,
-and may resume your session to have you build it while what you read is still in context. A
+and may resume your session to have you build it while what you read is still in context, at a
+higher effort if the complexity asks for one; an item rated for a larger model gets a new session. A
 session on an item flagged `discuss` ends once your thoughts are asked, and nothing is built after
 it. After each session the loop commits what changed.
 

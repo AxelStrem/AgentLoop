@@ -13,7 +13,7 @@ const SETTINGS = {
   codexRoutes: "On a Codex worker, the model, effort or both each kind of session gets, over the efforts of routes; a model left empty is Codex's own default. A worker's own routes go over these.",
   autoWorkers: "How each worker takes part in an auto loop's pick: exclude leaves it out, include judges it with the rest, force picks it first whatever weekly usage it has left, while its 5-hour window has room. One not set is include on Claude, exclude on Codex.",
   escalation: "The route a build moves to once its route's model has had its go at the item. Not on a Codex worker.",
-  buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session.",
+  buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session: at the item's own effort if higher, and not when its route is on a higher model.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
   trial: "Until a date, builds of one complexity up to some points go on another route, to try it. Not on a Codex worker.",
   askEveryMinutes: "While a usage limit is waited out, how often to ask whether it has lifted sooner.",

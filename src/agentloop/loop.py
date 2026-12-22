@@ -99,6 +99,10 @@ Differences from the script, each deliberate:
   at work, and waits only when every one is blocked (`_choose`). A triage's build, an item gone on
   to in the same session, and a cut-off session taken up stay on the worker their session ran on.
   Every run says in auto.json which worker it is on. The script runs on one account.
+- A session that goes on to a build - its own triage's, or an item at ready it asked for - takes
+  the item's own effort when that is higher, and leaves an item rated for a higher model to a new
+  session (item same-session-model-effort, `carried_route`). The script stays on the route the
+  session began on.
 - With the run setting `transcribe` naming an engine, the voice messages that hold items back are
   transcribed before an item is taken, and in the idle wait as the tracker changes (item
   voice-loop, `hear`) - before the build a triage goes on to and the item a session goes on to as
@@ -215,6 +219,35 @@ def same_model(recorded: str, model: str) -> bool:
     if name == model:
         return True
     return "-" not in model and (name == f"claude-{model}" or name.startswith(f"claude-{model}-"))
+
+
+# Claude's model families, the lowest first, and the efforts any engine takes, the lowest first: what
+# says whether an item's own route is above the one a session is on (`carried_route`).
+FAMILIES = ("haiku", "sonnet", "opus", "fable", "mythos")
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+
+
+def _family(model: str) -> int | None:
+    """Where a model's family stands in FAMILIES, by its alias or its full name; None for one that
+    is of none of them."""
+    return next((i for i, name in enumerate(FAMILIES) if name in re.split(r"[^a-z]+", model.lower())), None)
+
+
+def carried_route(route: dict, planned: dict) -> dict | None:
+    """The route a session on `route` goes on with to build an item whose own route is `planned`, or
+    None when the build is for a new session (item same-session-model-effort). On the same model,
+    the higher effort of the two: the CLI takes another effort for a session it resumes, and the
+    current models keep their cache across it. Never a downgrade: an item for a lower model is built
+    on the session's, as it is. One for a higher model, or for another whose order is not known, is
+    not the session's to build."""
+    mine, its = route["model"], planned["model"]
+    if mine == its or (mine and its and (same_model(mine, its) or same_model(its, mine))):
+        now, wanted = route.get("effort") or "", planned.get("effort") or ""
+        if not wanted or (now in EFFORTS and wanted in EFFORTS and EFFORTS.index(wanted) <= EFFORTS.index(now)):
+            return route
+        return {**route, "effort": wanted}
+    at, needed = _family(mine), _family(its)
+    return route if at is not None and needed is not None and needed < at else None
 
 
 def spent_text(cost: float, unpriced: int = 0) -> str:
@@ -1732,8 +1765,10 @@ class Run:
                 self.give_up_interrupted(item["handle"], f"{self.refused or 'another loop is working on it'}", item)
             return True
         # A triage that leaves its item ready at a complexity worth the larger model, or small, goes
-        # on to build it, resumed at the same model and effort: the conversation so far is still in
-        # the cache, and what it read for the plan is what the build needs.
+        # on to build it, resumed on the same model, at the item's own effort if that is higher: the
+        # conversation so far is still in the cache, and what it read for the plan is what the build
+        # needs. An item rated for a higher model is left to a new session (item
+        # same-session-model-effort; the script builds it at the triage's model and effort).
         # The item as complete_session has just read it: nothing since has changed it, unless a merge
         # session ran, which forgets it.
         now = self.last_shown if self.last_shown and self.last_shown.get("handle") == item["handle"] else None
@@ -1744,6 +1779,11 @@ class Run:
         # regardless; the queue's rule is the one kept here).
         if (kind == "triage" and _free(now) and now.get("stage") == "ready"
                 and (now.get("complexity") in self._s("buildAfterTriage") or small) and not self.trial_applies(now)):
+            planned = self.plan(now).route
+            build_route = carried_route(route, planned)
+            if build_route is None:
+                self.say(f"  {item['handle']} is for {route_name(planned)}: its build is left to a new session, not this one on {route_name(route)}.", "Cyan")
+                return True
             # Past the worker's own limit, the build waits until it resets or going on is approved.
             if self._pause(between=False) is not None:
                 self.limit_stopped = True
@@ -1776,18 +1816,21 @@ class Run:
                     self.say(f"  {item['handle']} was given a voice message during its triage: it is not built in this session.", "DarkYellow")
                     return True
             self.out("")
-            self.say("  build, in the same session", "Cyan")
+            raised = f", now on {route_name(build_route)}" if build_route != route else ""
+            self.say(f"  build, in the same session{raised}", "Cyan")
             asked = self.suggested
-            if not self.complete_session("continue", "build", now, route, session_id, True, None):
+            if not self.complete_session("continue", "build", now, build_route, session_id, True, None):
                 return False
             # The build's own word on what comes next, or else the triage's.
             if not self.suggested:
                 self.suggested = asked
         return True
 
-    def next_in_session(self, route: dict, chained: int) -> dict | None:
-        """Whether the session may go on to the item it asked for, and the item if so
-        (`Get-NextInSession`)."""
+    def next_in_session(self, route: dict, chained: int) -> tuple[dict, dict] | None:
+        """Whether the session, begun on `route`, may go on to the item it asked for, and if so the
+        item and the route it goes on with (`Get-NextInSession`, which keeps the session's). An item
+        at ready is held to the route its complexity gives it, as a triage's build is
+        (`carried_route`); one still to be triaged or discussed has none yet."""
         asked = self.suggested
         if not asked:
             return None
@@ -1812,10 +1855,17 @@ class Run:
                 why = f"{called(route)} has had its go at building it"
             elif self.repeats(nxt["handle"], nxt.get("stage"), route["model"]) >= self._s("repeatUpTo"):
                 why = f"sessions of this run have left it at {nxt.get('stage')} {self._s('repeatUpTo')} times"
+            elif nxt.get("stage") == "ready" and not nxt.get("discuss"):
+                planned = self.plan(nxt).route
+                carried = carried_route(route, planned)
+                if carried is None:
+                    why = f"it is for {route_name(planned)}, and this session is on {route_name(route)}"
+                else:
+                    route = carried
         if why:
             self.say(f"  The session asked to go on to {asked}; not in this session: {why}.", "DarkGray")
             return None
-        return nxt
+        return nxt, route
 
     def usage_line(self) -> None:
         account = self._account_name()
@@ -2542,24 +2592,27 @@ class Run:
             from_ = None
             chained = 0
             stopping = False
+            # The route of the item in hand; `route` stays the one the session began on, so that an
+            # effort raised for one item is not carried to the next.
+            on = route
             while True:
-                if not self.invoke_item(item, kind, route, session_id, from_, resumed):
+                if not self.invoke_item(item, kind, on, session_id, from_, resumed):
                     stopping = True
                     break
                 resumed = None
-                # Going on, in the same session, to the item it asked for - on the route it has,
-                # since another model could not carry its cache.
-                nxt = self.next_in_session(route, chained)
-                if not nxt:
+                # Going on, in the same session, to the item it asked for - on the model it has,
+                # since another could not carry its cache.
+                going = self.next_in_session(route, chained)
+                if not going:
                     break
                 self.iteration += 1
                 chained += 1
                 from_ = item["handle"]
-                item = nxt
+                item, on = going
                 kind = "discuss" if item.get("discuss") else "build" if item.get("stage") == "ready" else "triage"
                 self.out("")
                 self.say(f" {item['handle']} - {item.get('title')}", "Cyan")
-                self.say(f"  {kind}, at {item.get('stage')}, in the same session, as it asked (item {self.iteration})", "Cyan")
+                self.say(f"  {kind}, at {item.get('stage')}, in the same session, as it asked, on {route_name(on)} (item {self.iteration})", "Cyan")
             if stopping:
                 status = 0 if self._stopped_cleanly() else 1
                 break

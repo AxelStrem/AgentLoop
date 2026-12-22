@@ -56,6 +56,7 @@ def bare_run(tmp_path: Path, answers, engine="whisper") -> loop.Run:
     run._over = lambda: None
     run._refused = lambda: None
     run.tried = lambda handle, model: False
+    run.plan = lambda item: loop.Plan("build", ROUTE)
     return run
 
 
@@ -88,7 +89,7 @@ def test_going_on_hears_first_and_keeps_its_preference(tmp_path):
     preferred = {"handle": "n", "stage": "filed", "preferred": True}
     run = bare_run(tmp_path, [{**preferred, "unheard": ["b"]}, preferred])
     run.suggested = "n"
-    assert run.next_in_session(ROUTE, 0) == preferred
+    assert run.next_in_session(ROUTE, 0) == (preferred, ROUTE)
     assert run.transcribed == [["b"]]
     assert run.looked == [("--prefer", "n"), ("--prefer", "n")]
 
@@ -97,6 +98,6 @@ def test_going_on_with_transcription_off_hears_nothing(tmp_path):
     preferred = {"handle": "n", "stage": "filed", "preferred": True, "unheard": ["b"]}
     run = bare_run(tmp_path, [preferred], engine="off")
     run.suggested = "n"
-    assert run.next_in_session(ROUTE, 0) == preferred
+    assert run.next_in_session(ROUTE, 0) == (preferred, ROUTE)
     assert run.transcribed == []
     assert run.looked == [("--prefer", "n")]

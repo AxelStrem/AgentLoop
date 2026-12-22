@@ -703,6 +703,14 @@ A route is `{"model": "opus", "effort": "medium"}`. The `voice` route is not a s
 one-turn call that cleans up a voice message's transcript (see [voice.md](voice.md)). Nor is `file`,
 the one-turn call that works out the item a quick-add request is (see "Quick-add requests" there).
 
+`buildAfterTriage` and `buildInTriageUpTo` say which items a triage may go straight on to build, in
+the same session. The build then keeps to the item's own route as far as a session can: on the same
+model it runs at the higher effort of the two, and an item for a higher model - or, on Codex, for
+any other - is left to a new session on its route. A session is never moved to a lower model or
+effort for such a build. An item at `ready` that a session asks to go on to is treated the same way.
+Current Claude models keep their cache when the effort changes; older ones (before Opus 5.5, Sonnet
+5.5, Haiku 5.5 and Fable 5.1) read the conversation again at its full price.
+
 A run has no limit on how many items it works, and items flagged `asked` never stop it, however
 many there are (item no-limits): it goes on until nothing on its tracker can be worked, or a stop,
 a kill, a failed session or an item left at the same stage `repeatUpTo` times ends it; a worker's
