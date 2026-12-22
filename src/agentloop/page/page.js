@@ -328,11 +328,45 @@ function drawComingBack() {
       : "");
 }
 
+// How many loops there are, and how many are doing what (item loops-summary): each state runner.py
+// gives a loop is in one group, so the counts add up to the total. The dot is the rows' own, by
+// the state named first.
+const SUMMARY = [
+  ["running", ["running", "starting", "setting-up", "stopping"]],
+  ["standing by", ["waiting", "paused", "held"]],
+  ["idle", ["idle"]],
+  ["stopped", ["stopped"]],
+  ["stopped with an error", ["failed"]],
+];
+
+function drawSummary() {
+  const groups = SUMMARY.map(([label, states]) => ({ label, states, counts: new Map(), total: 0 }));
+  for (const { status: s } of state.loops) {
+    // A state this page does not know, a newer server's say, is still counted.
+    const group = groups.find((g) => g.states.includes(s.state)) || groups.find((g) => g.label === (s.alive ? "standing by" : "stopped"));
+    group.total += 1;
+    group.counts.set(s.state, (group.counts.get(s.state) || 0) + 1);
+  }
+  const all = state.loops.length;
+  const el = $("loops-summary");
+  el.hidden = !all;
+  const allText = `${all} ${all === 1 ? "loop" : "loops"}`;
+  el.replaceChildren(h("span", { role: "img", title: allText, "aria-label": allText, text: String(all) }),
+    ...groups.filter((g) => g.total).map((g) => {
+      // The states are named where the group's label does not say them already.
+      const states = [...g.counts].map(([name, n]) => `${n} ${name}`).join(", ");
+      const same = g.counts.size === 1 && g.counts.has(g.label);
+      const text = `${g.total} ${g.label}${same ? "" : ` (${states})`}`;
+      return h("span", { role: "img", title: text, "aria-label": text }, h("span", { class: `dot ${g.states[0]}` }), String(g.total));
+    }));
+}
+
 function renderLoops() {
   const body = $("loops");
   body.replaceChildren();
   $("no-loops").hidden = state.loops.length > 0;
   drawComingBack();
+  drawSummary();
   for (const loop of state.loops) {
     const s = loop.status;
     const item = s.item ? h("span", { title: s.title || "" }, `${s.kind || ""} ${s.item}`.trim(), s.title ? h("span", { class: "sub", text: s.title }) : null) : "";
