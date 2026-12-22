@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, build, config, definition, engine, keys, loginstart, runner, session, setup, usage
+from agentloop import accounts, build, cliupdate, config, definition, engine, keys, loginstart, runner, session, setup, usage
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -970,8 +970,16 @@ def serve(port: int | None = None, open_browser: bool = False, host: str | None 
     if server.wide:
         print(f"Listening on {host}, port {server.port}: anyone who can reach it is asked for the token.", flush=True)
     print(f"Serving the page at {server.url}" + (" - sign in with the token you set" if server.token_set else ""), flush=True)
-    if restart_loops:
-        restart_loops_left(server.runner)
+
+    def restart() -> None:
+        if restart_loops:
+            restart_loops_left(server.runner)
+
+    if cliupdate.enabled():
+        # claude and codex first, while no session is on them (item brew-cli-updates).
+        cliupdate.then(restart, lambda line: print(line, flush=True))
+    else:
+        restart()
     if open_browser:
         import webbrowser
 

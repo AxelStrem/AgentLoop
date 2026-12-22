@@ -9,8 +9,8 @@
 # docs/container.md, says what to give it.
 
 # claude is not in the image (item docker-claude-runtime): the entrypoint installs it as the user into
-# the /data volume on the first start, with Anthropic's native installer, and it updates itself
-# there. The image has neither node nor npm (item docker-image-size): a project that needs node
+# the /data volume on the first start, with Anthropic's native installer, and updates it there
+# at each start. The image has neither node nor npm (item docker-image-size): a project that needs node
 # lists it in its Brewfile. OpenAI's codex is installed there in the same way, when AGENTLOOP_CODEX
 # is 1 (item codex-in-docker).
 FROM python:3.12-slim-bookworm
@@ -49,7 +49,7 @@ RUN chmod 755 /usr/local/bin/agentloop-entrypoint /usr/local/bin/agentloop-ensur
 
 # Settings, logs, the workers' Claude folders, key files and each project's tools under /data, and
 # the user's home there too, so that ~/.claude, ~/.ssh, git's settings and claude itself (in
-# ~/.local, where it updates itself), and codex beside it, outlast a new image.
+# ~/.local, where it is updated), and codex beside it, outlast a new image.
 ENV AGENTLOOP_HOME=/data \
     HOME=/data/home \
     AGENTLOOP_HOST=0.0.0.0 \

@@ -25,7 +25,7 @@ def _git_without_fsmonitor():
 # What the container image and a loop's session put in the environment, and the code under test
 # reads: AGENTLOOP_OVERSEER_SERVER alone is kept, since the tests read it on purpose.
 _LEAKED = ("AGENTLOOP_HOST", "AGENTLOOP_TOKEN", "AGENTLOOP_HOME", "AGENTLOOP_CODE", "AGENTLOOP_BREW",
-           "AGENTLOOP_TRACKER", "AGENTLOOP_PYTHON")
+           "AGENTLOOP_TRACKER", "AGENTLOOP_PYTHON", "AGENTLOOP_UPDATE_CLIS")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -38,7 +38,11 @@ def _environment_of_its_own():
              if k in _LEAKED or k.startswith(("OVERSEER_", "AGENT_"))}
     for k in saved:
         del os.environ[k]
+    # No test looks for a newer claude or codex: this machine's own would be updated. Those of
+    # test_cliupdate.py turn it on again, with programs of their own.
+    os.environ["AGENTLOOP_UPDATE_CLIS"] = "0"
     yield
+    del os.environ["AGENTLOOP_UPDATE_CLIS"]
     os.environ.update(saved)
 
 

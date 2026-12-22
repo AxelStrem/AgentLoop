@@ -19,7 +19,11 @@ SCRIPT = Path(__file__).resolve().parent.parent / "docker" / "ensure-claude.sh"
 # The installer the fake curl hands out: it puts a claude in ~/.local/bin, as Anthropic's does.
 INSTALLER = """#!/bin/bash
 mkdir -p "$HOME/.local/bin"
-printf '#!/bin/sh\\necho "9.9.9 (Claude Code)"\\n' > "$HOME/.local/bin/claude"
+cat > "$HOME/.local/bin/claude" <<'END'
+#!/bin/sh
+if [ "$1" = update ]; then echo update >> "$HOME/updates"; [ ! -e "$HOME/offline" ] || exit 1; echo 9.9.10 > "$HOME/new"; fi
+if [ -e "$HOME/new" ]; then echo "9.9.10 (Claude Code)"; else echo "9.9.9 (Claude Code)"; fi
+END
 chmod 755 "$HOME/.local/bin/claude"
 """
 
@@ -42,7 +46,7 @@ def _executable(path: Path, text: str) -> Path:
     return path
 
 
-def run(tmp_path: Path, fails: int = 0, waits: str = "0 0") -> subprocess.CompletedProcess:
+def run(tmp_path: Path, fails: int = 0, waits: str = "0 0", **variables: str) -> subprocess.CompletedProcess:
     tools = tmp_path / "tools"
     tools.mkdir(exist_ok=True)
     _executable(tools / "curl", CURL)
@@ -55,6 +59,7 @@ def run(tmp_path: Path, fails: int = 0, waits: str = "0 0") -> subprocess.Comple
         "FAKE_CURL_FAILS": str(fails),
         "FAKE_INSTALLER": str(installer),
         "CLAUDE_INSTALL_WAITS": waits,
+        **variables,
     }
     return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
 
@@ -75,13 +80,33 @@ def test_a_missing_claude_is_installed_in_the_home(tmp_path):
     assert [p.name for p in (tmp_path / "home").iterdir()] == [".local"]
 
 
-def test_a_claude_already_in_the_home_is_left_as_it_is(tmp_path):
+def test_a_claude_already_in_the_home_is_updated_not_installed(tmp_path):
     assert run(tmp_path).returncode == 0
     (tmp_path / "curl.log").unlink()
     done = run(tmp_path)
     assert done.returncode == 0, done.stderr
-    assert "claude 9.9.9 (Claude Code) in" in done.stdout
+    assert "claude 9.9.9 (Claude Code) is in" in done.stdout
+    assert "claude was updated to 9.9.10 (Claude Code)" in done.stdout
     assert curl_calls(tmp_path) == []
+
+
+def test_an_update_that_fails_keeps_the_claude_there(tmp_path):
+    assert run(tmp_path).returncode == 0
+    (tmp_path / "curl.log").unlink()
+    (tmp_path / "home" / "offline").touch()
+    done = run(tmp_path)
+    assert done.returncode == 0
+    assert "could not be updated: 9.9.9 (Claude Code) is kept" in done.stderr
+    assert curl_calls(tmp_path) == []
+
+
+@pytest.mark.parametrize("switch", ["AGENTLOOP_UPDATE_CLIS=0", "DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1",
+                                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"])
+def test_a_switch_against_updates_leaves_it_as_it_is(tmp_path, switch):
+    assert run(tmp_path).returncode == 0
+    done = run(tmp_path, **dict([switch.split("=")]))
+    assert done.returncode == 0 and "left as it is" in done.stdout
+    assert not (tmp_path / "home" / "updates").exists()
 
 
 def test_a_claude_that_does_not_run_is_installed_again(tmp_path):

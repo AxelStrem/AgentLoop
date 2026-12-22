@@ -165,7 +165,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
-from agentloop import accounts, brew, build, choose, colours, commits, config, definition, engine, session, setup, sync, tools, usage, voice, watch
+from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, engine, session, setup, sync, tools, usage, voice, watch
 
 # The pause between clean iterations, in seconds.
 COOLDOWN = 5
@@ -794,6 +794,7 @@ class Run:
         self.worktrees = self.loop_dir / "sync"
         self.lock_file = lock_path(self.project, loop.name)
         self.lock: RunLock | None = None
+        cliupdate.settle(lambda line: self.say(f" {line}", "DarkYellow"))
         self.program = self.engine.find_program(self.engine.setting(machine.settings))
 
         # The run's state, as the script keeps it in its script scope.
@@ -2486,6 +2487,8 @@ class Run:
             # The script's mutex, had again once the loop of the project that had it has ended.
             if self.lock:
                 self.lock.retake()
+            # Before the kill and stop files are looked at, so that one asked for meanwhile holds.
+            self._update_program()
             if self.kill_file.exists():
                 remove(self.kill_file)
                 self.ended_by = "kill"
@@ -2552,6 +2555,7 @@ class Run:
                     item = self._idle()
                     if not item:
                         break
+                    self._update_program()
                     # A wait can be long, and the definition may have changed in it.
                     ended = self._definition(read=True)
                     if ended is not None:
@@ -2995,9 +2999,18 @@ class Run:
             remove(self.state_file)
         return None
 
-    def _setup_started(self, process: subprocess.Popen) -> None:
-        """running.json for the setup script, as for a session's claude, so that a kill ends it at once."""
-        write_json(self.state_file, {"pid": os.getpid(), "child": process.pid, "session": None, "item": None, "resume": None})
+    def _update_program(self) -> None:
+        """Before an item: a newer version of the program this loop's sessions run on, when it is
+        time to look for one and no session is on it (cliupdate.py). It keeps no loop from going on."""
+        if self.stop_file.exists() or self.kill_file.exists():
+            return
+        cliupdate.update(self.program, self.engine.name, lambda line: self.say(f" {line}", "DarkGray"),
+                         on_start=self._setup_started, stopped=self.kill_file.exists)
+
+    def _setup_started(self, process: subprocess.Popen | None) -> None:
+        """running.json for the setup script, as for a session's claude, so that a kill ends it at once.
+        None once a command of an update has ended, whose pid may soon be another program's."""
+        write_json(self.state_file, {"pid": os.getpid(), "child": process.pid if process else None, "session": None, "item": None, "resume": None})
 
     def _stop_asked(self, where: str) -> bool:
         """A stop or a kill asked while the loop waits on something other than a session."""

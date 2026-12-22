@@ -103,8 +103,8 @@ fi
 
 as_user() { gosu "$PUID:$PGID" env HOME="$HOME" "$@"; }
 
-# claude lives in the user's home in the volume and updates itself there. One that cannot be
-# installed leaves the page running, to report it, rather than the container restarting over it.
+# claude lives in the user's home in the volume, and is brought up to date at each start. One that
+# cannot be installed leaves the page running, to report it, rather than the container restarting over it.
 as_user agentloop-ensure-claude || true
 # codex too, when AGENTLOOP_CODEX is 1; it is brought up to date at each start.
 as_user agentloop-ensure-codex || true

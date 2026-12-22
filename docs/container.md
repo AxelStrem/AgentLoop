@@ -69,6 +69,7 @@ The template is not in Community Applications; adding it by its address is all i
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude's sign-in for every worker with no `signIn`; see "Signing in to Claude" below |
 | `AGENTLOOP_CODEX` | `1` installs OpenAI's Codex, for workers on OpenAI's models, and updates it at each start; see "Codex" below. Unset, there is no Codex |
 | `CODEX_RELEASE` | the version of Codex to install, such as `0.178.0`, to stay on it. The latest when unset |
+| `AGENTLOOP_UPDATE_CLIS` | `0` leaves claude as it is at each start, and turns off the loops' updates of claude and Codex. To hold Codex at a version, set `CODEX_RELEASE` |
 | `OPENAI_KEY_MAIN` | an OpenAI API key, used only by a Codex worker that names this variable. Any name will do for another key, except `CODEX_API_KEY`, which reaches every Codex worker |
 
 - **Clones** all go in the one `/code` mount. When a project's definition gives a repository an
@@ -83,8 +84,8 @@ The template is not in Community Applications; adding it by its address is all i
 - **claude** is not in the image. The first start installs it as the user into the volume, at
   `/data/home/.local/bin/claude` (its versions in `/data/home/.local/share/claude`), with
   Anthropic's native installer, and serve starts once it is done. That needs the network and
-  downloads about 200 MB, once. claude then updates itself there, so it stays current without a
-  new image, and a new image keeps it. A start that finds it there and running installs nothing.
+  downloads about 200 MB, once. Each later start asks it to update itself (`claude update`), and keeps
+  the one there when that fails, so it stays current without a new image, and a new image keeps it.
   A failed install is tried three times, then the log says so and serve starts anyway. Sessions
   then fail with "claude not found", and the next start tries again. To install it afresh, delete
   those two folders and restart the container. Started with `--user`, the image installs it in
@@ -95,6 +96,13 @@ The template is not in Community Applications; adding it by its address is all i
   `/data/home/.local/bin/codex`, and downloads only a release that is not there yet. It takes about 500 MB of disk. If an update
   fails, the Codex already there is kept. If the first install fails, the log says so, serve
   starts anyway, and the next start tries again.
+- **Between starts**, the loops update both too, and never under a running session
+  ([settings.md](settings.md), "Keeping claude and codex up to date").
+- **A claude or codex that somebody installed with Homebrew** in this container goes before the
+  ones above, since brew's `bin` comes first on PATH. It is updated with brew, as serve starts and
+  between items, and the cask `claude-code` is replaced by `claude-code@latest`. To go back to the
+  ones above, uninstall it: `brew uninstall --cask claude-code@latest`, never with `--zap`, which
+  deletes Claude's settings and logins.
 - **System packages:** the image has git, a compiler and linker (`build-essential`),
   `pkg-config`, OpenSSL's headers, `curl`, `unzip`, and the libraries headless Chrome needs. It has no Node or npm: a project that needs them lists
   `brew "node"` in its Brewfile.

@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from agentloop import brew, config, tools
+from agentloop import brew, cliupdate, config, tools
 
 if TYPE_CHECKING:
     # engine.py imports this module: an engine is given to what needs one here.
@@ -379,7 +379,13 @@ def run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None = No
     every line of its stream in spec.log (`Invoke-Session`). on_start is given the process once
     it runs, for whoever may have to end it. When the program names the session itself, the spec
     and running.json have the name before on_event is told of it. A session whose reader finds a
-    call the guard did not see is ended there, with everything it started."""
+    call the guard did not see is ended there, with everything it started. No update touches the
+    program while it runs (`cliupdate.in_use`)."""
+    with cliupdate.in_use(spec.engine.name):
+        return _run_session(spec, on_event, on_start)
+
+
+def _run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None, on_start: Callable[[subprocess.Popen], None] | None) -> SessionResult:
     def heard(event: Event) -> None:
         if event.kind == "session" and event.text and event.text != spec.session_id:
             spec.session_id = event.text

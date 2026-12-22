@@ -405,10 +405,40 @@ One `settings.json`, in this OS's place for an app's settings.
 | `server` | the page's `host` (`127.0.0.1`) and `port` (item `ui-server`). Another `host` (`0.0.0.0`) puts the page on the network; `AGENTLOOP_HOST` and `serve --host` go before it. `names`: the Host names it may be reached by when it does, each `host` or `host:port`; absent lets in any. `tokenFile`: the path of a file holding the page's token, at least 16 characters; `AGENTLOOP_TOKEN` goes before it, and with neither a new token is printed at each start. The token itself is never a setting (item `serve-lan`, and `docs/install.md`) |
 | `claude` | the path of the `claude` to run, for a PC where it is not on `PATH`; absent or `null` finds it on `PATH` (`claude.cmd` on Windows) (item `session`) |
 | `codex` | the path of the `codex` to run, in the same way (item `codex-worker`) |
+| `updateClis` | `false` stops AgentLoop updating the `claude` and `codex` its sessions run on; absent is `true`. See "Keeping claude and codex up to date" (item `brew-cli-updates`) |
 | `overseer` | none now. In settings written earlier, `{"library": ...}` named Overseer's library folder, where `tracker.py` found the template a tracker inherits, and `{"bin": ...}` the `overseer-server` it once served tracker files with. Both are let be and mean nothing: the server a worker names hands out the template too (item `own-server`) |
 
 The "other projects' trackers" a session's prompt names are the other documents in its tracker's
 folder on the server, as `tracker.py projects` lists them.
+
+### Keeping claude and codex up to date
+
+AgentLoop looks for a newer version of the program its sessions run on, and installs it (item
+`brew-cli-updates`):
+
+- as `agentloop serve` starts, before it starts any loop again, for each program its workers use;
+- as a loop starts and between its items, at most every 6 hours for each program.
+
+What it runs depends on how the program was installed:
+
+| installed by | what runs |
+| --- | --- |
+| Homebrew, as the cask `claude-code@latest` or `codex` | `brew update`, then `brew upgrade` of that cask alone |
+| Homebrew, as the cask `claude-code` | it is replaced by `claude-code@latest`. The first follows Claude Code's stable channel, about a week behind. Settings and logins stay |
+| Homebrew, as a formula | `brew update`, then `brew upgrade` of that formula |
+| Anthropic's installer (`~/.local/share/claude`) | `claude update` |
+| OpenAI's installer (`~/.codex/packages`) | `codex update`, or the image's own script in the container |
+| anything else, such as npm or WinGet | nothing: the loop says so once |
+
+An update waits while any loop on this machine has a session on the program, since Homebrew deletes
+the version it replaces. Where the loops are never idle together, it comes the next time serve
+starts with no loop running, as after a redeploy. One that fails is a line in the output, and the
+version there is kept. A `claude` you run yourself in a terminal is not seen, so an upgrade by
+Homebrew can happen under it.
+
+To turn it off, set `"updateClis": false`, or `AGENTLOOP_UPDATE_CLIS=0` where agentloop runs. A
+Codex pinned with `CODEX_RELEASE` is left alone, and so is a claude where `DISABLE_UPDATES`,
+`DISABLE_AUTOUPDATER` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set.
 
 ### Workers
 

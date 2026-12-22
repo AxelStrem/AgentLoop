@@ -104,9 +104,13 @@ def test_a_modelling_worker_takes_its_own_item_and_its_work_is_committed(served,
         ["say", "Done.\n\nCOMMIT: chair: a chair"]]]}))
     monkeypatch.setenv("FAKE_CODEX", str(script))
     monkeypatch.setattr(loop, "COOLDOWN", 0)
+    # With updates on (item brew-cli-updates): this codex is neither Homebrew's nor its own installer's,
+    # so the loop says it is left as it is, and works.
+    monkeypatch.setenv("AGENTLOOP_UPDATE_CLIS", "1")
     ended = cli.main(["run", "models", "--colour", "never"])
     out = capsys.readouterr().out
     assert ended == 0, out
+    assert out.count("codex is not updated by AgentLoop") == 1
 
     started = json.loads(script.read_text())["started"]
     assert len(started) == 1 and "chair" in started[0]["prompt"] and TAG in started[0]["prompt"]

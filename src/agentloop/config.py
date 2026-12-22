@@ -704,6 +704,8 @@ class Settings:
     codex: str | None = None
     # The worker a loop made on the page starts with; None is the first (item accounts).
     default_worker_name: str | None = None
+    # Whether claude and codex are kept up to date (cliupdate.py).
+    update_clis: bool = True
 
     def worker(self, name: str) -> Worker | None:
         return next((w for w in self.workers if w.name == name), None)
@@ -959,13 +961,17 @@ def parse_settings(raw: dict, path: Path) -> Settings:
     codex = raw.get("codex")
     if codex is not None and not _text(codex):
         raise ConfigError(where, "codex", "the path of the codex to run, or null for the one on PATH")
+    update_clis = raw.get("updateClis")
+    if update_clis is not None and not isinstance(update_clis, bool):
+        raise ConfigError(where, "updateClis", "true or false")
     default_worker = raw.get("defaultWorker")
     if default_worker is not None and not any(w.name == default_worker for w in workers):
         raise ConfigError(where, "defaultWorker", f'no worker named "{default_worker}"')
     # An `overseer` - {"bin": ..., "library": ...}, where tracker.py once found the server that
     # served a tracker file and then Overseer's library - is let be in settings written then, and
     # means nothing now: the template comes from the server a worker names (item own-server).
-    return Settings(path, raw, workers, loops, raw.get("defaults") or {}, claude, codex, default_worker)
+    return Settings(path, raw, workers, loops, raw.get("defaults") or {}, claude, codex, default_worker,
+                    update_clis is not False)
 
 
 def _list(raw: dict, key: str, where: str) -> list:

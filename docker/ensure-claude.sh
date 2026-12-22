@@ -2,8 +2,11 @@
 # Makes sure claude is installed in the user's home, in the /data volume (item docker-claude-runtime).
 # The image carries no claude: on the first start - or whenever it is missing - this installs it with
 # Anthropic's native installer into ~/.local (~/.local/bin/claude, its versions in
-# ~/.local/share/claude), and claude updates itself there from then on. A claude that is there and
-# runs is left as it is. Run by the entrypoint as the user, never as root.
+# ~/.local/share/claude). A claude that is there and runs is asked to update itself, in a single
+# try, and kept as it is when that fails (item brew-cli-updates): a start is when no session is on
+# it, and claude's documentation does not say that the sessions loops run update it. Its own
+# switches against updates are kept to, and AGENTLOOP_UPDATE_CLIS=0, which stops the app's updates
+# between starts too (cliupdate.py). Run by the entrypoint as the user, never as root.
 #
 # The installer is downloaded to a file and run from there rather than piped to a shell, so that a
 # download cut short is never half run; it checks the binary it fetches against Anthropic's
@@ -11,6 +14,7 @@
 # this says so and ends with 1: the entrypoint starts serve anyway, sessions report that claude is
 # not found, and the next start tries again.
 #
+#   AGENTLOOP_UPDATE_CLIS  0 to leave a claude that is there as it is
 #   CLAUDE_INSTALL_WAITS   the seconds to wait before each retry; "5 20" when unset
 
 set -u
@@ -22,8 +26,30 @@ installer_url=https://claude.ai/install.sh
 claude="$HOME/.local/bin/claude"
 
 if [ -x "$claude" ] && version="$("$claude" --version 2>/dev/null)"; then
-    say "claude $version in $HOME/.local, updating itself there"
-    exit 0
+    if [ "${AGENTLOOP_UPDATE_CLIS:-1}" = 0 ] || [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-}" ]; then
+        say "claude $version is in $HOME/.local, and is left as it is"
+        exit 0
+    fi
+    for switch in "${DISABLE_UPDATES:-0}" "${DISABLE_AUTOUPDATER:-0}"; do
+        case "$switch" in
+            0|[Ff][Aa][Ll][Ss][Ee]) ;;
+            *) say "claude $version is in $HOME/.local, and is left as it is"; exit 0 ;;
+        esac
+    done
+    say "claude $version is in $HOME/.local: looking for a newer one"
+    # A start must not wait for ever on the network for a claude it has.
+    limit=""
+    if command -v timeout >/dev/null; then limit="timeout 300"; fi
+    # Split into its words on purpose.
+    # shellcheck disable=SC2086
+    if $limit "$claude" update </dev/null >/dev/null 2>&1; then
+        now="$("$claude" --version 2>/dev/null)" || now=""
+        [ "$now" = "$version" ] || say "claude was updated to $now"
+    else
+        warn "claude could not be updated: $version is kept, and the next start tries again"
+    fi
+    # What the update left must run; one that does not is installed afresh, below.
+    if "$claude" --version >/dev/null 2>&1; then exit 0; fi
 fi
 
 say "claude is not in $HOME/.local: installing it (about 200 MB, once)"
