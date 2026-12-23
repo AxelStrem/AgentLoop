@@ -12,6 +12,7 @@ const SETTINGS = {
   routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex worker takes only the efforts: its models are in codexRoutes.",
   codexRoutes: "On a Codex worker, the model, effort or both each kind of session gets, over the efforts of routes; a model left empty is Codex's own default. A worker's own routes go over these.",
   autoWorkers: "How each worker takes part in an auto loop's pick: exclude leaves it out, include judges it with the rest, force picks it first whatever weekly usage it has left, while its 5-hour window has room. One not set is include on Claude, exclude on Codex.",
+  workerTags: "Which items each worker may take in this loop, by the tracker's tags: an item must have every tag under must have, and none under must not have. A worker with neither takes any item. An auto loop picks, for each item, among the workers its tags allow.",
   escalation: "The route a build moves to once its route's model has had its go at the item. Not on a Codex worker.",
   buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session: at the item's own effort if higher, and not when its route is on a higher model.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
@@ -47,7 +48,7 @@ const folderText = (engine, folder) => folder || `the default account (${PROGRAM
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
 const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice", "file"];
 // The run settings whose layers merge route by route (config.ROUTE_SETTINGS).
-const ROUTE_SETTINGS = ["routes", "codexRoutes", "autoWorkers"];
+const ROUTE_SETTINGS = ["routes", "codexRoutes", "autoWorkers", "workerTags"];
 // What a worker's mode in autoWorkers may be (config.AUTO_MODES), and its mode when not named.
 const AUTO_MODES = ["exclude", "include", "force"];
 const autoDefault = (worker) => (engineOf(worker) === "claude" ? "include" : "exclude");
@@ -178,6 +179,10 @@ function valueText(key, value) {
   if (key === "autoWorkers") {
     const set = Object.entries(value).map(([name, mode]) => `${name} ${mode}`);
     return [...set, "others: Claude include, Codex exclude"].join(", ");
+  }
+  if (key === "workerTags") {
+    const set = Object.entries(value).map(([name, rule]) => [name, tagRuleText(rule)]).filter(([, text]) => text);
+    return set.length ? set.map(([name, text]) => `${name} ${text}`).join("; ") : "every worker takes any item";
   }
   if (key === "buildAfterTriage") return value.length ? value.join(", ") : "none";
   if (key === "push" || key === "autoStart" || key === "transcribeOnly") return value ? "on" : "off";
@@ -420,6 +425,14 @@ function renderLoops() {
     if (s.assignedOnly && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
       stateCell.push(h("span", { class: "sub",
         text: `no item assigned to its account${s.account ? `, ${s.account},` : ""} is free to take${s.unassigned ? `; ${s.unassigned} for no one left to other loops` : ""}` }));
+    }
+    // Items its workers' tag rules keep from it (item account-tag-rules), or the workers at a
+    // usage limit it waits for, as what is left is only for them.
+    if (s.state === "idle" && s.awaiting && s.awaiting.length) {
+      stateCell.push(h("span", { class: "sub", text: `what is left is only for ${s.awaiting.join(", ")}, by its tags, at a usage limit now` }));
+    } else if (s.tagged && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
+      stateCell.push(h("span", { class: "sub", title: "As workerTags in this loop's settings says",
+        text: `${s.tagged === 1 ? "1 item is" : `${s.tagged} items are`} kept from ${loop.worker === "auto" ? "every free worker" : "its worker"} by tags` }));
     }
     if (s.unheard) {
       const off = s.transcribe === false;
@@ -995,12 +1008,21 @@ function arrange() {
 // The run settings, edited a layer at a time: each key either set in this layer or left to the
 // layers beneath, whose value and source it shows.
 
-function settingsEditor(own, beneath) {
+// A worker's rule in workerTags, in words; empty when it takes any item.
+function tagRuleText(rule) {
+  const { require = [], exclude = [] } = rule || {};
+  return [require.length ? `must have ${require.join(" and ")}` : "", exclude.length ? `must not have ${exclude.join(" or ")}` : ""].filter(Boolean).join(", ");
+}
+
+// `tags` is a promise of the tracker's tags, {tag: name}, for a loop that is there to ask: only its
+// settings may say workerTags, so without it that setting is left out.
+function settingsEditor(own, beneath, tags) {
   const rows = [];
   const container = h("div");
   for (const key of Object.keys(SETTINGS)) {
+    if (key === "workerTags" && !tags) continue;
     const isSet = Object.prototype.hasOwnProperty.call(own || {}, key);
-    const row = settingRow(key, isSet ? own[key] : undefined, beneath[key]);
+    const row = settingRow(key, isSet ? own[key] : undefined, beneath[key], tags);
     rows.push(row);
     container.append(row.el);
   }
@@ -1020,7 +1042,7 @@ function settingsEditor(own, beneath) {
   };
 }
 
-function settingRow(key, value, beneath) {
+function settingRow(key, value, beneath, tags) {
   const here = h("input", { type: "checkbox" });
   const from = h("span", { class: "from" });
   const control = h("div", { class: "control" });
@@ -1096,6 +1118,59 @@ function settingRow(key, value, beneath) {
     collect = () => {
       const out = {};
       for (const [name, select] of Object.entries(selects)) if (select.value) out[name] = select.value;
+      return out;
+    };
+  } else if (key === "workerTags") {
+    // For each worker, and any name set here that no worker has now, the tags an item must and must
+    // not have: each a chip to click off, and a select to add one of the tracker's. A tag the
+    // tracker no longer has stays until it is taken off.
+    const under = beneath.value || {};
+    const names = [...(state.settings.workers || []).map((w) => w.name), ...Object.keys(under), ...Object.keys(value || {})];
+    const rules = {};
+    let known = {};
+    const note = h("div", { class: "sub", text: "Reading the tracker's tags..." });
+    const list = h("div", { class: "tag-rules" });
+    control.append(note, list);
+    const drawRules = () => {
+      inputs = [];
+      list.replaceChildren(...Object.entries(rules).map(([name, rule]) => h("div", { class: "tag-rule" },
+        h("span", { class: "sub", text: name }),
+        [["require", "must have"], ["exclude", "must not have"]].map(([part, label]) => {
+          const chips = rule[part].map((tag) => {
+            const off = h("button", { type: "button", class: "chip", title: `Take ${tag} off`, "aria-label": `${name} ${label} ${tag}: take off`,
+              text: `${known[tag] || tag} \u00d7` });
+            off.addEventListener("click", () => { rule[part] = rule[part].filter((t) => t !== tag); drawRules(); });
+            inputs.push(off);
+            return off;
+          });
+          const add = h("select", { "aria-label": `${name} ${label}` }, h("option", { value: "" }, "add a tag"),
+            Object.keys(known).filter((t) => !rule.require.includes(t) && !rule.exclude.includes(t)).map((t) => h("option", { value: t }, known[t])));
+          add.addEventListener("change", () => { if (add.value) { rule[part].push(add.value); drawRules(); } });
+          inputs.push(add);
+          return h("span", { class: "group" }, h("span", { class: "sub", text: label }), chips, add);
+        }))));
+      for (const input of inputs) input.disabled = !here.checked;
+    };
+    for (const name of new Set(names)) {
+      const rule = (value && value[name]) || under[name] || {};
+      rules[name] = { require: [...(rule.require || [])], exclude: [...(rule.exclude || [])] };
+    }
+    drawRules();
+    tags.then((found) => {
+      known = found;
+      note.hidden = Object.keys(found).length > 0;
+      note.textContent = "The tracker has no tags.";
+      drawRules();
+    }, (error) => { note.textContent = `${error.message} The rules here are kept as they are.`; });
+    // Only the workers whose rule is not the one beneath are written; one cleared here is written
+    // empty, since its rule beneath would hold otherwise.
+    collect = () => {
+      const out = {};
+      for (const [name, rule] of Object.entries(rules)) {
+        if (tagRuleText(rule) === tagRuleText(under[name])) continue;
+        out[name] = {};
+        for (const part of ["require", "exclude"]) if (rule[part].length) out[name][part] = [...rule[part]];
+      }
       return out;
     };
   } else if (key === "escalation") {
@@ -1259,6 +1334,14 @@ function autoOption(selected, ownServer) {
   }, "auto - picks among the workers autoWorkers lets take part" + (usable ? "" : able.length ? " (no server)" : " (none)"));
 }
 
+// The tags of a loop's tracker, {tag: name}, asked for as its form opens: the form does not wait.
+function loopTags(name) {
+  const asked = api("GET", `/api/loops/${encodeURIComponent(name)}/tags`).then((said) => said.tags);
+  // A form that shows no tags leaves a failure to no one.
+  asked.catch(() => null);
+  return asked;
+}
+
 // A loop's settings: project, worker, where each repository and place is, and its run settings.
 // A copy of a loop (`like`, made with `copyOf`) shows what it takes from that loop greyed, and
 // keeps only what is set here.
@@ -1286,6 +1369,7 @@ async function editLoop(name, problems, copyOf) {
   }
   const root = h("div");
   let settingsPart = null;
+  const tags = loopTags(name);
   const nameInput = h("input", { value: raw.name, required: true, pattern: "[a-z0-9_-]+" });
   // A loop keeps its tracker: the form changes where its repositories are, not what it works.
   const shown = (state.loops || []).find((l) => l.name === name);
@@ -1312,7 +1396,7 @@ async function editLoop(name, problems, copyOf) {
       }
     }
     const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults]]);
-    settingsPart = settingsEditor(raw.settings || {}, beneath);
+    settingsPart = settingsEditor(raw.settings || {}, beneath, tags);
     if (!named) placesBox.append(h("p", { class: "sub", text: "Its repositories are named by the definition beside its tracker, read when the loop first starts." }));
     settingsBox.replaceChildren(h("h3", { text: "Run settings" }), settingsPart.el);
   };
@@ -1454,7 +1538,8 @@ async function addFromTracker() {
       field("name", "The page's name for the loop, unique on this machine: lower case, digits, - and _.", names, "name"));
     const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults], ["the project", shown.settings]]);
     settingsPart = settingsEditor({}, beneath);
-    parts.push(h("h3", { text: "Run settings" }), settingsPart.el);
+    parts.push(h("h3", { text: "Run settings" }), settingsPart.el,
+      h("p", { class: "sub", text: "Which items each worker may take, by the tracker's tags, is set in the loop's Edit once it is added." }));
     // A part left out is null, which replaceChildren would write as text.
     shownBox.replaceChildren(...parts.filter(Boolean));
     offerFolders();
@@ -1608,7 +1693,7 @@ function editCopy(name, raw, base, problems) {
   }
   const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults],
     [`the loop ${base.name}`, base.settings]]);
-  const settingsPart = settingsEditor(raw.settings || {}, beneath);
+  const settingsPart = settingsEditor(raw.settings || {}, beneath, loopTags(base.name));
   root.append(
     field("name", "The page's name for the loop, unique on this machine: lower case, digits, - and _.", nameInput, "name"),
     field("copy of", `What is not set here is ${base.name}'s, and follows it when it changes.`, h("strong", { text: base.name }), "like"),

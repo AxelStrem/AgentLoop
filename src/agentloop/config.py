@@ -63,6 +63,11 @@ DEFAULTS: dict[str, Any] = {
     # A worker it does not name is "include" on Claude and "exclude" on Codex. The machine's to
     # say, in its defaults or a loop's settings, merged worker by worker - never a project's.
     "autoWorkers": {},
+    # Not the script's either (item account-tag-rules): the tags an item must have, all of them, and
+    # must not have, any of them, for each worker, by its name, to take it - {"require": [...],
+    # "exclude": [...]}. A worker it does not name takes any item. Only a loop's settings say it,
+    # since tags are each project's own; a copy's go over its original's worker by worker.
+    "workerTags": {},
     "escalation": {"model": "opus", "effort": "medium"},
     "buildAfterTriage": ["medium", "high"],
     "buildInTriageUpTo": 2,
@@ -264,6 +269,19 @@ def check_run_settings(where: str, field: str, settings: Any) -> None:
             for name, mode in value.items():
                 if mode not in AUTO_MODES:
                     raise ConfigError(where, f"{at}.{name}", " or ".join(f'"{v}"' for v in AUTO_MODES))
+        elif key == "workerTags":
+            # A worker or a tag not known now is kept: either may be added later, or was removed.
+            if not isinstance(value, dict):
+                raise ConfigError(where, at, 'an object, each worker\'s name to {"require": [tags], "exclude": [tags]}')
+            for name, rule in value.items():
+                if not isinstance(rule, dict) or not set(rule) <= {"require", "exclude"}:
+                    raise ConfigError(where, f"{at}.{name}", '{"require": [tags], "exclude": [tags]}, either left out for none')
+                for part, tags in rule.items():
+                    if not isinstance(tags, list) or not all(_text(t) for t in tags):
+                        raise ConfigError(where, f"{at}.{name}.{part}", "a list of the tracker's tags")
+                both = sorted(set(rule.get("require") or []) & set(rule.get("exclude") or []))
+                if both:
+                    raise ConfigError(where, f"{at}.{name}", f"both requires and excludes {', '.join(both)}: no item could be taken")
         elif key == "escalation":
             _check_route(where, at, value)
         elif key == "buildAfterTriage":
@@ -455,6 +473,8 @@ def check_project(raw: dict, where: str) -> None:
         for key in ("acceptDefinition", "setup", "transcribeOnly", "autoWorkers"):
             if key in raw["settings"]:
                 raise ConfigError(where, f"settings.{key}", "is for each machine to set, in its defaults or a loop's settings, not a project")
+        if "workerTags" in raw["settings"]:
+            raise ConfigError(where, "settings.workerTags", "names a machine's workers: it is set in a loop's settings, not a project's")
 
 
 # A tool's hash, as a definition's manifest gives it: sha256, in lower-case hex.
@@ -949,6 +969,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
                           l["overseer"] if "overseer" in l else base.get("overseer")))
 
     check_run_settings(where, "defaults", raw.get("defaults"))
+    if "workerTags" in (raw.get("defaults") or {}):
+        raise ConfigError(where, "defaults.workerTags", "tags are each project's own: set it in a loop's settings")
     install = raw.get("install")
     if install is not None and not _text(install):
         raise ConfigError(where, "install", "the folder the build is installed in, or null")
@@ -996,7 +1018,7 @@ def load_machine(path: Path | None = None) -> Machine:
 # Run settings, layered
 
 # The run settings whose layers merge route by route: one that names `low` replaces `low` only.
-ROUTE_SETTINGS = ("routes", "codexRoutes", "autoWorkers")
+ROUTE_SETTINGS = ("routes", "codexRoutes", "autoWorkers", "workerTags")
 
 
 def merge_layers(*layers: dict | None) -> dict:
@@ -1014,7 +1036,8 @@ def merge_layers(*layers: dict | None) -> dict:
 
 def effective_settings(*layers: dict | None) -> dict:
     """The app's defaults, then each layer in turn: the machine's `defaults`, the project's
-    `settings`, the loop's `settings`. `routes` and `codexRoutes` merge per route, and `autoWorkers` per worker, as the script
+    `settings`, the loop's `settings`. `routes` and `codexRoutes` merge per route, and
+    `autoWorkers` and `workerTags` per worker, as the script
     merges a project's Routes over `$Routes`; every other key replaces."""
     result = copy.deepcopy(DEFAULTS)
     for layer in layers:

@@ -30,6 +30,11 @@ the owner says so. Two
 workers on one Claude folder are one account (`engine.same_account`): they share its usage
 report, the newest either of them kept, and its count of loops at work.
 
+Which items a worker may take may be set by their tags too, for each loop (`workerTags`, item
+account-tag-rules). The pick is made before the item is known, so the loop gives `tracker.py next`
+the rules of the workers not blocked, which offers the first item one of them may take; when the
+worker picked is not among those, it picks again, `only` from them (`Run._suit`).
+
 The script has nothing like it: one run of it is on one account.
 """
 
@@ -327,14 +332,15 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
 
 def pick(settings: config.Settings, loop: config.Loop, tracker: str, *, alive: Callable[[str, dict], bool],
          last: str | None = None, now: float | None = None, take: bool = True, busy: bool = True,
-         modes: dict | None = None) -> Picked:
+         modes: dict | None = None, only: list[str] | None = None) -> Picked:
     """The worker an auto loop takes for its next item, judged as the module says; with `take`, the
     loop's line in auto.json is set to it - `busy`, unless it is picked while waiting for work -
     under the lock the judging read under. `alive`
     says whether another loop's line, by its name, is of a loop still running. `last` is the worker
-    this loop was on for its last item. `modes` is the loop's `autoWorkers`."""
+    this loop was on for its last item. `modes` is the loop's `autoWorkers`.
+    `only` names the workers the item to take is for, by its tags; without it, any candidate."""
     now = time.time() if now is None else now
-    found = candidates(settings, loop, modes)
+    found = [w for w in candidates(settings, loop, modes) if only is None or w.name in only]
     with commits._file_lock(_lock_file()):
         data = _read()
         others = {name: e for name, e in data["loops"].items()

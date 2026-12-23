@@ -16,6 +16,8 @@ def bare_run(tmp_path: Path, answers: dict, status=True) -> loop.Run:
     run.out = run.lines.append
     run.paint = colours.plain
     run.worker = SimpleNamespace(manager=None, assigned_only=False)
+    # No tag rules here (item account-tag-rules), which are read from the settings.
+    run._takers = lambda **more: None
     run.status = {"state": "running"} if status else {}
     run.answer_failed = set()
     run.asked = []

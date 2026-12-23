@@ -1,8 +1,8 @@
 """Read and edit a project tracker the way AUTOTASK.md asks, without breaking the file.
 
-    python tracker.py queue [--owner <name>] [--assigned-only]
+    python tracker.py queue [--owner <name>] [--assigned-only] [--takers <json>]
                                                what is free to take, in order, and the signals
-    python tracker.py next [--prefer <handle>] [--owner <name>] [--assigned-only]
+    python tracker.py next [--prefer <handle>] [--owner <name>] [--assigned-only] [--takers <json>]
                                                the first of those, or the signal, as JSON - or the
                                                item preferred, if it is free to take; with --owner,
                                                that user's items come before everything flagged first;
@@ -11,7 +11,11 @@
                                                end of its last comment not by a loop - is only
                                                for the loops signed in as that account; with
                                                --assigned-only, only such items are offered, and
-                                               one for no one is held
+                                               one for no one is held; with --takers, the workers
+                                               the loop may be on and the tags each must have and
+                                               must not have, {"<worker>": {"require": [tags],
+                                               "exclude": [tags]}}, only an item one of them may
+                                               take, saying which in `takers`
     python tracker.py claim <handle> [--worker <name>] [--hold-only] [--assigned-only]
                                                mark an item as an agent loop's to work - refused
                                                if another loop has it, or it is for another
@@ -1084,6 +1088,29 @@ def leave_alone(item, handle):
         sys.exit(f'{handle} is flagged {", ".join(held(item))}, waiting on a person - leave it')
 
 
+def may_take(rule, f):
+    """Whether a worker with this rule may take an item, by its tags (item account-tag-rules): the
+    item has every tag the rule requires, and none it excludes. An empty rule takes anything."""
+    tags = set(split(f.get('labels')))
+    return tags.issuperset(rule.get('require') or []) and tags.isdisjoint(rule.get('exclude') or [])
+
+
+def takers_of(args):
+    """`--takers`, read: each worker the loop may be on to its rule, or None without the option."""
+    given = getattr(args, 'takers', None)
+    if given is None:
+        return None
+    try:
+        rules = json.loads(given)
+    except ValueError:
+        rules = None
+    if not isinstance(rules, dict) or not all(
+            isinstance(rule, dict) and all(isinstance(rule.get(k, []), list) for k in ('require', 'exclude'))
+            for rule in rules.values()):
+        sys.exit('--takers is JSON, each worker to its rule: {"<worker>": {"require": ["<tag>"], "exclude": ["<tag>"]}}')
+    return rules
+
+
 class Queue:
     """The open items by stage, and those in ready, planning and filed split into what is free to
     take, what waits on another item - one in its after list, or one of its own open parts - and
@@ -1107,12 +1134,16 @@ class Queue:
     With `assigned_only`, for a worker that takes only the items for its own account (item
     assigned-only), one for no one is held too, in `unassigned`, and `me` is always asked.
 
+    With `takers`, the tag rules of the workers the loop may be on (item account-tag-rules), an item
+    none of them may take is held, in `tagged`; `allowed` gives the names of those that may, in the
+    order given, by the item's handle, for each one free.
+
     An item with a sound in its conversation marked for transcription (REQUESTED) is none of these
     either, whoever it is for and flagged manual or not: it is `unheard`, held until a loop has
     written the transcript under the sound. One flagged asked stays `held`, and one at testing,
     later or parts is not in the queue at all: their sounds wait until the item is back."""
 
-    def __init__(self, t, owner=None, assigned_only=False):
+    def __init__(self, t, owner=None, assigned_only=False, takers=None):
         self.owner = owner
         entries = t.items()
         items = [f for _, _, f in entries]
@@ -1138,7 +1169,7 @@ class Queue:
         deaf = {id(f) for top, bottom, f in entries
                 if noisy and any(unheard_sounds(c.get('body', '')) for c in t.nested(top, bottom, TALK))}
         self.free, self.waiting, self.held, self.claimed, self.others, self.unheard = [], [], [], [], [], []
-        self.unassigned = []
+        self.unassigned, self.tagged, self.allowed = [], [], {}
         for stage in PRIORITY:
             for f in sorted(self.by_stage.get(stage, []), key=order):
                 if claimed(f):
@@ -1156,7 +1187,11 @@ class Queue:
                     self.others.append((stage, f, named))
                 elif assigned_only and not named:
                     self.unassigned.append((stage, f))
+                elif takers is not None and not (may := [w for w, rule in takers.items() if may_take(rule, f)]):
+                    self.tagged.append((stage, f))
                 else:
+                    if takers is not None:
+                        self.allowed[f['handle']] = may
                     self.free.append((stage, f))
         self.free.sort(key=lambda sf: self.rank(sf[1]))
         self.asked = sum(flagged(f, 'asked') for f in items)
@@ -1175,7 +1210,7 @@ class Queue:
 
 
 def queue(t, args):
-    q = Queue(t, args.owner, args.assigned_only)
+    q = Queue(t, args.owner, args.assigned_only, takers_of(args))
     print('open items by stage: ' + ', '.join(f'{s} {len(q.by_stage.get(s, []))}' for s in t.stages() if s not in CLOSING))
     for stage, f in q.held:
         print(f'  held     {stage:8} {f["handle"]:16} flagged {", ".join(held(f))}')
@@ -1187,6 +1222,8 @@ def queue(t, args):
         print(f'  for      {stage:8} {f["handle"]:16} held for {", ".join(q.names.get(n, n) for n in named)}')
     for stage, f in q.unassigned:
         print(f'  no one   {stage:8} {f["handle"]:16} for no one, and only items for this account are taken')
+    for stage, f in q.tagged:
+        print(f'  tags     {stage:8} {f["handle"]:16} [{f.get("labels", "")}] no worker given may take it, by its tags')
     for stage, f in q.unheard:
         print(f'  unheard  {stage:8} {f["handle"]:16} waiting for its sounds to be transcribed')
     if q.me:
@@ -1217,7 +1254,7 @@ def next_item(t, args):
     while it is not: the owner's first comes before an agent's convenience - and so do the
     manager's items, when `--owner` names one. Otherwise the queue's own first, as if nothing had
     been asked."""
-    q = Queue(t, args.owner, args.assigned_only)
+    q = Queue(t, args.owner, args.assigned_only, takers_of(args))
     # Who this loop is, and what is held for other bots, for the page to warn about an item
     # whose bot no loop runs: on the signal too, since a loop with nothing left is one to warn.
     bot = ({'me': q.me} if q.me else {}) | (
@@ -1225,6 +1262,8 @@ def next_item(t, args):
                     for _, f, named in q.others]} if q.others else {}) | (
         # And what --assigned-only held, for the loop to say why it has nothing to take.
         {'unassigned': [f['handle'] for _, f in q.unassigned]} if q.unassigned else {}) | (
+        # And what the tags of --takers held, likewise.
+        {'tagged': [f['handle'] for _, f in q.tagged]} if q.tagged else {}) | (
         # And what waits for its sounds to be transcribed, for the loop to transcribe before it
         # takes an item - on the signal too, since those may be all there is.
         {'unheard': [f['handle'] for _, f in q.unheard]} if q.unheard else {}) | (
@@ -1244,7 +1283,8 @@ def next_item(t, args):
     print(json.dumps({'handle': f['handle'], 'stage': stage, 'complexity': f['complexity'],
                       'flags': f['flags'], 'discuss': flagged(f, 'discuss'),
                       'points': f.get('points', '1'), 'title': f.get('title', ''),
-                      'preferred': bool(args.prefer) and f['handle'] == args.prefer} | bot))
+                      'preferred': bool(args.prefer) and f['handle'] == args.prefer}
+                     | ({'takers': q.allowed[f['handle']]} if f['handle'] in q.allowed else {}) | bot))
 
 
 #: How many closed parts, and closed siblings, `show` lists - the most recently closed. A large
@@ -2717,8 +2757,9 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     command = lambda name: sub.add_parser(name, parents=[doc])
     p = command('queue'); p.add_argument('--owner'); p.add_argument('--assigned-only', action='store_true')
+    p.add_argument('--takers', metavar='JSON', help='each worker the loop may be on to the tags it requires and excludes')
     p = command('next'); p.add_argument('--prefer'); p.add_argument('--owner')
-    p.add_argument('--assigned-only', action='store_true')
+    p.add_argument('--assigned-only', action='store_true'); p.add_argument('--takers', metavar='JSON')
     p = command('claim'); p.add_argument('handle'); p.add_argument('--worker')
     p.add_argument('--hold-only', action='store_true'); p.add_argument('--assigned-only', action='store_true')
     p = command('release'); p.add_argument('handle')

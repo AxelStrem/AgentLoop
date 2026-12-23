@@ -141,6 +141,10 @@ class LoopStatus:
     # no one it left to other loops at its last look.
     assignedOnly: bool = False
     unassigned: int = 0
+    # How many items free to take the tags of its workerTags kept from it at its last look, and the
+    # workers at a usage limit it waits for, as what is left is only for them (item account-tag-rules).
+    tagged: int = 0
+    awaiting: list | None = None
     unheard: int = 0
     voiceProblem: str | None = None
     # Files left uncommitted, changed before a session and again (item leftfiles), as {repo, path,

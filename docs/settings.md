@@ -613,7 +613,7 @@ The bot the claims are made as is so the same whichever it picks.
 in the machine's `defaults` and overridden worker by worker in a loop's `settings` - never a
 project's:
 
-- **`"exclude"`**: never picked by `auto`.
+- **`"exclude"`**: never picked by `auto`, whatever `workerTags` says.
 - **`"include"`**: judged with the rest, as below.
 - **`"force"`**: its weekly usage is to be spent first, whatever is left of the week. Its weekly
   part of the score is the cap, 3, however much is left; and while what is left of its 5-hour
@@ -627,6 +627,10 @@ loop's work moves to another company's models only when the owner says so. A pic
 loop to a worker on the other engine writes that engine's guide and session settings before its
 next session. Two workers on one Claude folder are
 one account, judged on the newest usage report either kept.
+
+With tag rules (`workerTags`, see "Which items a worker may take, by their tags" below), the item
+comes first: the loop takes the first item in the queue that a worker not blocked may take, on the
+best of the workers its tags allow, judged as here.
 
 From each account's last usage report, as the page shows it:
 
@@ -651,6 +655,34 @@ Every loop of the machine says which worker it is on, its tracker and whether it
 gone, and not counted. Only this machine's loops are seen there: another machine's use of a shared
 account shows only in its usage reports. Each pick is said in the loop's output with every
 worker's figures, and the page's row shows `auto → <worker>` while it runs.
+
+### Which items a worker may take, by their tags
+
+The run setting `workerTags` (item `account-tag-rules`) says, for one loop, which of its tracker's
+items each worker may take. Tags are each project's own, so only a loop's `settings` may have it;
+the page's **Edit** offers the tags of the loop's tracker, and a copy of a loop follows its
+original's rules but for the workers it has its own for (`{}` clears one).
+
+```json
+"settings": {"workerTags": {"claude-a": {"exclude": ["ui"]}, "claude-b": {"require": ["ui", "core"]}}}
+```
+
+- **`require`**: the item must have every one of these tags. An item with no tags has none of them.
+- **`exclude`**: the item must have none of these.
+- A worker it does not name takes any item. A worker or a tag that is not there is kept, and does
+  nothing until it is: but no item has a required tag that the tracker has not.
+
+A loop on a worker of its own passes over the items its rule does not allow. An `auto` loop finds a
+worker for each item (see "The auto worker"). An item whose only workers are blocked by a usage limit
+is passed over for the next; once only such items are left, the loop waits for one of those workers,
+even with `autoStart` off. Items no worker of the loop may take are left, and the loop waits or ends
+as on an empty queue; its row and output say how many there are.
+
+The rules are for taking an item. A triage goes on to its own build on the worker it has, whatever
+tags it gave the item; so does a session cut off and taken up again. An item a session asks to go on
+to (`NEXT:`) must be one its worker may take. Items at `testing` are finished, voice messages
+transcribed and quick-add requests filed whatever the rules are. A loop already running follows a
+change at its next look.
 
 ### Loops
 
@@ -708,6 +740,7 @@ One set of keys, wherever they are written:
 | `routes` | `triage` opus/medium, `trivial` sonnet/medium, `low` sonnet/high, `medium` opus/medium, `high` opus/high, `unassigned` opus/medium, `voice` sonnet/medium, `file` sonnet/medium | `$Routes`; `voice` and `file` are not the script's |
 | `codexRoutes` | `{}`: on a Codex worker, the model, effort or both for any of the routes, over the efforts of `routes`: `{"high": {"model": "gpt-6.3-astra", "effort": "xhigh"}}`. A route or a half left out is Codex's own default model and the effort of `routes`. See "A Codex worker" | not the script's |
 | `autoWorkers` | `{}`: how each worker, by its name, takes part in an `auto` loop's pick: `"exclude"`, `"include"` or `"force"`, as `{"codex-a": "force", "claude-b": "exclude"}`. One it does not name is `"include"` on Claude, `"exclude"` on Codex. Merged per worker. Not in a project's settings. See "The auto worker" | not the script's |
+| `workerTags` | `{}`: for each worker, by its name, the tags an item must have, all of them, and must not have, any of them, for the worker to take it in this loop, as `{"claude-b": {"require": ["ui"], "exclude": ["docs"]}}`. Merged per worker. Only in a loop's settings, not in `defaults` or a project's. See "Which items a worker may take, by their tags" | not the script's |
 | `escalation` | opus/medium | `$Escalation` |
 | `buildAfterTriage` | `["medium", "high"]` | `$BuildAfterTriage` |
 | `buildInTriageUpTo` | `2` | `$BuildInTriageUpTo` |
@@ -912,7 +945,7 @@ Read in this order, each layer overriding the one before:
 
 The project's choice beats a machine-wide default, and a loop's own beats both. `routes` and
 `codexRoutes` merge per key, as the script merges `$Routes` (a layer that names `low` replaces `low` only), and
-`autoWorkers` per worker; every other key
+`autoWorkers` and `workerTags` per worker; every other key
 replaces. An unknown key is an error, so a misspelling does not pass silently. `loop-settings.json`
 (permissions and the guard hook) is not a setting: it stays the app's, and is written for each
 session with this machine's paths (item `tools`).

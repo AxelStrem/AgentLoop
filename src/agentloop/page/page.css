@@ -217,6 +217,10 @@ dialog::backdrop { background: #0006; }
   dialog { padding: 1rem; }
 }
 /* The address of a tracker and its Read button, in the form adding a loop from it. */
+.field .control .tag-rules { flex: 1 1 100%; }
+.field .control .tag-rule { display: grid; grid-template-columns: 8rem 1fr; gap: .3rem 1rem; align-items: center; padding: .35rem 0; }
+.field .control .tag-rule > .sub { overflow-wrap: anywhere; }
+.field .control .tag-rule .group { grid-column: 2; flex-wrap: wrap; }
 .field .control .group.address { flex: 1 1 20rem; max-width: 40rem; }
 .field .control .group.address input { max-width: none; }
 .field .control .group.paste-key { flex-wrap: wrap; }

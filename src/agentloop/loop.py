@@ -99,6 +99,13 @@ Differences from the script, each deliberate:
   at work, and waits only when every one is blocked (`_choose`). A triage's build, an item gone on
   to in the same session, and a cut-off session taken up stay on the worker their session ran on.
   Every run says in auto.json which worker it is on. The script runs on one account.
+- The tags an item must have and must not have for a worker to take it may be set for each loop,
+  the run setting `workerTags` (item account-tag-rules): `read_next` gives `tracker.py next
+  --takers` the rules of the worker the loop is on - of every worker not blocked, for `auto`, which
+  picks again when the one it picked is not for the item (`_suit`). When all that is left is for
+  workers that are blocked, the loop waits for one of them (`_awaiting`) and does not end as on an
+  empty queue. A triage's own build, a cut-off session taken up, what is at testing, voice messages
+  and quick-add requests are not held to it. The script has no such rules.
 - A session that goes on to a build - its own triage's, or an item at ready it asked for - takes
   the item's own effort when that is higher, and leaves an item rated for a higher model to a new
   session (item same-session-model-effort, `carried_route`). The script stays on the route the
@@ -669,6 +676,10 @@ class Run:
     engine_ids: dict[str, str] = {}
     # The tokens of the run that its cost leaves out, their model's price not known (item codex-usage).
     run_unpriced = 0
+    # An auto loop's: the worker its last item was on, which a second pick for an item weighs as
+    # the first did, and the workers not blocked at its last look (item account-tag-rules).
+    before_pick: str | None = None
+    offered: set[str] | frozenset[str] = frozenset()
 
     def __init__(
         self,
@@ -959,10 +970,9 @@ class Run:
 
     def read_next(self, *args: str) -> dict | None:
         """`tracker.py next`: the item to take, or the signal. A worker with a manager asks for that
-        user's items first, and one that takes only its account's items for those alone; every `next`
-        goes through here so that the three cannot differ."""
-        rules = (*(("--owner", self.worker.manager) if self.worker.manager else ()),
-                 *(("--assigned-only",) if self.assigned_only() else ()))
+        user's items first, one that takes only its account's items for those alone, and tag rules
+        are given with it; every `next` goes through here so that they cannot differ."""
+        rules = self._next_rules(self._takers(in_session="--prefer" in args))
         answer = self.read_tracker("next", *args, *rules)
         # A question answered by a click in the asking comment frees its item, which may be the
         # one to take: asked again once their flags are off (item md-controls-agents). A dry run
@@ -976,8 +986,84 @@ class Run:
         if answer is not None and self.status:
             self._status(account=answer.get("me"), others=answer.get("others") or [],
                          unheard=len(answer.get("unheard") or []), assignedOnly=self.assigned_only(),
-                         unassigned=len(answer.get("unassigned") or []))
+                         unassigned=len(answer.get("unassigned") or []), tagged=len(answer.get("tagged") or []))
         return answer
+
+    def _next_rules(self, takers: dict[str, dict] | None) -> tuple[str, ...]:
+        return (*(("--owner", self.worker.manager) if self.worker.manager else ()),
+                *(("--assigned-only",) if self.assigned_only() else ()),
+                *(("--takers", json.dumps(takers)) if takers is not None else ()))
+
+    # Which items a worker may take, by their tags (item account-tag-rules)
+
+    def _tag_rules(self, settings: config.Settings) -> dict[str, dict]:
+        """workerTags as it is now, each worker with a rule to it, so that a change on the page
+        reaches the next look; the run's own when the loop is not in the settings just now. Only a
+        loop's settings say it."""
+        found = settings.loop(self.loop.name)
+        rules = (found.settings if found is not None else self.settings).get("workerTags") or {}
+        return {name: rule for name, rule in rules.items() if rule.get("require") or rule.get("exclude")}
+
+    def _takers(self, in_session: bool = False) -> dict[str, dict] | None:
+        """The workers the next item may be taken on, each with its rule: the one the run is on, or
+        for `auto` every one it may pick that is not blocked. None when no rule bears on them, and
+        `next` is asked as ever. A session going on to another item (`in_session`) stays on its
+        worker, whichever that is."""
+        # One that only transcribes takes no item.
+        if self.transcribe_only():
+            return None
+        settings = self._settings_now()
+        rules = self._tag_rules(settings)
+        if not rules:
+            return None
+        if self.auto and not in_session:
+            free, _ = self._candidates(settings)
+            self.offered = set(free)
+            return {name: rules.get(name, {}) for name in free}
+        return {self.worker.name: rules[self.worker.name]} if self.worker.name in rules else None
+
+    def _candidates(self, settings: config.Settings) -> tuple[list[str], list[str]]:
+        """The workers an auto loop may pick that are not blocked now, best first, and all of them."""
+        modes = self._auto_modes(settings)
+        try:
+            judged = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other, now=self.clock.now(),
+                                 take=False, modes=modes).judged
+        except OSError:
+            every = [w.name for w in choose.candidates(settings, self.loop, modes)]
+            return every, every
+        return [j.worker.name for j in judged if not j.blocked], [j.worker.name for j in judged]
+
+    def _suit(self, item: dict) -> bool:
+        """Whether the run is on a worker that may take the item. An auto loop, whose pick was made
+        before the item was known, picks again among those its tags allow when it is not; one that
+        was the best of all is the best of those too. False when none of them is free any more."""
+        takers = item.get("takers")
+        if not self.auto or takers is None or self.worker.name in takers:
+            return True
+        self.say(f" Auto: {item['handle']} is not for {self.worker.name}, by its tags; it is for {', '.join(takers)}.", "Cyan")
+        self._choose(wait=False, only=takers)
+        return self.worker.name in takers
+
+    def _awaiting(self, answer: dict) -> list[str]:
+        """With nothing to take, the workers the next item is for when each of them is blocked now:
+        an auto loop waits for them rather than end. Empty when no item is so held."""
+        waited: list[str] = []
+        if self.auto and answer.get("tagged"):
+            settings = self._settings_now()
+            free, every = self._candidates(settings)
+            if set(free) != set(every):
+                rules = self._tag_rules(settings)
+                wider = self.read_tracker("next", *self._next_rules({name: rules.get(name, {}) for name in every})) or {}
+                waited = list(wider.get("takers") or [])
+        if waited != (self.status.get("awaiting") or []):
+            if waited:
+                self.say(f" {wider['handle']} is only for {', '.join(waited)}, by its tags, at a usage limit now. Waiting until one is free.", "Yellow")
+            self._status(awaiting=waited)
+        return waited
+
+    def _newly_free(self) -> bool:
+        """Whether a worker blocked at the last look is free now."""
+        return bool(set(self._candidates(self._settings_now())[0]) - self.offered)
 
     def lift_answered(self, handles: list[str]) -> bool:
         """`tracker.py answered` for the items next named as answered by a click: their asked flags
@@ -1850,7 +1936,9 @@ class Run:
         if not why:
             # Heard first, as before any pick (item voice102).
             nxt = self.hear(self.read_next("--prefer", asked), "--prefer", asked)
-            if not nxt or nxt.get("signal") or not nxt.get("preferred"):
+            if asked in ((nxt or {}).get("tagged") or []):
+                why = f"its tags keep it from {self.worker.name}"
+            elif not nxt or nxt.get("signal") or not nxt.get("preferred"):
                 why = "it is not free to take now"
             elif nxt.get("stage") == "ready" and not nxt.get("discuss") and self.tried(nxt["handle"], called(route)):
                 why = f"{called(route)} has had its go at building it"
@@ -2425,7 +2513,7 @@ class Run:
                          started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0, unpriced=0,
                          usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
                          transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
-                         assignedOnly=self.assigned_only(), unassigned=0, unheard=0, voiceProblem=None, quickAddProblem=None,
+                         assignedOnly=self.assigned_only(), unassigned=0, tagged=0, awaiting=[], unheard=0, voiceProblem=None, quickAddProblem=None,
                          leftFiles=None, heldFor=None)
             code = 1
             error = None
@@ -2450,7 +2538,7 @@ class Run:
                 remove(self.state_file)
                 self._leave_choice()
                 self._status(state="stopped" if code == 0 and not error else "failed", ended=self._now(),
-                             exit=None if error else code, error=error, killed=self.killed, until=None, limit=None,
+                             exit=None if error else code, error=error, killed=self.killed, until=None, limit=None, awaiting=[],
                              item=None, title=None, kind=None, session=None, endedBy=self._ended_by(code, error))
 
     def _beside_others(self, others: list[str]) -> None:
@@ -2549,10 +2637,12 @@ class Run:
                         left = len(item.get("unassigned") or [])
                         self.say(f" {self.worker.name} takes only the items assigned to its account, {item.get('me')}, and none is free to take"
                                  + (f"; {left} for no one {'is' if left == 1 else 'are'} left to other loops." if left else "."), "Cyan")
-                    if not self._auto_start():
+                    self._say_tagged(item)
+                    awaiting = self._awaiting(item)
+                    if not self._auto_start() and not awaiting:
                         self.ended_by = "empty"
                         break
-                    item = self._idle()
+                    item = self._idle(awaiting)
                     if not item:
                         break
                     self._update_program()
@@ -2575,6 +2665,10 @@ class Run:
                     self.say("Stopped at once, as asked, between items.", "Yellow")
                     break
 
+                if not self._suit(item):
+                    # Blocked since the look: looked at again, on whoever is free then.
+                    self.clock.sleep(COOLDOWN)
+                    continue
                 plan = self.plan(item)
                 kind, route = plan.kind, plan.route
                 # Picked again at the stage sessions on the same model left it at, an item would get
@@ -2699,7 +2793,13 @@ class Run:
             pass
         return bool(self._s("autoStart"))
 
-    def _idle(self) -> dict | None:
+    def _say_tagged(self, answer: dict) -> None:
+        held = len(answer.get("tagged") or [])
+        if held:
+            self.say(f" {'1 item is' if held == 1 else f'{held} items are'} free, but kept by {'its' if held == 1 else 'their'} tags from "
+                     f"{'every worker free now' if self.auto else self.worker.name}, as this loop's workerTags say.", "Cyan")
+
+    def _idle(self, awaiting: list[str] | None = None) -> dict | None:
         """Waits, spending no session, until `tracker.py next` offers an item, and returns it; None
         when a stop, a kill or the toggle turned off ends the wait. New items, and the owner's
         answers to items flagged asked, are what free it. A failed
@@ -2710,7 +2810,10 @@ class Run:
         still for `SETTLE_SECONDS`, heard through the server's watch stream (item instant-auto):
         a burst of edits is one look, and an item is not triaged while the owner is still writing
         it. The set times stay, for a stream that cannot be heard, and for an item freed by one in
-        another project's tracker, which this one's stream does not tell of."""
+        another project's tracker, which this one's stream does not tell of.
+
+        `awaiting` names the blocked workers the items left are for, by their tags (`_awaiting`):
+        it looks as soon as one is free too, and, with Auto start off, ends once none is awaited."""
 
         def wait() -> float:
             seconds = float(self._s("autoStartMinutes")) * 60
@@ -2718,7 +2821,7 @@ class Run:
             self._status(state="idle", until=datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"), limit=None)
             return at
 
-        self.say(f" Nothing to work: looking again every {figure(self._s('autoStartMinutes'))} minutes, and as the tracker changes.", "Cyan")
+        self.say(f" {'Nothing to work now' if awaiting else 'Nothing to work'}: looking again every {figure(self._s('autoStartMinutes'))} minutes, and as the tracker changes.", "Cyan")
         self._status(item=None, title=None, kind=None, session=None, watching=False)
         # Waiting for work does not count as being at work on the account (choose.py).
         self._note_choice(busy=False)
@@ -2744,7 +2847,7 @@ class Run:
                     self.ended_by = "stop"
                     self.say("Stopping as asked.", "Green")
                     return None
-                if not self._auto_start():
+                if not self._auto_start() and not awaiting:
                     self.ended_by = "autoOff"
                     self.say("Auto-start was turned off. Stopping.", "Green")
                     return None
@@ -2760,6 +2863,9 @@ class Run:
                     counted, since = watcher.changes, self.clock.now()
                 if counted != looked and self.clock.now() - since >= SETTLE_SECONDS:
                     look_at = self.clock.now()
+                # Not after a look that failed, which would then be made again at every turn.
+                if awaiting and not failing and self._newly_free():
+                    look_at = self.clock.now()
                 if self.clock.now() >= look_at:
                     looked = counted
                     if self.lock:
@@ -2768,8 +2874,14 @@ class Run:
                     self.finish_tested()
                     item = self.hear(self.read_next())
                     if item and not item.get("signal"):
-                        self._status(state="running", until=None, watching=False)
+                        self._status(state="running", until=None, watching=False, awaiting=[])
                         return item
+                    if item:
+                        was, awaiting = awaiting, self._awaiting(item)
+                        if was and not awaiting and not self._auto_start():
+                            self.ended_by = "empty"
+                            self.say(item["signal"], "Green")
+                            return None
                     if not item and not failing:
                         self.say("tracker.py could not say what comes next. Trying again at the next look.", "DarkYellow")
                     failing = not item
@@ -3379,20 +3491,26 @@ class Run:
             self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, self.engine.account_name(self.account)),
                          usageResets=usage.usage_resets(self.last_rate))
 
-    def _choose(self, wait: bool = True, busy: bool = True) -> int | None:
+    def _choose(self, wait: bool = True, busy: bool = True, only: list[str] | None = None) -> int | None:
         """An auto loop's pick of the worker for its next item (choose.pick), said with why. When
         every worker it may be on is blocked it waits, as `_pause` does, until one is free - or,
         without `wait`, stays on the worker it has. None to go on; 0 when a stop or a kill ended
-        the wait."""
+        the wait. `only` names the workers the item found may be taken on (`_suit`), a second pick
+        for the one item."""
         told = None
         paused = False
+        if only is None:
+            self.before_pick = self.worker.name if self.iteration > 0 else None
         while True:
             try:
                 settings = self._settings_now()
                 picked = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other,
-                                     last=self.worker.name if self.iteration > 0 else None, now=self.clock.now(), busy=busy,
-                                     modes=self._auto_modes(settings))
+                                     last=self.before_pick, now=self.clock.now(), busy=busy,
+                                     modes=self._auto_modes(settings), only=only)
             except OSError as error:
+                on = settings.worker(only[0]) if only else None
+                if on is not None:
+                    self._take_worker(on)
                 self.say(f" Auto: who works where could not be read ({type(error).__name__}); staying on {self.worker.name}.", "DarkYellow")
                 return None
             if picked.worker is not None:
@@ -3589,7 +3707,17 @@ class Run:
                 return 1
             if item.get("signal"):
                 self.say(item["signal"], "Green")
+                self._say_tagged(item)
                 return 1
+            # An auto loop's pick is only made as it runs; here, no more than a worker the item's
+            # tags allow, the best of them, with nothing written of it.
+            takers = item.get("takers")
+            on = self._settings_now().worker(takers[0]) if self.auto and takers and self.worker.name not in takers else None
+            if on is not None:
+                was = self.engine
+                self.worker = on
+                if self.engine is not was:
+                    self._write_system()
         plan = self.plan(item)
         session_id = str(uuid.uuid4())
         # Named in the prompt as a session's would be, but not made: no session will use it.
@@ -3627,6 +3755,24 @@ class Run:
         # A kill, or a stop while paused at a worker's limit, is a stop asked for; anything else is
         # for the owner to look at.
         return self.killed or self.limit_stopped
+
+
+def project_tags(machine: config.Machine, loop: config.Loop) -> dict[str, str] | None:
+    """The tags of a loop's tracker, each with its name, for the page to offer (item
+    account-tag-rules); None when they cannot be read, as with no server or key to reach it by."""
+    overseer = config.overseer_for(machine.settings, loop, loop.worker)
+    key = config.expand(overseer["keyFile"]) if overseer else None
+    if not overseer or not key.is_file():
+        return None
+    env = {"OVERSEER_URL": str(overseer["server"]).rstrip("/"), "OVERSEER_KEY_FILE": str(key.resolve())}
+    done = _run_tracker(loop.tracker, env, "tag", "--json")
+    try:
+        said = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else None
+    except ValueError:
+        said = None
+    if not isinstance(said, dict):
+        return None
+    return {str(tag): str((about or {}).get("name") or tag) for tag, about in said.items()}
 
 
 def find_loop(machine: config.Machine, name: str) -> config.Loop:

@@ -100,6 +100,8 @@ def bare_run(assigned_only=True, **settings):
     run.worker = SimpleNamespace(manager="boss", assigned_only=assigned_only)
     run.settings = {**config.DEFAULTS, "transcribe": {"engine": "whisper"}, **settings}
     run.status = {}
+    # No tag rules here (item account-tag-rules), which are read from the settings.
+    run._takers = lambda **more: None
     run.asked = []
     run.read_tracker = lambda *args: run.asked.append(args)
     return run

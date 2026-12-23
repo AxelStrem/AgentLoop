@@ -226,6 +226,7 @@ ROUTES = [
     ("POST", r"/api/loops/([^/]+)/accept-definition", "accept_definition"),
     ("POST", r"/api/loops/([^/]+)/read-definition", "read_loop_definition"),
     ("POST", r"/api/loops/([^/]+)/setup", "setup_again"),
+    ("GET", r"/api/loops/([^/]+)/tags", "loop_tags"),
     ("POST", r"/api/output", "output"),
     ("GET", r"/api/settings", "get_settings"),
     ("PUT", r"/api/settings", "put_settings"),
@@ -750,6 +751,16 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.runner.status(name).alive:
                 definition.refresh(machine, found, loop_mod.loop_dir(found.project, found.name))
         self.route_get_loop(name)
+
+    def route_loop_tags(self, name: str) -> None:
+        """The tags of the loop's tracker, `{"tags": {tag: its name}}`, for the page's form to offer
+        in workerTags (item account-tag-rules). On its own, as it waits on the tracker's server,
+        which the list of loops never does."""
+        machine, found = self._machine_loop(name)
+        tags = loop_mod.project_tags(machine, found)
+        if tags is None:
+            raise Refused(HTTPStatus.BAD_GATEWAY, "The tracker's tags could not be read.")
+        self._json({"tags": tags})
 
     def route_setup_again(self, name: str) -> None:
         """The page's Set up again: the setup's last run forgotten, so that a loop that is running
