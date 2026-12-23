@@ -774,3 +774,41 @@ def test_topic_refuses_a_bad_handle_and_a_tracker_without_the_tab():
     template = "\n".join(l for l in template.splitlines() if "list Discussion" not in l)
     with pytest.raises(SystemExit, match="no Discussion tab"):
         _topic(StubServer(template))
+
+
+def _closed_entry(handle, rating=None):
+    lines = [f'            - handle = "{handle}"', f'            - title = "The {handle} item"',
+             '            - finished_at = "2026-12-01T00:00:00+00:00"']
+    if rating is not None:
+        lines.append(f"            - rating = {rating}")
+    return "        - {\n" + "\n".join(lines) + "\n        }\n"
+
+
+class RatedServer(StubServer):
+    """The fixtures with a template of version 4 and closed items: two in the tracker's own text,
+    one with a rating, and a rated one in a part file of its History."""
+
+    PART = "agent/proj.History.2026-W49.os"
+
+    def __init__(self):
+        template = (FIXTURES / "project_template.os").read_text(encoding="utf-8")
+        super().__init__(template.replace("template_version (hidden=true) = 2", "template_version (hidden=true) = 4"))
+        self.texts[DOC] = self.texts[DOC].replace(
+            "    - History {\n", "    - History {\n" + _closed_entry("rated", 5) + _closed_entry("unrated"), 1)
+        self.texts[self.PART] = "list History {\n" + _closed_entry("parted", 2) + "}\n"
+
+    def source(self, name):
+        return dict(super().source(name), parts={"History": [self.PART]} if name == DOC else {})
+
+    def documents(self):
+        return [DOC]
+
+
+@pytest.mark.parametrize("handle, rating", [("rated", "5"), ("unrated", None), ("parted", "2")])
+def test_show_prints_the_rating_a_closed_item_writes(handle, rating, capsys):
+    out = _shown(RatedServer(), handle, capsys)
+    printed = [line.split() for line in out.splitlines() if line.startswith("rating")]
+    # An unwritten rating is the template's own, and gets no line, as any other field.
+    assert printed == ([["rating", rating]] if rating else [])
+    shown = _shown(RatedServer(), handle, capsys, as_json=True)
+    assert shown["closed"] and shown.get("rating") == rating

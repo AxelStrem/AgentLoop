@@ -213,7 +213,7 @@ from pathlib import Path
 DEFAULT = os.environ.get('OVERSEER_TRACKER')
 # The versions of the project template this tracker.py reads: its `template_version`, which
 # Overseer raises whenever the stages, complexities, flags or an item's fields change.
-TEMPLATE_VERSIONS = (1, 2, 3)
+TEMPLATE_VERSIONS = (1, 2, 3, 4)
 # How the server names a document of its libraries (overseer:library-source).
 LIBRARY_PREFIX = 'library:'
 
@@ -1809,7 +1809,8 @@ def show(t, args):
 def show_lines(t, args, f, closed, said, rows, more):
     """The item as `show` prints it, line by line."""
     out = []
-    for name in (['finished_at', 'status'] if closed else []) + ORDER:
+    # A closed item's rating is a person's, and written only where it is not the template's own.
+    for name in (['finished_at', 'status', 'rating'] if closed else []) + ORDER:
         if name in f and f[name] != '':
             out.append(f'{name:10} {f[name]}')
     if t.project != Path(args.doc).stem:

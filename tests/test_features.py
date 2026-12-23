@@ -131,8 +131,9 @@ def test_list_and_show_read_every_known_template_version(version, monkeypatch, c
 
 
 def test_the_current_template_version_is_known():
-    # The project template Overseer serves is version 3 since its review flag (overseer reviewflag).
-    assert 3 in tracker.TEMPLATE_VERSIONS
+    # The project template Overseer serves is version 3 since its review flag (overseer reviewflag),
+    # and 4 once closed items have a rating (overseer task-rating).
+    assert {3, 4} <= set(tracker.TEMPLATE_VERSIONS)
 
 
 @pytest.mark.parametrize("line", [f"    int template_version (hidden=true) = {tracker.TEMPLATE_VERSIONS[-1] + 1}",
