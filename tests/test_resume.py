@@ -265,6 +265,16 @@ def test_a_saved_session_is_carried_on_and_its_changes_committed_as_its_own(tmp_
     assert [(a["to"], a["session"]) for a in attempts(run)] == [("interrupted", sid), ("testing", sid)]
 
 
+def test_a_carried_on_session_is_told_where_the_tools_of_this_build_are(tmp_path, monkeypatch, repo):
+    kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
+    items = {"item": {"handle": "item", "stage": "testing", "title": "T"}}
+    run = again(tmp_path, monkeypatch, repo, kept, [lambda spec: done()], items, transcripts={sid})
+    # The app was updated in between: the system prompt the session keeps names the old build's.
+    monkeypatch.setattr(loop.tools, "path", lambda name: tmp_path / "newer" / "tools" / name)
+    assert run._loop() == 0
+    assert f"{(tmp_path / 'newer' / 'tools').as_posix()}/tracker.py" in run.specs[0].prompt
+
+
 def test_the_item_it_left_at_testing_is_not_finished_before_it_is_taken_up(tmp_path, monkeypatch, repo):
     kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
     items = {"item": {"handle": "item", "stage": "testing", "title": "T"}}

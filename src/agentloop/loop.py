@@ -1264,8 +1264,13 @@ class Run:
         return text
 
     def resume_prompt(self, h: str) -> str:
-        """What a cut-off session is told as it is carried on (item smart-resume)."""
+        """What a cut-off session is told as it is carried on (item smart-resume). Its engine keeps
+        the system prompt it began with, which names the tools of the build it began on: after an
+        update those may refuse the tracker, or be gone, so it is told where they are now."""
+        folder = _slashes(tools.path("tracker.py").parent)
         return (self.cut_off_paragraph(h, saved=True) + " "
+                f"AgentLoop may have been updated since: its tools are in {folder} now. Run tracker.py as `{session.python_command()} {folder}/tracker.py`, and the others from that folder too, "
+                "not from a path your system prompt or this conversation named before; what an older tracker.py refused, this one may do. "
                 f"Read where {h} stands now with tracker.py show {h}: you may have moved it, commented on it or asked about it already. "
                 "Then go on from where you stopped: finish the work you were asked for, check it, and record it in the tracker as you were asked to. "
                 "If it is all done and recorded already, only make sure the working tree holds what you recorded, and move nothing again. " + self.close_prompt(h))

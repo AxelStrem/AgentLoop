@@ -814,7 +814,9 @@ one as it starts takes that session up before anything else - before files left 
 before items at `testing` are finished, before a pick:
 
 - when Claude saved the session, it is carried on under its own id, on its own route, told it was
-  cut off and which files it had changed, to finish its work and say COMMIT as any session does;
+  cut off and which files it had changed, to finish its work and say COMMIT as any session does -
+  and where the app's tools are now, as the system prompt it keeps names those of the build it
+  began on, which after an update may refuse the tracker;
 - when it did not, a new session takes the item up as the queue would plan it, told the same of
   its files - but only if the queue could offer the item now; one held for a person is not taken.
 
