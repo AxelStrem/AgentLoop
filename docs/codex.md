@@ -72,6 +72,10 @@ you want to look at the result before it closes; a model usually needs that.
 
 ## Blender, over MCP
 
+For modelling, [`blender.py`](blender.md) needs none of this: it gives each session of any worker a
+Blender of its own. Set the server up as below if you would rather have its tools, or as an example
+of any other server.
+
 Codex starts the MCP servers its `config.toml` names, and AgentLoop needs no setting for them. Other
 servers are set up the same way as Blender's own, from
 [Blender Lab](https://www.blender.org/lab/mcp-server/). That one has two halves: an add-on inside
@@ -106,35 +110,6 @@ each.
 
 Running `codex` by hand, you may be asked to approve each call. `default_tools_approval_mode =
 "approve"`, in the same table, approves them all. A loop's sessions do not need it.
-
-## Telling it how to model
-
-Put the project's modelling rules in the text of a tag. A session on an item with that tag is given
-the text; the others never see it. On the tracker's **Definition** tab add a tag, `modelling`, and
-write under its note button. An example to copy, with your own paths and numbers:
-
-```markdown
-Make the model in Blender 5.2, through the `blender` MCP server.
-
-- **Start your own copy,** with no window, as a command you leave running:
-  `"C:/Program Files/Blender Foundation/Blender 5.2/blender.exe" --online-mode --background --command blender_mcp --port 9877`
-  (in PowerShell, `& ` before it). Give it a few seconds, then try a call. If the port is taken,
-  stop and ask: never use, or end, a Blender you did not start.
-- **Save** the scene as `art/<name>.blend` and export `art/<name>.glb`, with absolute paths. Both are
-  committed. Delete the `.blend1` backups.
-- **Scale:** 1 unit is 1 metre, the real size. Z up, the front towards -Y, the origin on the
-  floor under the middle. Apply scale and rotation before the export.
-- **Budget:** up to 5,000 triangles for a prop, counted after modifiers. Name every object, mesh and
-  material.
-- **Check by rendering.** There is no window, so screenshots do not work. Render the front, the side
-  and a three-quarter view into the scratch folder, open each image and compare it with what was
-  asked: parts that float or cut through each other, proportions, normals facing in. Fix and render
-  again until nothing is wrong.
-- **In the testing comment** attach the renders (`tracker.py attach`), with the triangle count and the
-  size in metres.
-- **At the end,** once all is saved, close the copy you started by running
-  `import os; os._exit(0)` in it. That call reports a lost connection, which is expected.
-```
 
 ## What the guard does not see
 

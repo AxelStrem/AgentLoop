@@ -8,6 +8,7 @@ AgenticLoop's.
     whisper-run.py  local Whisper's transcription, run in its own environment (item voice-engines)
     motion.py       still images and a table that show how something moves on screen, from a
                     recording or the app's own frames (item motion-capture-tool)
+    blender.py      a Blender with no window for the session alone, driven by scripts
     AUTOTASK.md     the workflow every session's system prompt starts with
     AUTOTASK-windows.md  what of it holds on Windows only, added there alone
     AUTOTASK-codex.md    what of it a Codex session does with other tools (item codex-engine)
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-NAMES = ("tracker.py", "features.py", "guard.py", "review-run.py", "whisper-run.py", "motion.py", "AUTOTASK.md", "AUTOTASK-windows.md",
+NAMES = ("tracker.py", "features.py", "guard.py", "review-run.py", "whisper-run.py", "motion.py", "blender.py", "AUTOTASK.md", "AUTOTASK-windows.md",
          "AUTOTASK-codex.md", "AUTOTASK-codex-windows.md")
 
 

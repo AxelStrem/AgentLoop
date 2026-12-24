@@ -93,7 +93,7 @@ repositories' folders (the loop's).
 
 The tools are plain files kept beside the definition document on the server, in
 `tools/<name>.project/`, which a read share is enough to fetch and only an edit share can change.
-`tracker.py`, `features.py`, `motion.py`, `guard.py` and `AUTOTASK.md` are not among them: they are the app's.
+`tracker.py`, `features.py`, `motion.py`, `blender.py`, `guard.py` and `AUTOTASK.md` are not among them: they are the app's.
 The ones for this machine's system are fetched into `loops/<loop>/project/tools/`, and `{bundle}`
 names `loops/<loop>/project`, so a description runs `{bundle}/tools/probe.ps1`. A file whose
 sha256 is not the one listed is never written, and refuses the start or the add, naming the file.
