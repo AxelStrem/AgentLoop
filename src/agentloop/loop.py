@@ -130,6 +130,10 @@ Differences from the script, each deliberate:
   it first, then a one-turn call on the `file` route that works out the item, checked by
   `voice.parse_filing`, and `tracker.py take`. One that fails is left for the next run. The script
   has no quick-add.
+- Before those, at each look for an item, the tracker's rules whose time has come are spawned into
+  its open items (item tracker-rules, `spawn_due`), from what `next` names in `rules`: the template
+  does it, on `tracker.py spawn`. It costs no session, and every loop does it, one that takes only
+  its account's items and one that only transcribes too. The script has no rules.
 - A loop waiting for work in its idle wait takes a seat on its tracker's bench, `project/Bench`,
   and gives it up as the wait ends, for the page to show who is waiting (item projbench,
   `tracker.py bench`). The seat is `<account>@<machine>/<loop>`; a run gives up its own once as it
@@ -862,6 +866,9 @@ class Run:
         # transcribes, said once.
         self.inbox_failed: dict[str, str] = {}
         self.inbox_left: set[str] = set()
+        # The rules that could not be spawned this run: left for the rest of it, said once (item
+        # tracker-rules).
+        self.rules_failed: set[str] = set()
         # The items flagged asked that tracker.py could not lift once their question was answered
         # by a click: left held for the rest of the run (item md-controls-agents).
         self.answer_failed: set[str] = set()
@@ -1988,6 +1995,31 @@ class Run:
         except config.ConfigError:
             return False
 
+    # Rules (item tracker-rules). The script has none.
+
+    def spawn_due(self, answer: dict | None) -> dict | None:
+        """next's answer, once the rules it names as due are spawned into the open items - asked again
+        after them, so that what they made can be taken. Each is pressed once a look. One no longer
+        due is passed over quietly: another loop was first, or this machine's clock is ahead. One
+        that fails otherwise is said, and not tried again this run, so that a broken rule neither
+        stops the loop nor is reported at every look. Apart from `hear`, which a loop that takes only
+        its account's items leaves to others: a rule costs nothing, so every loop spawns it. A dry
+        run writes nothing."""
+        due = [r for r in (answer or {}).get("rules") or [] if r not in self.rules_failed]
+        spawned = False
+        for rule in due if self.status else []:
+            if self._killed():
+                break
+            said = self.read_tracker("spawn", rule)
+            if said and said.get("spawned"):
+                spawned = True
+                self.say(f"  The rule {rule} was due: spawned {said.get('handle') or 'its item'} into the open items.", "Cyan")
+            elif not said or said.get("refused") != "not due yet":
+                self.rules_failed.add(rule)
+                why = f"the tracker refused: {said.get('refused')}" if said else "tracker.py could not press its button"
+                self.say(f"  The rule {rule} is due and was not spawned - {why}. It is tried again next run.", "DarkYellow")
+        return (self.read_next() or answer) if spawned else answer
+
     def hear(self, answer: dict | None, *args: str) -> dict | None:
         """next's answer, once the voice messages of the items it names as unheard are transcribed
         - asked again after them, with the same `args`, so that the items they held are free to
@@ -2625,7 +2657,7 @@ class Run:
                 # Items at testing are finished first, so that a parent they bring to testing
                 # is too; then voice messages are transcribed, so that the items they held can be taken.
                 self.finish_tested()
-                item = self.hear(self.read_next())
+                item = self.hear(self.spawn_due(self.read_next()))
                 self._clear_seat()
                 if not item:
                     self.say("tracker.py could not say what comes next. Stopping.", "Red")
@@ -2872,7 +2904,7 @@ class Run:
                         self.lock.retake()
                     # What changed may be an item a person moved to testing.
                     self.finish_tested()
-                    item = self.hear(self.read_next())
+                    item = self.hear(self.spawn_due(self.read_next()))
                     if item and not item.get("signal"):
                         self._status(state="running", until=None, watching=False, awaiting=[])
                         return item
@@ -2948,7 +2980,7 @@ class Run:
                         # Asked while paused at a worker's limit.
                         return 0
                     self._status(state="running", until=None)
-                    answer = self.hear(self.read_next())
+                    answer = self.hear(self.spawn_due(self.read_next()))
                     if not answer and not failing:
                         self.say("tracker.py could not say what waits to be transcribed. Trying again at the next look.", "DarkYellow")
                     failing = not answer

@@ -105,6 +105,8 @@
     python tracker.py inbox-claim <added>      the request of <added> marked as this loop's while
                                                it files it, as claim marks an item; as JSON
     python tracker.py inbox-release <added>    a request claimed let go of again
+    python tracker.py spawn <rule>             a rule that is due spawned into the open items, as
+                                               JSON
 
 A sound in a comment marked for transcription - ![transcribe](sounds/<doc>/<time>.webm), the
 page's box ticked on its player, as it is on a recording made there - holds its item back until
@@ -153,6 +155,14 @@ A quick-add request (item quick-add) is an entry of the template's Inbox list, k
 as an item and takes it off the list (take); its sounds are transcribed into it first, so that a
 filing that fails is not paid for twice. The first comment of an item so filed names the request,
 and take refuses one already filed, so two loops cannot file it twice.
+
+A rule (item tracker-rules) is an entry of the template's Rules list: an item to be made again and
+again. The template spawns it - copies it with its comments into Items, and leaves only its first
+comment on it. One with `every` above 0 is due once its `next_at` has passed: next names those in
+`rules`, and a loop spawns each with spawn, which presses the template's hidden button for it. That
+button refuses a rule not due and sets the next time in the same write, so two loops pressing at
+once spawn one item. A rule is no item: no stage or flag of one is read, and nothing waits on it.
+Its handle is from the same pool as the items' and topics', so none of those may be given it.
 
 A comment names an item as <#handle>, which the page draws as the item's chip; show adds the
 item's title after it - <#handle> (Its title) - so it reads without asking, and leaves code alone.
@@ -588,7 +598,7 @@ class Tracker:
 
     def address_at(self, top):
         """The address of the entry whose first line is `top`: `project/Items/[parser]`."""
-        for name in ('Items', 'History', 'Features', 'Discussion'):
+        for name in ('Items', 'History', 'Features', 'Discussion', 'Rules'):
             start = self.header(name)
             if start is None:
                 continue
@@ -845,6 +855,16 @@ class Tracker:
     def topics(self):
         """The Discussion tab's topics, as (first line, last line, fields)."""
         return self.listed('Discussion')
+
+    def rules(self):
+        """The Rules tab's rules, as (first line, last line, fields); none in a tracker that has
+        written none, or whose template is older than the tab."""
+        return self.listed('Rules')
+
+    def names(self):
+        """Every handle a new item or topic may not be given: those of the items, open or closed, of
+        the topics and of the rules, which share one pool."""
+        return (self.handles() | {f.get('handle') for *_, f in self.topics() + self.rules()}) - {None, ''}
 
     def features(self):
         """The Features tab's features, as (first line, last line, fields), each with its standing
@@ -1272,7 +1292,10 @@ def next_item(t, args):
         {'answered': handles} if (handles := [h for h, _ in answered_by_click(t)]) else {}) | (
         # And the quick-add requests waiting to be filed, or dropped (item quick-add), by their
         # `added`, for the loop to file before it takes an item.
-        {'inbox': waiting} if (waiting := [f.get('added', '') for f in waiting_requests(t)]) else {})
+        {'inbox': waiting} if (waiting := [f.get('added', '') for f in waiting_requests(t)]) else {}) | (
+        # And the rules whose time has come, for the loop to spawn before it takes an item (item
+        # tracker-rules) - on the signal too, since what they spawn may be all there is.
+        {'rules': due} if (due := rules_due(t)) else {})
     if q.signal:
         print(json.dumps({'signal': q.signal} | bot))
         return
@@ -1687,7 +1710,7 @@ def inbox(t, args):
                            for *_, f in t.items()]
         answer['milestones'] = {k: {'name': n, 'title': ti, 'about': a}
                                 for k, (n, ti, a) in label_texts(t, 'Milestones').items()}
-        answer['taken'] = sorted(t.handles() | {f.get('handle') for *_, f in t.topics()} - {None, ''})
+        answer['taken'] = sorted(t.names())
     print(json.dumps(answer, ensure_ascii=False))
 
 
@@ -1803,6 +1826,53 @@ def inbox_release(t, args):
     except SystemExit as e:
         print(f'request of {args.added}: released, but its worker_by could not be cleared: {e}', file=sys.stderr)
     print(f'request of {args.added}: released')
+
+
+# What the template's hidden button on a rule says when the rule is not to be spawned now: another
+# loop has just spawned it, its schedule was changed, or this machine's clock is ahead.
+NOT_DUE = 'not due yet'
+
+
+def rules_due(t):
+    """The handles of the rules to spawn now, by what the tracker's text says of their schedule: one
+    with no `every` written, or 0, is spawned by hand only, and one with no `next_at` that can be
+    read is due, as the template's default is long past. The template's button has the last word."""
+    moment = datetime.now(timezone.utc)
+    due = []
+    for *_, f in t.rules():
+        try:
+            every = int(f.get('every') or 0)
+        except ValueError:
+            every = 0
+        at = instant(f.get('next_at'))
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if f.get('handle') and every > 0 and (at is None or at <= moment):
+            due.append(f['handle'])
+    return due
+
+
+def spawn(t, args):
+    """For a loop: a rule that is due spawned into the open items, as one line of JSON - spawned, with
+    the new item's handle, or refused, with the template's words. It is the template's hidden button
+    on the rule pressed, which checks that the rule is due, copies it and sets its next time in one
+    write: of two loops pressing at once, one is refused. The new item's handle is the template's to
+    choose, so it is found by reading the items again, and left out where it cannot be told from
+    another filed at that moment."""
+    found = next(((top, f) for top, _, f in t.rules() if f.get('handle') == args.rule), None)
+    if found is None:
+        sys.exit(f'no rule {args.rule} in {t.project}')
+    top, rule = found
+    before = {f.get('handle') for *_, f in t.items()}
+    try:
+        t.server.event(t.name, f'{t.address_at(top)}/spawn_due', 'click')
+    except Refused as refused:
+        said = NOT_DUE if NOT_DUE in str(refused) else str(refused) or 'refused with no reason given'
+        print(json.dumps({'rule': args.rule, 'spawned': False, 'refused': said}, ensure_ascii=False))
+        return
+    t.reload()
+    new = [f for *_, f in t.items() if f.get('handle') not in before and f.get('title', '') == rule.get('title', '')]
+    print(json.dumps({'rule': args.rule, 'spawned': True} | ({'handle': new[0]['handle']} if len(new) == 1 else {})))
 
 
 def find_any(t, handle):
@@ -2304,7 +2374,7 @@ def owner_of(t, handle):
 def file_in(t, args, origin=None, into=False, owner=None, auto=None):
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', args.handle):
         sys.exit('a handle is short, lower case: letters, digits, - and _')
-    if args.handle in t.handles():
+    if args.handle in t.names():
         sys.exit(f'{args.handle} is taken in {t.project}')
     labels = split(args.labels)
     unknown = [l for l in labels if l not in t.labels()]
@@ -2380,7 +2450,7 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
 
 def topic(t, args):
     """A new topic on the Discussion tab, as the template's `+ topic` button adds one: its handle is
-    from the same pool as the items' - never one an item has or had, or another topic has - so a
+    from the same pool as the items' - never one an item has or had, or another topic or a rule has - so a
     chip naming it is never ambiguous. It is the person's whose item the session works, OVERSEER_ITEM,
     if that item has an owner, else the account the key acts as, as the button gives it. The note, if
     any, is its first comment. The document API appends at the end of a list, where the button
@@ -2389,8 +2459,8 @@ def topic(t, args):
         sys.exit('a handle is short, lower case: letters, digits, - and _')
     if t.header('Discussion') is None and not t.declares('Discussion'):
         sys.exit(f'{t.project} has no Discussion tab: its template does not declare one')
-    if args.handle in t.handles() or args.handle in {f.get('handle') for *_, f in t.topics()}:
-        sys.exit(f'{args.handle} is taken in {t.project}, by an item or a topic')
+    if args.handle in t.names():
+        sys.exit(f'{args.handle} is taken in {t.project}, by an item, a topic or a rule')
     title = text_of(args.title)
     if not title:
         sys.exit('a topic with no title')
@@ -2802,6 +2872,7 @@ def main():
     p = command('inbox-drop'); p.add_argument('added')
     p = command('inbox-claim'); p.add_argument('added')
     p = command('inbox-release'); p.add_argument('added')
+    p = command('spawn'); p.add_argument('rule')
     command('projects')
     p = command('append'); p.add_argument('list'); p.add_argument('record')
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
@@ -2810,7 +2881,7 @@ def main():
            'note': note, 'ask': ask, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
            'append': append, 'inbox': inbox, 'inbox-heard': inbox_heard, 'take': take, 'inbox-drop': inbox_drop,
-           'inbox-claim': inbox_claim, 'inbox-release': inbox_release,
+           'inbox-claim': inbox_claim, 'inbox-release': inbox_release, 'spawn': spawn,
            'projects': lambda t, a: print('\n'.join(t.neighbours()))}[args.command]
     run(open_tracker(args.doc), args)
 

@@ -849,6 +849,25 @@ mutex while it waits, as a running loop does. An item that comes up begins a new
 repeats counted afresh. A stop or a kill ends the wait at once, and so does turning the setting off,
 which a running loop reads from this file; everything else that ends a loop still ends it.
 
+**Rules** (item tracker-rules). A project's Rules tab holds rules, each an item to be made again and
+again: a rule is spawned by its button in the page, or, with its "every" above 0, by a loop once its
+next date has passed. A loop looks for due rules each time it looks for an item to take - between
+items, and while idle every `autoStartMinutes` and as the tracker changes - and spawns them before it
+picks, which costs no session. So:
+
+- A rule is spawned only while some loop of the project runs. Any of them does it, one on a worker
+  with `assignedOnly` and one with `transcribeOnly` too. A loop in a session, or waiting out a usage
+  limit, does it when it next looks.
+- Of two loops looking at once, one spawns the rule: the server refuses the other.
+- A rule missed while no loop ran is spawned once, not once for each interval missed, and the next
+  interval counts from then.
+- It is spawned whether or not the item it made last is still open.
+- A rule that cannot be spawned is said in the loop's output, and left until the loop's next run.
+- A rule whose first comment is a recording still marked for transcription is transcribed again in
+  each item it makes, as nothing transcribes the rule itself. Write it out to avoid that.
+
+A template from before the tab has no rules, and nothing is done.
+
 **When serve starts** (item autoloops-start), on every system, it first starts again the loops
 nobody ended. A loop's process outlives `serve`, so a loop still running is left as it is; what
 comes back is:
