@@ -342,7 +342,7 @@ def busy(found: config.Loop) -> str | None:
     for name in others:
         other = machine.settings.loop(name)
         if other is not None and mine & set(config.tops(other, project, remembered_top)):
-            return f"{name} is running in a repository it shares with this one"
+            return f"{name} is running in a repository it shares with this one: give this one a clone of its own, in Edit"
     return None
 
 

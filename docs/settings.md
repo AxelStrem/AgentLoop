@@ -721,7 +721,15 @@ it does not place itself, so it is usually three keys:
 - A loop that has copies cannot be deleted or renamed; the refusal names them.
 
 On the page, each loop's **Copy** opens a new loop with `like` set, asking for its name and the
-folders of its repositories; the other fields show what is copied, greyed, and can be set here.
+folders of its repositories; the other fields show what is copied, greyed, and can be set here. A
+repository the definition gives an address is offered a folder of the copy's own, `<repo>-<name>`
+under the folder of clones (above), and **Save** clones it there. Another folder can be given, with
+**Clone here** beside it; one left empty is the original's, which only suits a loop with
+`transcribeOnly`. A loop's **Edit** has **Clone here** too, so that a copy made in the original's
+folder can be moved to a clone of its own; there, **Save** clones nothing.
+
+Turning **Auto** on for a loop also starts its copies that take `autoStart` from it and whose last
+run ended on an empty queue, unless they share a repository with a loop that runs.
 
 **Several loops on one project** run at once, each in its own clones, and claims keep them from
 taking the same item (item `tracker-claim`). The tracker's page frames a claimed item in green,

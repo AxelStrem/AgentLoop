@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, build, cliupdate, config, definition, engine, keys, loginstart, runner, session, setup, usage
+from agentloop import accounts, build, cliupdate, clones, config, definition, engine, keys, loginstart, runner, session, setup, usage
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -226,6 +226,7 @@ ROUTES = [
     ("POST", r"/api/loops/([^/]+)/accept-definition", "accept_definition"),
     ("POST", r"/api/loops/([^/]+)/read-definition", "read_loop_definition"),
     ("POST", r"/api/loops/([^/]+)/setup", "setup_again"),
+    ("POST", r"/api/loops/([^/]+)/clone", "clone_for_loop"),
     ("GET", r"/api/loops/([^/]+)/tags", "loop_tags"),
     ("POST", r"/api/output", "output"),
     ("GET", r"/api/settings", "get_settings"),
@@ -515,7 +516,12 @@ class Handler(BaseHTTPRequestHandler):
             "about": project.about if project else {},
             # What the loop places, as its definition last read names them; null before it has
             # read one.
-            "definition": {"repos": placing.repos, "places": placing.places} if placing else None,
+            # And where each repository can be cloned from, and the folder clones are offered under
+            # (item copied-loop-waits-needs-clone).
+            "definition": {"repos": placing.repos, "places": placing.places,
+                           "addresses": {entry["name"]: {"url": clones.without_credentials(entry["url"]), "branch": entry.get("branch", "")}
+                                         for entry in placing.raw["repos"] if entry.get("url")},
+                           "clones": clones.base(found.project).as_posix()} if placing else None,
             "definitionChange": changed,
             "acceptDefinition": config.accept_mode(machine, found),
             # The project's setup script, as the accepted definition names it for this system, and
@@ -618,6 +624,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise config.ConfigError(definition.NEW, key, "missing")
         self._json(definition.clone(config.load_settings(), body["address"], body.get("keyFile"), body["worker"],
                                     body["repo"], body["folder"]))
+
+    def route_clone_for_loop(self, name: str) -> None:
+        """A repository cloned for a loop there is, or for the copy of it being made: {"repo",
+        "folder"}, answered as `route_clone` answers. Nothing is changed in the settings: the form
+        saves the folder."""
+        body = self._body()
+        for key in ("repo", "folder"):
+            if not isinstance(body.get(key), str):
+                raise config.ConfigError(f'loop "{name}"', key, "missing")
+        machine, found = self._machine_loop(name)
+        self._json(definition.clone_for(machine.settings, found, body["repo"], body["folder"]))
 
     def route_save_key(self) -> None:
         """A pasted key checked against its server and written to a file only this person can read

@@ -1041,9 +1041,22 @@ def clone(settings: config.Settings, address: str, key_file: str | None, worker:
     clone). The address is the definition's, read again here, never one the caller sends. Answers
     {"folder", "cloned"}; refuses, on `repos.<repo>`, a repository with no address, a folder
     holding anything else and a clone that fails."""
-    from agentloop import clones
-
     server, key, tracker, _own = _reach(settings, address, key_file, worker)
+    return _clone_from(server, key, tracker, repo, folder, interactive, timeout)
+
+
+def clone_for(settings: config.Settings, loop: config.Loop, repo: str, folder: str, timeout: float = 30.0) -> dict:
+    """`clone` for a loop there is already, or one about to be a copy of it (item
+    copied-loop-waits-needs-clone): its tracker's definition, read with the server and key file the
+    loop reaches it with."""
+    overseer = config.overseer_for(settings, loop)
+    if not (overseer and config.expand(overseer["keyFile"]).is_file()):
+        raise config.ConfigError(f'loop "{loop.name}"', "worker", f"{loop.project}'s definition is on a server, and neither the "
+                                 "loop nor its worker names a file holding the agents' key")
+    return _clone_from(overseer["server"], overseer["keyFile"], loop.tracker, repo, folder, False, timeout)
+
+
+def _clone_from(server: str, key: str, tracker: str, repo: str, folder: str, interactive: bool, timeout: float) -> dict:
     raw = fetch(server, config.expand(key), tracker, timeout)
     entry = next((e for e in raw["repos"] if e.get("name") == repo), None)
     field = f"repos.{repo}"

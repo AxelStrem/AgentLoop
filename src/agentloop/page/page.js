@@ -317,6 +317,9 @@ function localResets(line, resets) {
     resets[name] ? `${name}${used}, resets ${whenText(resets[name] * 1000)}` : whole);
 }
 
+// Whether a loop with Auto start on is not running because its last run ended on an empty queue.
+const endedEmpty = (s) => !s.alive && !!s.comesBack && s.endedBy === "empty";
+
 // The loops nobody ended that are not running (item autoloops-start): serve starts them again as
 // it starts, so these are mostly ones it could not start, or ones that ended since it did.
 function drawComingBack() {
@@ -326,7 +329,10 @@ function drawComingBack() {
   if (!back.length) return;
   const names = back.map((l) => l.name).join(", ");
   note.textContent = `${back.length === 1 ? `${names} is` : `${names} are`} waiting to come back: nobody stopped ${back.length === 1 ? "it" : "them"}, ` +
-    `and agentloop serve starts ${back.length === 1 ? "it" : "them"} again when it starts. Start ${back.length === 1 ? "it" : "them"} here, or start serve again.` +
+    `and agentloop serve starts ${back.length === 1 ? "it" : "them"} again when it starts. ` +
+    // One in another loop's way cannot be started here: its row says what to do.
+    (back.every((l) => l.status.busy) ? `${back.length === 1 ? "Its row says" : "Their rows say"} what keeps ${back.length === 1 ? "it" : "them"} from starting now.`
+      : `Start ${back.length === 1 ? "it" : "them"} here, or start serve again.`) +
     // Serve not started at login here, where it could be (item loginstart).
     (state.loginStart && state.loginStart.supported && !state.loginStart.on
       ? ` To have ${back.length === 1 ? "it" : "them"} come back after a restart without opening anything, start serve at login: agentloop login-start on.`
@@ -404,7 +410,10 @@ function renderLoops() {
     } else if (s.restarted) {
       stateCell.push(h("span", { class: "sub", text: `started again at ${whenText(s.restarted.at)}: ${s.restarted.why}` }));
     }
-    if (!s.alive && s.comesBack) stateCell.push(h("span", { class: "sub", text: `comes back when serve starts: ${s.comesBack}` }));
+    if (endedEmpty(s)) {
+      // Said apart from a loop that waits for work, which it could be taken for.
+      stateCell.push(h("span", { class: "sub", text: `not running, so not looking for work: its last run ended on an empty queue, before Auto was on. ${s.busy ? "It comes" : "Start it, or it comes"} back when serve starts` }));
+    } else if (!s.alive && s.comesBack) stateCell.push(h("span", { class: "sub", text: `comes back when serve starts: ${s.comesBack}` }));
     if (s.busy) stateCell.push(h("span", { class: "sub", text: s.busy }));
     const unrun = unrunBots(loop);
     if (unrun.length) {
@@ -905,13 +914,30 @@ function beforeStart(loop, worker, { blocked, unread = null, anew }) {
 }
 
 // Turned on for a loop that is not running, it starts it too: nothing else would ever look for work.
+// So it is for the loop's copies that follow its Auto start and ended on an empty queue while it
+// was off (item copied-loop-waits-needs-clone); one a person stopped, or with Auto off, is left.
 async function toggleAuto(name, canStart) {
   const on = !loopOf(name).effective.autoStart;
   try {
     await api("POST", `/api/loops/${encodeURIComponent(name)}/auto-start`, { on });
     await readLoops();
     say(`Auto-start is ${on ? "on" : "off"} for ${name}.`);
-    if (on && canStart) await startLoop(name);
+    if (!on) return;
+    const original = loopOf(name);
+    const following = state.loops.filter((l) => l.like === name && endedEmpty(l.status) && !l.status.busy && !l.missing.length);
+    if (canStart) await startLoop(name);
+    if (following.length) await loadAccounts(false).catch(() => null);
+    // Those in a folder of one just started would be refused, and those whose worker is not logged
+    // in could run nothing: their rows say why.
+    const taken = new Set(Object.values(original.repos));
+    for (const loop of following) {
+      const worker = workerOf(loop.worker);
+      if (worker && ["out", "no-folder"].includes(worker.login.state)) continue;
+      const folders = Object.values(loop.repos);
+      if (folders.some((folder) => taken.has(folder))) continue;
+      folders.forEach((folder) => taken.add(folder));
+      setStatus(loop.name, await api("POST", `/api/loops/${encodeURIComponent(loop.name)}/start`, {}));
+    }
   } catch (error) {
     failed(error);
   }
@@ -1458,6 +1484,65 @@ function field(label, what, control, name) {
     what ? h("div", { class: "what", text: what }) : null);
 }
 
+// A repository's folder with Clone here beside it (item clone), for one the definition gives an
+// address: {el, what, clone, refresh}. `clone` clones into the folder the input holds, by `send`, and
+// throws a refusal once it is said beside the field. `offer`, when given, is the folder a button
+// fills in while the input is empty; `refresh` is for a caller that sets the input itself.
+function cloneControl(repo, input, send, offer) {
+  const status = h("span", { class: "sub clone-status" });
+  const clone = async () => {
+    button.disabled = true;
+    status.className = "sub clone-status";
+    status.textContent = "cloning…";
+    try {
+      const done = await send(input.value.trim());
+      delete input.dataset.offered;
+      status.textContent = done.cloned ? "cloned" : "a clone of it already, used as it is";
+    } catch (error) {
+      status.className = "problem clone-status";
+      status.textContent = "not cloned";
+      throw error;
+    } finally {
+      button.disabled = false;
+      refresh();
+    }
+  };
+  const button = h("button", { type: "button", text: "Clone here", onclick: async () => {
+    const problems = $("editor-problems");
+    for (const el of $("editor-body").querySelectorAll(".wrong")) el.classList.remove("wrong");
+    try {
+      await clone();
+      problems.hidden = true;
+    } catch (error) {
+      problems.textContent = error.message;
+      problems.hidden = false;
+      input.classList.add("wrong");
+    }
+  } });
+  const own = offer ? h("button", { type: "button", text: "Use its own folder", hidden: !!input.value.trim(), onclick: () => {
+    input.value = offer();
+    refresh();
+  } }) : null;
+  const refresh = () => { if (own) own.hidden = !!input.value.trim(); };
+  input.addEventListener("input", refresh);
+  return {
+    el: h("span", { class: "group clone" }, input, own, button, status),
+    what: `Cloned from ${repo.url}${repo.branch ? `, branch ${repo.branch}` : ""}: Clone here clones it into an empty or new folder; a folder holding a clone of it is used as it is.`,
+    clone,
+    refresh,
+  };
+}
+
+// A repository's folder in the form of a loop there is, or of a copy of `loop`: with Clone here
+// when its definition, `named`, gives an address (item copied-loop-waits-needs-clone).
+function repoField(loop, named, repo, input, about, offer) {
+  const from = (named.addresses || {})[repo];
+  if (!from) return { el: field(repo, about, input, `repos.${repo}`), clone: null };
+  const control = cloneControl(from, input,
+    (folder) => api("POST", `/api/loops/${encodeURIComponent(loop)}/clone`, { repo, folder }), offer);
+  return { el: field(repo, [about, control.what].filter(Boolean).join(" "), control.el, `repos.${repo}`), clone: control.clone, refresh: control.refresh };
+}
+
 // The editor dialog: one form at a time, saved by `save`, which may throw an ApiError whose field
 // is marked.
 function openEditor(title, body, save, problems) {
@@ -1469,17 +1554,23 @@ function openEditor(title, body, save, problems) {
   shown.hidden = !shown.textContent;
   for (const p of problems || []) body.mark(p.field);
   const form = $("editor-form");
+  let saving = false;
   form.onsubmit = async (event) => {
     event.preventDefault();
+    // A save that clones takes a while: not twice at once.
+    if (saving) return;
+    saving = true;
     try {
       await save();
-      dialog.close();
+      if (body.el.isConnected) dialog.close();
     } catch (error) {
       shown.textContent = error.message;
       shown.hidden = false;
       // Every field a refusal names, when it names several (a loop added from a tracker).
       if (error instanceof ApiError && Array.isArray(error.data.problems)) for (const p of error.data.problems) body.mark(p.field);
       else if (error instanceof ApiError && error.data.field) body.mark(error.data.field);
+    } finally {
+      saving = false;
     }
   };
   $("editor-cancel").onclick = () => dialog.close();
@@ -1561,7 +1652,7 @@ async function editLoop(name, problems, copyOf) {
       placesBox.append(h("h3", { text: "Where each repository is on this machine" }));
       for (const repo of named.repos) {
         const input = h("input", { "data-repo": repo, value: raw.repos[repo] || "", placeholder: "a folder inside a git repository" });
-        placesBox.append(field(repo, named.repos[0] === repo ? "Sessions run here." : "", input, `repos.${repo}`));
+        placesBox.append(repoField(name, named, repo, input, named.repos[0] === repo ? "Sessions run here." : "", () => `${named.clones}/${repo}`).el);
       }
       for (const place of named.places || []) {
         const input = h("input", { "data-place": place, value: (raw.places || {})[place] || "", placeholder: "a folder; never committed" });
@@ -1695,12 +1786,9 @@ async function addFromTracker() {
       // A repository the definition gives an address: its folder offered, and cloned into on
       // request (item clone). The folder offered follows the ones the person gives.
       input.dataset.offered = "1";
-      const status = h("span", { class: "sub clone-status" });
-      const button = h("button", { type: "button", text: "Clone here" });
-      button.addEventListener("click", () => cloneInto(repo, input, button, status));
-      const from = `Cloned from ${repo.url}${repo.branch ? `, branch ${repo.branch}` : ""}: Clone here clones it into an empty or new folder; a folder holding a clone of it is used as it is.`;
-      parts.push(field(repo.name, [about && !/[.!?]$/.test(about) ? `${about}.` : about, from].filter(Boolean).join(" "),
-        h("span", { class: "group clone" }, input, button, status), `repos.${repo.name}`));
+      const control = cloneControl(repo, input, (folder) => api("POST", "/api/clone", { ...form(), repo: repo.name, folder }));
+      parts.push(field(repo.name, [about && !/[.!?]$/.test(about) ? `${about}.` : about, control.what].filter(Boolean).join(" "),
+        control.el, `repos.${repo.name}`));
     });
     for (const place of shown.places) {
       const input = h("input", { "data-place": place.name, placeholder: "a folder; never committed" });
@@ -1730,27 +1818,6 @@ async function addFromTracker() {
     const picked = inputs.find((i) => !i.dataset.offered && i.value.trim());
     const base = picked ? parentOf(picked.value.trim()) : shown.clones;
     for (const input of inputs) if (input.dataset.offered) input.value = `${base}/${input.dataset.repo}`;
-  };
-  const cloneInto = async (repo, input, button, status) => {
-    clearMarks();
-    const problems = $("editor-problems");
-    button.disabled = true;
-    status.className = "sub clone-status";
-    status.textContent = "cloning…";
-    try {
-      const done = await api("POST", "/api/clone", { ...form(), repo: repo.name, folder: input.value.trim() });
-      delete input.dataset.offered;
-      status.textContent = done.cloned ? "cloned" : "a clone of it already, used as it is";
-      problems.hidden = true;
-    } catch (error) {
-      status.className = "problem clone-status";
-      status.textContent = "not cloned";
-      problems.textContent = error.message;
-      problems.hidden = false;
-      if (error instanceof ApiError && error.data.field) mark(error.data.field);
-    } finally {
-      button.disabled = false;
-    }
   };
 
   const form = () => ({ address: addressInput.value.trim(), keyFile: keyInput.value.trim() || null, worker: worker.value });
@@ -1851,19 +1918,37 @@ function editCopy(name, raw, base, problems) {
   const folder = (kind, key, own, theirs, what) =>
     h("input", { [`data-${kind}`]: key, value: own || "", placeholder: theirs ? `as ${base.name}: ${theirs}` : what });
   const placesBox = h("div");
+  // The folder of its own a repository is offered: under the folder of clones, by the copy's name.
+  const offered = (repo) => `${named.clones}/${repo}-${nameInput.value.trim()}`;
+  // What Save clones first: a new copy's repositories whose offered folder the person left as it is.
+  const toClone = [];
   if (named) {
     const project = base.tracker.replace(/^.*\//, "").replace(/\.os$/, "");
     placesBox.append(h("h3", { text: "Where each repository is on this machine" }),
-      h("p", { class: "sub", text: `Each its own clone: two loops of ${project} may not commit in one repository.` }));
+      h("p", { class: "sub", text: `Each its own clone: two loops of ${project} may not commit in one repository. Left empty, a folder is the original's, which only suits a loop that only transcribes.` }));
     for (const repo of named.repos) {
       const input = folder("repo", repo, (raw.repos || {})[repo], (base.repos || {})[repo], "a folder inside a git repository");
-      placesBox.append(field(repo, named.repos[0] === repo ? "Sessions run here." : "", input, `repos.${repo}`));
+      const shown = repoField(name || base.name, named, repo, input, named.repos[0] === repo ? "Sessions run here." : "", () => offered(repo));
+      if (!name && shown.clone) {
+        input.dataset.offered = "1";
+        input.addEventListener("input", () => { delete input.dataset.offered; });
+        toClone.push({ repo, input, clone: shown.clone, refresh: shown.refresh });
+      }
+      placesBox.append(shown.el);
     }
     for (const place of named.places || []) {
       const input = folder("place", place, (raw.places || {})[place], (base.places || {})[place], "a folder; never committed");
       placesBox.append(field(place, "A folder the brief names that is not a repository; left empty, the original's.", input, `places.${place}`));
     }
   }
+  // Until a new copy has a name there is no folder to offer; then it follows the name.
+  nameInput.addEventListener("input", () => {
+    for (const { repo, input, refresh } of toClone) {
+      if (!input.dataset.offered) continue;
+      input.value = nameInput.value.trim() ? offered(repo) : "";
+      refresh();
+    }
+  });
   const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults],
     [`the loop ${base.name}`, base.settings]]);
   const settingsPart = settingsEditor(raw.settings || {}, beneath, loopTags(base.name));
@@ -1894,6 +1979,15 @@ function editCopy(name, raw, base, problems) {
     for (const [key, value] of [["repos", own("repo")], ["places", own("place")], ["settings", settingsPart.collect()]]) {
       if (Object.keys(value).length) loop[key] = value;
       else delete loop[key];
+    }
+    if (toClone.some(({ input }) => input.dataset.offered)) {
+      // Before anything is cloned: a name the settings would refuse must not leave a clone behind.
+      if ((state.settings.loops || []).some((l) => l.name === loop.name)) {
+        throw new ApiError(400, { error: `There is a loop named ${loop.name} already.`, field: "name" });
+      }
+      for (const { input, clone } of toClone) if (input.dataset.offered) await clone();
+      // Cancelled while it cloned: the clone stays, and no loop is made.
+      if (!$("editor").open || !root.isConnected) return;
     }
     await putLoop(name, loop);
   };
