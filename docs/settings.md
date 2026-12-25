@@ -611,6 +611,13 @@ worker only when no Claude worker has one) - whose `assignedOnly` is the same as
 and whose sign-in is there: a `signIn` variable set, or a `claude` (or `codex`) folder that exists.
 The bot the claims are made as is so the same whichever it picks.
 
+`"include"` in `autoWorkers` is so not enough for a worker with an Overseer key of its own: `auto`
+leaves it out. A worker let take part but left out for any of these reasons is named with it: in the
+loop's output, at the run's first pick and again when it changes ("Left out: ..."), and on the page
+beside the worker's select in `autoWorkers`, as the settings were last saved. To have such a worker
+work, give it the key file of the loop's default worker - its claims and comments are then that
+account's - or choose it by its name on a loop.
+
 `autoWorkers` (item `auto-select-agent-modes`) gives each worker, by its name, one of three modes,
 in the machine's `defaults` and overridden worker by worker in a loop's `settings` - never a
 project's:

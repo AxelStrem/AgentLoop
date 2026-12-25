@@ -55,7 +55,10 @@ variable's name. The key itself never goes in the settings.
    same project, give this one clones of its own: two loops cannot share a repository's folder.
    A loop whose worker is `auto` leaves a Codex worker out unless the run setting **autoWorkers**
    sets it to `include`, or to `force` to spend its weekly allowance first ([settings.md](settings.md),
-   "The auto worker").
+   "The auto worker"). That is not enough for a worker set up as in step 3: `auto` picks only among
+   workers with the same server, key file and **assigned items only**, and the page says beside the
+   worker in **autoWorkers** why it is left out. Choose this worker by its name on the loop, or give
+   it the key file and that setting as your other workers have them; it then works as their account.
 
 An item is this worker's once its `for` column names the worker's account. An item you add on the
 page starts flagged `manual`, which keeps every loop off it: take that flag off. Flag it `review` if

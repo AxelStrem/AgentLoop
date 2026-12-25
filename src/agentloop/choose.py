@@ -41,6 +41,7 @@ The script has nothing like it: one run of it is on one account.
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -167,11 +168,17 @@ class Judged:
 @dataclass
 class Picked:
     """What a pick came to: the worker, or None when every candidate is blocked - then `until`, the
-    soonest any of them is free again, if known - and each candidate as judged, best first."""
+    soonest any of them is free again, if known - and each candidate as judged, best first.
+    `left_out` says why each worker `autoWorkers` lets take part is no candidate all the same."""
 
     worker: config.Worker | None
     judged: list[Judged] = field(default_factory=list)
     until: float | None = None
+    left_out: dict[str, str] = field(default_factory=dict)
+
+    def left_line(self) -> str:
+        """The workers left out and why, or nothing."""
+        return "Left out: " + "; ".join(f"{name} ({why})" for name, why in self.left_out.items()) if self.left_out else ""
 
     def line(self) -> str:
         if self.worker is None:
@@ -199,34 +206,64 @@ def candidates(settings: config.Settings, loop: config.Loop, modes: dict | None 
     reach its tracker with the server and key file it is reached with, whose sign-in is there to
     use - a token or key variable set, or the folder of a login - in the settings' order, and that
     take only assigned items if its base worker does, and any if it does not."""
+    out = left_out(settings, loop)
+    return [w for w in settings.workers if mode(w, modes) != "exclude" and w.name not in out]
+
+
+def left_out(settings: config.Settings, loop: config.Loop) -> dict[str, str]:
+    """Why each worker that cannot take part in the loop's pick cannot, by its name (item
+    auto-left-out), whatever `autoWorkers` says of it: the page asks it for a mode not saved yet.
+    A key file is named by its path, as the settings do, and never read."""
     reach = config.overseer_for(settings, loop, config.AUTO)
-    if reach is None:
-        return []
     base = config.auto_base(settings, loop)
-    found = []
+    out = {}
     for w in settings.workers:
-        if mode(w, modes) == "exclude":
-            continue
-        theirs = config.overseer_for(settings, loop, w.name)
-        if not theirs or not _same_reach(theirs, reach):
-            continue
-        if base is not None and w.assigned_only != base.assigned_only:
-            continue
-        its = engine.of(w)
+        why = _unreached(settings, loop, w, reach, base) or _other_items(w, base) or _no_sign_in(w)
+        if why:
+            out[w.name] = why
+    return out
+
+
+def _unreached(settings: config.Settings, loop: config.Loop, w: config.Worker, reach: dict | None,
+               base: config.Worker | None) -> str | None:
+    theirs = config.overseer_for(settings, loop, w.name)
+    if not theirs or not reach or base is None:
+        return "names no server to reach the tracker with"
+    if _server(theirs) != _server(reach):
+        return f"reaches the tracker on another server ({_server(theirs)}) than {base.name} ({_server(reach)})"
+    if _key_path(theirs) != _key_path(reach):
+        return (f"reaches the tracker with another key file ({theirs.get('keyFile')}) "
+                f"than {base.name} ({reach.get('keyFile')})")
+    return None
+
+
+def _other_items(w: config.Worker, base: config.Worker | None) -> str | None:
+    if base is None or w.assigned_only == base.assigned_only:
+        return None
+    if w.assigned_only:
+        return f"takes only the items assigned to it, and {base.name} takes any"
+    return f"takes any item, and {base.name} only those assigned to it"
+
+
+def _no_sign_in(w: config.Worker) -> str | None:
+    its = engine.of(w)
+    if w.sign_in:
         try:
             its.sign_in_variables(w.sign_in)
         except session.SessionError:
-            continue
-        account = its.account(w)
-        if not w.sign_in and account and not config.expand(account).is_dir():
-            continue
-        found.append(w)
-    return found
+            kind, variable = next(iter(w.sign_in.items()))
+            if os.environ.get(variable):
+                return f"cannot sign in to {its.name} with its signIn, {kind}"
+            return f"has no sign-in: {variable} is not set"
+        return None
+    account = its.account(w)
+    if account and not config.expand(account).is_dir():
+        return f"has no sign-in: its folder {account} is missing"
+    return None
 
 
-def _same_reach(a: dict, b: dict) -> bool:
-    return (str(a.get("server") or "").rstrip("/") == str(b.get("server") or "").rstrip("/")
-            and _key_path(a) == _key_path(b))
+def _server(o: dict) -> str:
+    return str(o.get("server") or "").rstrip("/")
 
 
 def _key_path(o: dict) -> str:
@@ -341,6 +378,9 @@ def pick(settings: config.Settings, loop: config.Loop, tracker: str, *, alive: C
     `only` names the workers the item to take is for, by its tags; without it, any candidate."""
     now = time.time() if now is None else now
     found = [w for w in candidates(settings, loop, modes) if only is None or w.name in only]
+    # One excluded was left out by the owner, who needs no telling.
+    left = {name: why for name, why in left_out(settings, loop).items()
+            if mode(settings.worker(name), modes) != "exclude"}
     with commits._file_lock(_lock_file()):
         data = _read()
         others = {name: e for name, e in data["loops"].items()
@@ -379,10 +419,10 @@ def pick(settings: config.Settings, loop: config.Loop, tracker: str, *, alive: C
         judged = ([chosen] if chosen else []) + rest
         if chosen is None:
             untils = [j.until for j in judged if j.until]
-            return Picked(None, judged, min(untils) if untils else None)
+            return Picked(None, judged, min(untils) if untils else None, left)
         if take:
             data["loops"][loop.name] = {"project": loop.project, "tracker": tracker, "worker": chosen.worker.name,
                                         "busy": busy, "at": now}
             data["picked"][_account(settings, chosen.worker)] = now
             _write(data)
-        return Picked(chosen.worker, judged)
+        return Picked(chosen.worker, judged, left_out=left)

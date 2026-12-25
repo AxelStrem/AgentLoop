@@ -759,6 +759,8 @@ class Run:
         # until its first pick it is on the worker it reaches its tracker as.
         self.auto = worker_name == config.AUTO
         self.choosing = True
+        # The workers left out of its picks and why, as last said (_left_out).
+        self.told_left_out: dict[str, str] = {}
         found = config.loop_worker(machine.settings, loop, worker_name)
         if found is None:
             if self.auto:
@@ -3622,6 +3624,14 @@ class Run:
             self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, self.engine.account_name(self.account)),
                          usageResets=usage.usage_resets(self.last_rate))
 
+    def _left_out(self, picked: choose.Picked) -> str:
+        """The end of a pick's line that names the workers left out of it (item auto-left-out):
+        empty when it is what the run last said. Asked only for a line that is printed."""
+        if picked.left_out == self.told_left_out:
+            return ""
+        self.told_left_out = picked.left_out
+        return f". {picked.left_line()}" if picked.left_out else ""
+
     def _choose(self, wait: bool = True, busy: bool = True, only: list[str] | None = None) -> int | None:
         """An auto loop's pick of the worker for its next item (choose.pick), said with why. When
         every worker it may be on is blocked it waits, as `_pause` does, until one is free - or,
@@ -3649,22 +3659,23 @@ class Run:
                 self._take_worker(picked.worker)
                 # Said for each item; while waiting for work, only when it moves to another worker.
                 if busy or picked.worker.name != before:
-                    self.say(f" {picked.line()}", "Cyan")
+                    self.say(f" {picked.line()}{self._left_out(picked)}", "Cyan")
                 if paused:
                     self._status(state="running", until=None, limit=None, over=None)
                 return None
             if not wait:
-                self.say(f" {picked.line()}. Staying on {self.worker.name} for now.", "DarkYellow")
+                self.say(f" {picked.line()}{self._left_out(picked)}. Staying on {self.worker.name} for now.", "DarkYellow")
                 return None
-            seen = tuple((j.worker.name, j.blocked, j.until) for j in picked.judged)
+            seen = (tuple((j.worker.name, j.blocked, j.until) for j in picked.judged), picked.left_out)
             if seen != told:
                 told = seen
                 paused = True
                 until = usage.local(picked.until).isoformat(timespec="seconds") if picked.until else None
                 if not picked.judged:
-                    self.say(" Auto: no worker reaches this loop's tracker with a sign-in to use. Waiting until one does.", "Yellow")
+                    self.say(" Auto: no worker reaches this loop's tracker with a sign-in to use"
+                             f"{self._left_out(picked)}. Waiting until one does.", "Yellow")
                 else:
-                    self.say(f" {picked.line()}. Waiting until one is free.", "Yellow")
+                    self.say(f" {picked.line()}{self._left_out(picked)}. Waiting until one is free.", "Yellow")
                 self._status(item=None, title=None, kind=None, session=None)
                 self._status(state="paused", until=until, limit="auto", over=None)
             if self._stop_asked("paused at a usage limit"):

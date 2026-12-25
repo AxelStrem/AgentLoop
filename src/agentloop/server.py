@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, build, cliupdate, clones, config, definition, engine, keys, loginstart, runner, session, setup, usage
+from agentloop import accounts, build, choose, cliupdate, clones, config, definition, engine, keys, loginstart, runner, session, setup, usage
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -114,6 +114,12 @@ def names(settings: config.Settings) -> list[str] | None:
     if not isinstance(given, list) or not all(isinstance(n, str) and n.strip() for n in given):
         raise config.ConfigError(settings.path.name, "server.names", "a list of names, each host or host:port")
     return [n.strip().lower() for n in given]
+
+
+def auto_left_out(settings: config.Settings) -> dict[str, dict[str, str]]:
+    """For each loop, the workers an `auto` pick would leave out and why (item auto-left-out): of
+    every loop, since its form may turn it to `auto`."""
+    return {found.name: choose.left_out(settings, found) for found in settings.loops}
 
 
 def set_token(settings: config.Settings) -> str | None:
@@ -852,7 +858,7 @@ class Handler(BaseHTTPRequestHandler):
             # The app's own run settings too, beneath every layer: the page says where a value is from.
             # And the Codex models a Codex route is offered (item codex-models).
             self._json({"version": version(path), "settings": settings.raw, "appDefaults": config.DEFAULTS,
-                        "codexModels": engine.CODEX_MODELS})
+                        "codexModels": engine.CODEX_MODELS, "autoLeftOut": auto_left_out(settings)})
 
     def route_put_settings(self) -> None:
         body = self._body()
@@ -865,7 +871,7 @@ class Handler(BaseHTTPRequestHandler):
             raw.update(new)
 
         settings = self._change_settings(change, body["version"])
-        self._json({"version": version(settings.path), "settings": settings.raw})
+        self._json({"version": version(settings.path), "settings": settings.raw, "autoLeftOut": auto_left_out(settings)})
 
     # Accounts
 

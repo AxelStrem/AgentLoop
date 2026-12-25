@@ -2,13 +2,16 @@
 which loop is on which worker, the settings that allow `auto`, and an auto loop moving to another
 worker between items but not before a build. Driven on usage reports written as sessions keep
 them, and on a bare Run as test_resume drives one; no claude is run."""
+import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from agentloop import accounts, choose, config, engine, loop, session
+from agentloop import accounts, choose, config, engine, loop, server, session
 
+from test_check_usage import call
 from test_resume import bare_run, done, repo  # noqa: F401 - repo is a fixture
 
 NOW = 1_800_000_000.0
@@ -221,6 +224,94 @@ def test_every_worker_blocked_picks_none_and_says_when_one_is_free(home):
     assert "l" not in choose._read()["loops"]
 
 
+# The workers left out (item auto-left-out)
+
+def test_why_each_worker_is_left_out(home, monkeypatch):
+    f = folders(home, "c1", "c2")
+    monkeypatch.delenv("NO_SUCH_TOKEN", raising=False)
+    (home / "secret.key").write_text("ovk-secret")
+    s = settings_of(home,
+                    worker("w1", claude=f["c1"], overseer=reach(home)),
+                    worker("fine", claude=f["c2"], overseer=reach(home, "http://127.0.0.1:1/")),
+                    worker("server", claude=f["c2"], overseer=reach(home, "http://127.0.0.1:2")),
+                    worker("key", claude=f["c2"], overseer={**reach(home), "keyFile": str(home / "secret.key")}),
+                    worker("mine", claude=f["c2"], overseer=reach(home), assigned_only=True),
+                    worker("gone", claude=str(home / "missing"), overseer=reach(home)),
+                    worker("token", claude=None, overseer=reach(home), sign_in={"token": "NO_SUCH_TOKEN"}),
+                    worker("none", claude=f["c2"]))
+    out = choose.left_out(s, a_loop())
+    assert out == {
+        "server": "reaches the tracker on another server (http://127.0.0.1:2) than w1 (http://127.0.0.1:1)",
+        "key": f"reaches the tracker with another key file ({home / 'secret.key'}) than w1 ({home / 'agents.key'})",
+        "mine": "takes only the items assigned to it, and w1 takes any",
+        "gone": f"has no sign-in: its folder {home / 'missing'} is missing",
+        "token": "has no sign-in: NO_SUCH_TOKEN is not set",
+        "none": "names no server to reach the tracker with",
+    }
+    assert [w.name for w in choose.candidates(s, a_loop())] == ["w1", "fine"]
+    # A loop with a server of its own is reached alike by them all.
+    assert set(choose.left_out(s, a_loop(overseer=reach(home)))) == {"mine", "gone", "token"}
+
+
+def test_a_pick_names_those_left_out_but_not_the_excluded(home):
+    f = folders(home, "c1", "c2")
+    other = reach(home, "http://127.0.0.1:2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home)), worker("w2", claude=f["c2"], overseer=other),
+                    worker("w3", claude=f["c2"], overseer=other), worker("cx", engine="codex", overseer=other))
+    pick = lambda modes: choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, modes=modes)
+    # A Codex worker is excluded until it is named.
+    assert set(pick({"w2": "exclude"}).left_out) == {"w3"}
+    assert pick({"w2": "exclude"}).left_line().startswith("Left out: w3 (reaches the tracker on another server")
+    assert set(pick({"cx": "force"}).left_out) == {"w2", "w3", "cx"}
+    # Said when every worker is blocked too, and nothing when none is left out.
+    accounts.save_usage("w1", rate(used5=1.0, resets5=NOW + 900), NOW - 60)
+    blocked = pick({"w2": "exclude"})
+    assert blocked.worker is None and set(blocked.left_out) == {"w3"}
+    assert pick({"w2": "exclude", "w3": "exclude"}).left_line() == ""
+
+
+def test_a_run_says_who_is_left_out_once_and_again_when_it_changes(tmp_path, monkeypatch, repo, home):
+    (tmp_path / "run").mkdir()
+    run = auto_run(tmp_path, monkeypatch, repo, home, [], [])
+    w2 = run.machine.settings.workers[1]
+    said = lambda: [line for line in run.lines if "Left out: w2" in line]
+    w2.overseer = reach(home, "http://127.0.0.1:2")
+    # A pick that prints no line leaves it to the next one that does.
+    assert run._choose(busy=False) is None and not run.lines
+    assert run._choose() is None and len(said()) == 1
+    assert run._choose() is None and len(said()) == 1
+    w2.overseer = {**reach(home), "keyFile": str(home / "b.key")}
+    assert run._choose() is None and len(said()) == 2 and "another key file" in said()[1]
+    # Back in the pick, then out again for the same reason: news again.
+    w2.overseer = reach(home)
+    assert run._choose() is None and len(said()) == 2
+    w2.overseer = {**reach(home), "keyFile": str(home / "b.key")}
+    run.worker = run.machine.settings.workers[0]
+    assert run._choose() is None and len(said()) == 3
+
+
+def test_the_page_is_given_who_auto_leaves_out(home):
+    f = folders(home, "c1", "c2")
+    (home / "b.key").write_text("ovk-secret")
+    workers = [{"name": "w1", "claude": f["c1"], "overseer": reach(home)},
+               {"name": "w2", "claude": f["c2"], "overseer": {**reach(home), "keyFile": str(home / "b.key")}}]
+    loops = [{"name": "l", "tracker": "a/projects/proj.os", "worker": "auto"},
+             {"name": "own", "tracker": "a/projects/else.os", "worker": "w1", "overseer": reach(home)}]
+    config.save_settings({"format": 1, "workers": workers, "loops": loops, "defaults": {}}, config.paths().settings)
+    page = server.Server(0, token="t" * 24)
+    threading.Thread(target=page.serve_forever, daemon=True).start()
+    try:
+        status, got = call(page, "GET", "/api/settings")
+        assert status == 200 and list(got["autoLeftOut"]["l"]) == ["w2"] and got["autoLeftOut"]["own"] == {}
+        assert "another key file" in got["autoLeftOut"]["l"]["w2"] and "ovk-secret" not in json.dumps(got)
+        got["settings"]["workers"][1]["overseer"] = reach(home)
+        status, put = call(page, "PUT", "/api/settings", {"version": got["version"], "settings": got["settings"]})
+        assert status == 200 and put["autoLeftOut"] == {"l": {}, "own": {}}
+    finally:
+        page.shutdown()
+        page.server_close()
+
+
 # The settings
 
 def test_auto_is_a_loops_worker_and_no_workers_name(home):
@@ -250,6 +341,7 @@ def auto_run(tmp_path, monkeypatch, repo, home, sessions, picks: list[dict]) -> 
     monkeypatch.setattr(config, "load_settings", lambda path=None: s)
     run = bare_run(tmp_path / "run", monkeypatch, repo, sessions, {p["handle"]: dict(p, stage="testing") for p in picks})
     run.auto = run.choosing = True
+    run.told_left_out = {}
     run.loop = a_loop(tracker=run.tracker)
     run.machine = SimpleNamespace(settings=s)
     run.worker = s.workers[0]

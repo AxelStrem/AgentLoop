@@ -66,7 +66,7 @@ const PANE_MIN_WIDTH = 420;
 
 const state = {
   loops: [], loopsVersion: null,
-  settings: null, settingsVersion: null, appDefaults: null, codexModels: [],
+  settings: null, settingsVersion: null, appDefaults: null, codexModels: [], autoLeftOut: {},
   accounts: null, accountsAsked: null,
   panes: new Map(), active: null,
 };
@@ -232,6 +232,7 @@ async function loadSettings() {
   state.settingsVersion = data.version;
   state.appDefaults = data.appDefaults;
   state.codexModels = data.codexModels || [];
+  state.autoLeftOut = data.autoLeftOut || {};
 }
 
 // The Codex models a Codex route is offered (item codex-models), as datalists the page keeps one
@@ -1214,14 +1215,15 @@ function tagRuleText(rule) {
 }
 
 // `tags` is a promise of the tracker's tags, {tag: name}, for a loop that is there to ask: only its
-// settings may say workerTags, so without it that setting is left out.
-function settingsEditor(own, beneath, tags) {
+// settings may say workerTags, so without it that setting is left out. `leftOut` gives, for a
+// worker's name, why auto cannot pick it though autoWorkers lets it take part: {text, title}, or null.
+function settingsEditor(own, beneath, tags, leftOut) {
   const rows = [];
   const container = h("div");
   for (const key of Object.keys(SETTINGS)) {
     if (key === "workerTags" && !tags) continue;
     const isSet = Object.prototype.hasOwnProperty.call(own || {}, key);
-    const row = settingRow(key, isSet ? own[key] : undefined, beneath[key], tags);
+    const row = settingRow(key, isSet ? own[key] : undefined, beneath[key], tags, leftOut);
     rows.push(row);
     container.append(row.el);
   }
@@ -1241,7 +1243,7 @@ function settingsEditor(own, beneath, tags) {
   };
 }
 
-function settingRow(key, value, beneath, tags) {
+function settingRow(key, value, beneath, tags, leftOut) {
   const here = h("input", { type: "checkbox" });
   const from = h("span", { class: "from" });
   const control = h("div", { class: "control" });
@@ -1312,7 +1314,14 @@ function settingRow(key, value, beneath, tags) {
         AUTO_MODES.map((m) => h("option", { value: m, selected: !!(value && value[name] === m) }, m)));
       selects[name] = select;
       inputs.push(select);
-      control.append(h("span", { class: "group" }, h("span", { class: "sub", text: name }), select));
+      const why = worker && leftOut ? leftOut(name) : null;
+      const note = why && h("span", { class: "sub left-out", text: why.text, title: why.title || null });
+      control.append(h("span", { class: "group auto-worker" }, h("span", { class: "sub", text: name }), select, note));
+      if (note) {
+        const show = () => { note.hidden = (select.value || left) === "exclude"; };
+        select.addEventListener("change", show);
+        show();
+      }
     }
     collect = () => {
       const out = {};
@@ -1598,6 +1607,34 @@ function autoOption(selected, ownServer) {
   }, "auto - picks among the workers autoWorkers lets take part" + (usable ? "" : able.length ? " (no server)" : " (none)"));
 }
 
+// Why an auto pick leaves a worker out (item auto-left-out), as the server judged the settings it
+// last read: for one loop, and for the machine's defaults, over its loops on auto.
+function loopLeftOut(name) {
+  return (worker) => {
+    const why = (state.autoLeftOut[name] || {})[worker];
+    return why ? { text: `auto cannot pick it here: it ${why}` } : null;
+  };
+}
+
+function machineLeftOut(worker) {
+  const loops = state.settings.loops || [];
+  const reasons = new Map();
+  for (const loop of loops) {
+    // A copy says only what is not its original's.
+    const base = loops.find((l) => l.name === loop.like) || {};
+    const modeIn = (l) => ((l.settings || {}).autoWorkers || {})[worker];
+    if ((loop.worker || base.worker) !== "auto" || (modeIn(loop) || modeIn(base)) === "exclude") continue;
+    const why = (state.autoLeftOut[loop.name] || {})[worker];
+    if (why) reasons.set(why, [...(reasons.get(why) || []), loop.name]);
+  }
+  if (!reasons.size) return null;
+  const all = [...reasons];
+  return {
+    text: all.map(([why, names]) => `left out of ${names.length} ${names.length === 1 ? "loop" : "loops"} on auto: it ${why}`).join("; "),
+    title: all.map(([, names]) => names.join(", ")).join("; "),
+  };
+}
+
 // The tags of a loop's tracker, {tag: name}, asked for as its form opens: the form does not wait.
 function loopTags(name) {
   const asked = api("GET", `/api/loops/${encodeURIComponent(name)}/tags`).then((said) => said.tags);
@@ -1660,7 +1697,7 @@ async function editLoop(name, problems, copyOf) {
       }
     }
     const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults]]);
-    settingsPart = settingsEditor(raw.settings || {}, beneath, tags);
+    settingsPart = settingsEditor(raw.settings || {}, beneath, tags, loopLeftOut(name));
     if (!named) placesBox.append(h("p", { class: "sub", text: "Its repositories are named by the definition beside its tracker, read when the loop first starts." }));
     settingsBox.replaceChildren(h("h3", { text: "Run settings" }), settingsPart.el);
   };
@@ -1951,7 +1988,8 @@ function editCopy(name, raw, base, problems) {
   });
   const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults],
     [`the loop ${base.name}`, base.settings]]);
-  const settingsPart = settingsEditor(raw.settings || {}, beneath, loopTags(base.name));
+  const settingsPart = settingsEditor(raw.settings || {}, beneath, loopTags(base.name),
+    loopLeftOut(state.autoLeftOut[raw.name] ? raw.name : base.name));
   root.append(
     field("name", "The page's name for the loop, unique on this machine: lower case, digits, - and _.", nameInput, "name"),
     field("copy of", `What is not set here is ${base.name}'s, and follows it when it changes.`, h("strong", { text: base.name }), "like"),
@@ -2161,6 +2199,7 @@ async function saveSettings(change) {
     const data = await api("PUT", "/api/settings", { version: state.settingsVersion, settings: raw });
     state.settings = data.settings;
     state.settingsVersion = data.version;
+    state.autoLeftOut = data.autoLeftOut || {};
   } catch (error) {
     if (error.status === 409) {
       await loadSettings();
@@ -2324,7 +2363,7 @@ function drawMachineSettings() {
   const install = h("input", { value: raw.install || "", placeholder: "not built yet" });
   const claude = h("input", { value: raw.claude || "", placeholder: "found on PATH" });
   const codex = h("input", { value: raw.codex || "", placeholder: "found on PATH" });
-  const defaults = settingsEditor(raw.defaults || {}, beneathOf([["the app", state.appDefaults]]));
+  const defaults = settingsEditor(raw.defaults || {}, beneathOf([["the app", state.appDefaults]]), null, machineLeftOut);
   const problem = h("p", { class: "problems", hidden: true });
   form.append(
     field("page's port", "The port agentloop serve listens on, on 127.0.0.1; used from the next start of the server.", port, "server.port"),
