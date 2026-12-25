@@ -57,7 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--item", help="with --dry, this item and not the queue's next")
     # Given by the runner: the output is a log file, written in UTF-8 a line at a time.
     run.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
-    # Given by the runner for the page's Set up again: the setup script run again, no session.
+    # Given by the runner for the page's Rerun setup: the setup script run again, no session.
     run.add_argument("--setup-only", action="store_true", help=argparse.SUPPRESS)
     setup = sub.add_parser("setup", help="run the setup script a loop's project names for this system, if it is due, and no session")
     setup.add_argument("loop")

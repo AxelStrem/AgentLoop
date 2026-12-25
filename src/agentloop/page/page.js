@@ -501,9 +501,9 @@ function renderLoops() {
         h("button", { type: "button", class: "small toggle", "aria-pressed": String(!!loop.effective.autoStart), "aria-label": `Auto-start ${loop.name}`, title: "On: wait for work when the queue is empty, looking every so often, rather than end", onclick: () => toggleAuto(loop.name, canStart) }, "Auto"),
         h("button", { type: "button", class: "small", "aria-label": `Output of ${loop.name}`, onclick: () => openPane(loop.name, true) }, "Output"),
         setupState && setupState !== "none" && setupState !== "off" ? h("button", {
-          type: "button", class: "small", "aria-label": `Set up ${loop.name} again`, disabled: setupState === "due" && s.alive,
-          title: `Run ${loop.setup.file} again: now when the loop is stopped, else before its next session`, onclick: () => setUpAgain(loop.name),
-        }, "Set up again") : null,
+          type: "button", class: "small", "aria-label": `${setupState === "due" ? "Run" : "Rerun"} setup of ${loop.name}`, disabled: setupState === "due" && s.alive,
+          title: setupTitle(loop.setup, s.alive), onclick: () => rerunSetup(loop.name),
+        }, setupState === "due" ? "Run setup" : "Rerun setup") : null,
         h("button", { type: "button", class: "small", "aria-label": `Edit ${loop.name}`, onclick: () => editLoop(loop.name) }, "Edit"),
         // A copy of a copy is a copy of its original: one level only.
         h("button", { type: "button", class: "small", "aria-label": `Copy ${loop.name}`, title: "A second loop on this project, in clones of its own", onclick: () => editLoop(null, null, loop.like || loop.name) }, "Copy"),
@@ -512,6 +512,21 @@ function renderLoops() {
     );
     body.append(row);
   }
+}
+
+// The setup button's tooltip: what the script does, whether a run is needed, and when a press runs
+// it. The button is there after a good setup too, so it says that none is needed (item
+// set-up-again-explain).
+function setupTitle(setup, running) {
+  const at = new Date(setup.at);
+  // With its date, which whenText leaves out: a setup may be months old.
+  const when = setup.at && !isNaN(at) ? ` ${at.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "";
+  const standing = setup.state === "ok" ? `Not needed now: it last succeeded${when}, and runs by itself when it changes.`
+    : setup.state === "failed" ? "Its last run failed: no session runs until it succeeds."
+      : "It has yet to run, and does so by itself before the next session.";
+  const press = running ? (setup.state === "due" ? "" : " Pressed now, it runs before the next session.")
+    : " Pressed now, it runs at once, without starting a session.";
+  return `Runs ${setup.file}, which installs the tools this project's sessions need on this machine; the worker and its sign-in are not touched. ${standing}${press}`;
 }
 
 // What changed in a loop's definition, with Accept for a change that waits, or Dismiss for one
@@ -754,14 +769,15 @@ async function toggleAuto(name, canStart) {
 
 // Runs the project's setup script again (item project-setup): at once, in a run of its own, on a
 // loop that is stopped; before the next session on one that is running.
-async function setUpAgain(name) {
+async function rerunSetup(name) {
   const running = (loopOf(name) || { status: {} }).status.alive;
   try {
     const fresh = await api("POST", `/api/loops/${encodeURIComponent(name)}/setup`, {});
     Object.assign(loopOf(name), fresh);
     renderLoops();
     if (!running) openPane(name, true);
-    say(running ? `${name} sets up again before its next session.` : `${name} is setting up again.`);
+    const file = (fresh.setup || {}).file || "The setup script";
+    say(running ? `${file} runs before ${name}'s next session.` : `${file} is running for ${name}: its output is in the loop's pane.`);
   } catch (error) {
     failed(error);
   }

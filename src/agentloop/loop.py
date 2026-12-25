@@ -709,7 +709,7 @@ class Run:
         # terminal is only told of the build.
         self.managed = managed
         # A run that only sets the project up, and runs no session: `agentloop setup`, and the
-        # page's Set up again on a loop that is stopped (item project-setup). `again` runs the
+        # page's Rerun setup on a loop that is stopped (item project-setup). `again` runs the
         # script whether or not it is due.
         self.setup_only = setup_only
         self.again = again
@@ -3185,7 +3185,7 @@ class Run:
             if isinstance(error, OSError):
                 error = f"its folder could not be written ({type(error).__name__})"
             self.say(f" {self.project}'s setup failed: {error}. No session runs until it succeeds: put it right, then "
-                     f"start the loop again, or use Set up again on the page (agentloop setup {self.loop.name} --again).", "Red")
+                     f"start the loop again, or use Rerun setup on the page (agentloop setup {self.loop.name} --again).", "Red")
             return 1
         finally:
             remove(self.state_file)

@@ -763,7 +763,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"tags": tags})
 
     def route_setup_again(self, name: str) -> None:
-        """The page's Set up again: the setup's last run forgotten, so that a loop that is running
+        """The page's Rerun setup: the setup's last run forgotten, so that a loop that is running
         runs the script before its next session; one that is stopped is started to run it alone,
         and ends (item project-setup)."""
         self._body()

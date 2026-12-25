@@ -149,9 +149,11 @@ these, including the hooks Claude or Codex runs, and its system prompt names the
 
 The script's output goes to the loop's output on the page. If it exits with anything but 0, or
 leaves a file that does not read, the loop does not start. The loop's row on the page then shows
-"setup failed" with the end of the output. **Set up again** in the row runs the script again. On a
-loop that is stopped it runs at once, in a run that sets up and ends. On a loop that is running it
-runs before the next session. `agentloop setup <loop>` runs it in a terminal if it is due, and
+"setup failed" with the end of the output. **Rerun setup** in the row runs the script again
+(**Run setup** while it has yet to run). The button is there whenever the project has a setup script,
+so seeing it does not mean that a setup is needed: its tooltip says whether one is. It does not touch
+the worker or its sign-in. On a loop that is stopped it runs at once, in a run that sets up and ends.
+On a loop that is running it runs before the next session. `agentloop setup <loop>` runs it in a terminal if it is due, and
 `--again` runs it even if it is not. What the last run did is kept in
 `<data>/projects/<project>/setup.json`.
 

@@ -20,7 +20,7 @@ of the project then gets:
 `{env}` is the project's folder, so the file stays right if the data folder moves. Variables the
 app gives a session itself - OVERSEER_*, CLAUDE_*, ANTHROPIC_*, CODEX_*, OPENAI_*, AGENT_*,
 AGENTLOOP_* - are refused, as is a line that is neither. The script should be safe to run again,
-skipping what is already there: "Set up again" on the page, or `agentloop setup <loop> --again`,
+skipping what is already there: "Rerun setup" on the page, or `agentloop setup <loop> --again`,
 runs it on request.
 
 What it did last is `setup.json` beside the folder: the script's sha256, the system, when, whether
