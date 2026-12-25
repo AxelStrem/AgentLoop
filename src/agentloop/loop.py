@@ -2338,8 +2338,9 @@ class Run:
         the list. A request empty for a day is dropped. One that fails is said, by the check or
         the exception type alone, and left where it is for the next run. Nothing is committed.
         Before anything is paid for, the request is claimed (`inbox-claim`), and one another loop
-        holds is passed over; claims.json names it while it is held, and it is let go of again
-        unless it was taken off the list (item quick-add-claim-race)."""
+        holds, or its writer holds for editing (item quick-add-hold), is passed over; claims.json
+        names it while this loop has it, and it is let go of again unless it was taken off the list
+        (item quick-add-claim-race)."""
         folder = self.loop_dir / "quick-add"
         folder.mkdir(parents=True, exist_ok=True)
         try:
@@ -2354,13 +2355,18 @@ class Run:
         """Marks a quick-add request as the one this loop is filing, before anything is paid for
         it (item quick-add-claim-race): loops sharing one key and account cannot be told apart by
         it, so the template's claim button on the request decides - of two pressing at once, one
-        is refused. True when it is this loop's, False when another loop has it, and why not when
-        tracker.py could not say. A template without the button answers it claimed, and the loop
-        files it as before, said once."""
+        is refused. True when it is this loop's; False when another loop has it or its writer holds
+        it for editing, which is said here; and why not when tracker.py could not say. A template
+        without the button answers it claimed, and the loop files it as before, said once."""
         said = self.read_tracker("inbox-claim", added)
         if not said:
             return "tracker.py could not claim it"
         if not said.get("claimed"):
+            # The words are the template's (tracker.py's HELD_FOR_EDITING). One held is neither failed nor left:
+            # it is taken once its writer releases it.
+            held = said.get("refused") == "held for editing"
+            self.say(f"  The quick-add request of {added} is {'held for editing' if held else 'being filed by another loop'}: "
+                     "passed over.", "DarkGray")
             return False
         if said.get("unclaimable"):
             if not getattr(self, "said_unclaimable", False):
@@ -2411,7 +2417,6 @@ class Run:
                 continue
             claim = self._claim_request(added)
             if claim is False:
-                self.say(f"  The quick-add request of {added} is being filed by another loop: passed over.", "DarkGray")
                 continue
             if isinstance(claim, str):
                 self._request_failed(added, claim)

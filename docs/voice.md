@@ -76,6 +76,11 @@ The project template's Open tab has a quick-add box: a person writes or records 
 words, and it waits in the tracker's `Inbox` list, under the box, until a loop files it. Each time
 a loop looks for an item to take, it first deals with one request, the oldest.
 
+A new request starts held, so that its writer can go on editing it: no loop transcribes or files it
+until they press the release button on its row. Pressing it again holds the request once more, until
+a loop has claimed it. An empty request is dropped after a day, held or not. On a template from
+before the hold, a request is free to be filed as soon as it is written.
+
 The loop claims the request before anything is paid for (`tracker.py inbox-claim`), by pressing
 the template's hidden claim button on it, as it claims an item. Of two loops pressing at once,
 even on one key and one account, one is refused and goes on to the next request. A claimed

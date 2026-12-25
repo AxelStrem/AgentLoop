@@ -625,3 +625,96 @@ def test_release_left_lets_go_of_a_request_a_dead_run_held(served, tmp_path):
     assert loop.release_left(folder) == [f"the quick-add request of {TYPED}"]
     assert "claimed" not in inboxed(served)[TYPED]
     assert not loop.claims_path(folder).exists()
+
+
+# A request held for editing (item quick-add-hold): its writer releases it, and only then is it a loop's.
+
+def hold(served, added, held=True):
+    """Writes `held` on a request, as the page does."""
+    text = served.doc.read_text(encoding="utf-8")
+    line = f'            - added = "{added}"\n'
+    assert text.count(line) == 1
+    text = text.replace(line + "            - held = true\n", line)
+    served.doc.write_text(text.replace(line, line + "            - held = true\n") if held else text, encoding="utf-8")
+    time.sleep(0.3)
+
+
+@pytest.fixture
+def holding(served):
+    """`served` on a template whose requests can be held: the server's own when it has the hold
+    (overseer:request-hold), else a copy of it with the field and the claim's refusal put in, so
+    that these tests run before an Overseer release has them."""
+    template = _server_template()
+    if template is None:
+        pytest.skip("no Overseer library beside the server to read the template from")
+    text = template.read_text(encoding="utf-8")
+    start = _request_claim_start(text)
+    if "held for editing" not in text[start:text.index("\n            }\n", start)]:
+        first = "            button claim (hidden=true) {\n                on click {\n"
+        assert text.startswith(first, start)
+        refusal = ('                    if (cond=$(../held == true && ../text != "")) {\n'
+                   '                        refuse = "held for editing"\n'
+                   '                    }\n')
+        text = (text[:start] + "            bool held (hidden=true) = false\n" + first + refusal
+                + text[start + len(first):])
+        (served.root / "agent" / "holding_template.os").write_text(text, encoding="utf-8")
+        served.doc.write_text(served.doc.read_text(encoding="utf-8").replace(
+            "<projects/project_template.os/project>", "<holding_template.os/project>", 1), encoding="utf-8")
+        time.sleep(0.3)
+    return served
+
+
+@needs_request_claim
+def test_a_held_request_is_offered_only_once_released(holding, monkeypatch):
+    run = bare_run(holding, monkeypatch)
+    hold(holding, TYPED)
+    hold(holding, RECORDED)
+    assert list(inboxed(holding)) == [EMPTY_OLD]
+    assert json.loads(tool(holding, "next").stdout)["inbox"] == [EMPTY_OLD]
+    tool(holding, "inbox-drop", EMPTY_OLD)
+    # Neither transcribed nor filed while held.
+    assert run.quick_add() is False and run.prompts == []
+    assert "inbox" not in json.loads(tool(holding, "next").stdout)
+    hold(holding, TYPED, held=False)
+    assert json.loads(tool(holding, "next").stdout)["inbox"] == [TYPED]
+    assert run.quick_add() is True
+    assert tool(holding, "show", "go-size").returncode == 0
+    assert tool(holding, "show", "spoken").returncode != 0
+
+
+@needs_request_claim
+def test_a_request_held_between_the_list_and_the_claim_is_passed_over(holding, monkeypatch):
+    run = bare_run(holding, monkeypatch, transcribe=False)
+    tool(holding, "inbox-drop", EMPTY_OLD)
+    real, listed = run._inbox, run._inbox(run.loop_dir, fetch=False)
+    hold(holding, TYPED)
+    refused = json.loads(tool(holding, "inbox-claim", TYPED).stdout)
+    assert refused == {"added": TYPED, "claimed": False, "refused": "held for editing"}
+    run._inbox = lambda folder, fetch: listed
+    assert run.quick_add() is False
+    assert run.prompts == [] and TYPED not in run.inbox_failed and TYPED not in run.inbox_left
+    assert any(f"The quick-add request of {TYPED} is held for editing" in line for line in run.lines)
+    assert not any("another loop" in line for line in run.lines)
+    # Released, the same run files it.
+    run._inbox = real
+    hold(holding, TYPED, held=False)
+    assert run.quick_add() is True
+    assert tool(holding, "show", "go-size").returncode == 0
+
+
+@needs_request_claim
+def test_a_held_empty_request_a_day_old_is_dropped(holding, monkeypatch):
+    run = bare_run(holding, monkeypatch)
+    hold(holding, EMPTY_OLD)
+    assert run.quick_add() is True
+    assert list(inboxed(holding)) == [TYPED, RECORDED] and run.prompts == []
+
+
+@needs_request_claim
+def test_a_claimed_request_stays_listed_though_held(holding):
+    # The loop that claimed it reads the list again after transcribing it, and takes a request
+    # missing from it for one that is gone, whose claim it need not let go of.
+    assert json.loads(tool(holding, "inbox-claim", RECORDED).stdout)["claimed"] is True
+    hold(holding, RECORDED)
+    assert inboxed(holding)[RECORDED]["claimed"] is True
+    assert RECORDED not in json.loads(tool(holding, "next").stdout)["inbox"]

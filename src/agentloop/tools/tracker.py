@@ -157,7 +157,10 @@ A quick-add request (item quick-add) is an entry of the template's Inbox list, k
 `added`: an `owner` and a `text`, which may hold a recording as a comment does. A loop files each
 as an item and takes it off the list (take); its sounds are transcribed into it first, so that a
 filing that fails is not paid for twice. The first comment of an item so filed names the request,
-and take refuses one already filed, so two loops cannot file it twice.
+and take refuses one already filed, so two loops cannot file it twice. One with `held` true is
+still being written (item quick-add-hold): the page makes each new request so, and its writer
+releases it with the button on its row. Until then next and inbox leave it out, and inbox-claim is
+refused. A template from before the hold has no such field, and its requests are free at once.
 
 A rule (item tracker-rules) is an entry of the template's Rules list: an item to be made again and
 again. The template spawns it - copies it with its comments into Items, and leaves only its first
@@ -268,6 +271,8 @@ TRUSTED = 'trusted'
 UNASSIGNED = 'unassigned'
 # What the template's claim button says when another loop has the item.
 TAKEN = 'another agent is working on it'
+# What its claim button on a quick-add request says while the writer holds the request for editing.
+HELD_FOR_EDITING = 'held for editing'
 EMPTY = '[QUEUE_EMPTY] - All actionable agent tasks have been fully cleared.'
 FIELD = re.compile(r'^(\s*)- (\w+) = (.*?)\s*$')
 
@@ -1681,12 +1686,19 @@ def request_claimed(f):
     return f.get('working') == 'true'
 
 
+def request_held(f):
+    """Whether a request is still its writer's to edit (item quick-add-hold). Not one that says
+    nothing: that is dropped once it is old, held or not. Nor one a loop has claimed: that loop reads
+    the list again as it files it, and would take a request missing from it for one that is gone."""
+    return f.get('held') == 'true' and bool(f.get('text', '').strip()) and not request_claimed(f)
+
+
 def waiting_requests(t, claimed_too=False):
     """The requests a loop has something to do with: those that say something, to file, and those
-    empty for long enough, to drop - but for one another loop is filing already, unless
-    `claimed_too`."""
+    empty for long enough, to drop - but for one its writer holds for editing, and one another loop
+    is filing already, unless `claimed_too`."""
     return [f for *_, f in requests(t) if (f.get('text', '').strip() or empty_and_old(f))
-            and (claimed_too or not request_claimed(f))]
+            and not request_held(f) and (claimed_too or not request_claimed(f))]
 
 
 def inbox(t, args):
@@ -1696,7 +1708,7 @@ def inbox(t, args):
     told and its answer checked against: the open items, as {handle, title, labels, milestones,
     parent}; the project's milestones, as {tag: {name, title, about}}, as tag --json gives its tags;
     and `taken`, every handle an item or a topic has or had. One a loop is filing already is listed
-    `claimed`, for a loop to pass over."""
+    `claimed`, for a loop to pass over; one held for editing is not listed."""
     found = []
     for f in waiting_requests(t, claimed_too=True):
         sounds_ = [{'path': path} for path in unheard_sounds(f.get('text', ''))]
@@ -1783,10 +1795,10 @@ def inbox_drop(t, args):
 
 def inbox_claim(t, args):
     """For a loop: the request of <added> marked as the one it is filing, as one line of JSON -
-    claimed, or refused with the template's words when another loop has it already. It is the
-    template's claim button on the request pressed, which refuses one claimed already in the same
-    write that claims it: of two loops pressing at once, sharing a key or not, one is refused. A
-    template with no such button yet is answered `unclaimable`, and claimed: the loop files it as it
+    claimed, or refused with the template's words when another loop has it already, or its writer
+    holds it for editing. It is the template's claim button on the request pressed, which refuses
+    one claimed already in the same write that claims it: of two loops pressing at once, sharing a
+    key or not, one is refused. A template with no such button yet is answered `unclaimable`, and claimed: the loop files it as it
     did before there was one, with take's check of an item filed from it already as its guard."""
     f = request_at(t, args.added)
     if request_claimed(f):
@@ -1795,8 +1807,9 @@ def inbox_claim(t, args):
     try:
         t.server.event(t.name, f'{request_address(t, f)}/claim', 'click')
     except Refused as refused:
-        if TAKEN in str(refused):
-            print(json.dumps({'added': args.added, 'claimed': False, 'refused': TAKEN}))
+        why = next((words for words in (TAKEN, HELD_FOR_EDITING) if words in str(refused)), None)
+        if why:
+            print(json.dumps({'added': args.added, 'claimed': False, 'refused': why}))
         else:
             print(json.dumps({'added': args.added, 'claimed': True, 'unclaimable': True}))
         return
