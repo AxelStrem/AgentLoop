@@ -12,13 +12,16 @@ engine's own keys:
   model), `device` (`auto`, `cuda` or `cpu`), `computeType` (default `float16` on cuda, `int8` on
   cpu) and `language` (a code such as `ru`; detected when left out).
 - `openai`: a multipart POST to OpenAI's transcription endpoint over `urllib`. Keys: `model`
-  (default `gpt-4o-transcribe`; `whisper-1` also), `keyFile` (the path of a file holding the API
-  key - never the key) and `language`. The key is read only to be sent, and never printed or
+  (default `gpt-transcribe`; `whisper-1` and the `gpt-4o-*` models too, until OpenAI shuts them
+  down on 26 February 2027), `keyFile` (the path of a file holding the API key - never the key)
+  and `language`. The key is read only to be sent, and never printed or
   logged; an error names the exception type and the HTTP status, never the URL, the key or the
   answer's body (OpenAI's 401 answer quotes part of the key).
 
-`language` in the result is the code Whisper detected or was given (`ru`), the name `whisper-1`
-reports (`russian`), or `""` when the engine does not say - `gpt-4o-transcribe` never does.
+`language` in the result is the code Whisper detected or was given (`ru`), the codes
+`gpt-transcribe` detected (`ru`, or `ru, en` for a recording in both), the name `whisper-1`
+reports (`russian`), or the setting's own `language` when the engine does not say - the `gpt-4o-*`
+models never do - and `""` when that is not set either.
 
 `agentloop voice setup` makes the environment, pip-installs `faster-whisper` into it - and on
 Windows and Linux with an NVIDIA GPU the CUDA 12 libraries (`nvidia-cublas-cu12`,
@@ -56,7 +59,7 @@ from agentloop import config, tools
 
 ENGINES = ("whisper", "openai")
 WHISPER_MODEL = "large-v3"
-OPENAI_MODEL = "gpt-4o-transcribe"
+OPENAI_MODEL = "gpt-transcribe"
 OPENAI_URL = "https://api.openai.com/v1/audio/transcriptions"
 # The tests serve a fake endpoint on loopback; the override is honoured for a loopback address
 # only, so that nothing can send the key anywhere but OpenAI.
@@ -176,7 +179,18 @@ def _result(text: str, engine: str) -> dict:
         raise VoiceError(f"{engine}: the answer was not JSON") from None
     if not isinstance(got, dict) or not isinstance(got.get("text"), str):
         raise VoiceError(f"{engine}: the answer had no text")
-    return {"language": str(got.get("language") or ""), "text": got["text"].strip()}
+    return {"language": str(got.get("language") or _languages(got)), "text": got["text"].strip()}
+
+
+def _languages(got: dict) -> str:
+    """The codes in `languages`, where gpt-transcribe says what it heard: `[{"code": "ru"}]`, an
+    empty list when it could not tell. The text is what matters, so any other shape is no language
+    rather than an error."""
+    heard = got.get("languages")
+    if not isinstance(heard, list):
+        return ""
+    codes = [h.get("code") for h in heard if isinstance(h, dict)]
+    return ", ".join(c for c in codes if isinstance(c, str) and c)
 
 
 def openai_url() -> str:
@@ -219,10 +233,13 @@ def _openai(file: Path, settings: dict) -> dict:
     key = _read_key(settings)
     if not file.is_file():
         raise VoiceError("openai: the recording is not there")
-    # whisper-1 says the language it heard only in verbose_json; the gpt-4o models answer json alone.
+    # whisper-1 says the language it heard only in verbose_json; the other models answer json alone.
     fields = {"model": model, "response_format": "verbose_json" if model == "whisper-1" else "json"}
     if settings.get("language"):
-        fields["language"] = str(settings["language"])
+        # The models before gpt-transcribe take one `language`; it and what comes after take a list,
+        # and the endpoint refuses the field that is not the model's own.
+        legacy = model == "whisper-1" or model.startswith("gpt-4o-")
+        fields["language" if legacy else "languages[]"] = str(settings["language"])
     try:
         body, kind = multipart(fields, file)
     except OSError as error:

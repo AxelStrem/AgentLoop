@@ -185,18 +185,20 @@ The `transcribe` setting holds `engine` plus the engine's own keys:
 ## OpenAI
 
 ```json
-"transcribe": {"engine": "openai", "model": "gpt-4o-transcribe", "keyFile": "~/keys/openai.key"}
+"transcribe": {"engine": "openai", "model": "gpt-transcribe", "keyFile": "~/keys/openai.key"}
 ```
 
 - `keyFile`: the path of a file that holds the API key and nothing else. The setting holds the
   path, never the key. The key is read only to be sent to OpenAI, and is never printed or logged.
   An error names only the exception type and the HTTP status.
-- `model`: `gpt-4o-transcribe` (default), `gpt-4o-mini-transcribe` or `whisper-1`.
+- `model`: `gpt-transcribe` (default). `gpt-4o-transcribe`, `gpt-4o-mini-transcribe` and
+  `whisper-1` work only until 26 February 2027, when OpenAI shuts them down: a setting that names
+  one of them must name `gpt-transcribe` instead, or leave `model` out, before then.
 - `language`: as above. It is optional, but it helps with short messages.
 
-OpenAI takes recordings of up to 25 MB in flac, mp3, mp4, m4a, ogg, wav or webm. The
-`gpt-4o-*` models do not say which language they heard. `whisper-1` does, by its name
-(`russian`).
+OpenAI takes recordings of up to 25 MB in flac, mp3, mp4, m4a, ogg, wav or webm. `gpt-transcribe`
+says which languages it heard, by their codes (`ru`). `whisper-1` says it by name (`russian`), and
+the `gpt-4o-*` models do not say.
 
 ## Trying it
 

@@ -137,7 +137,7 @@ def _parser() -> argparse.ArgumentParser:
     vtry = voice_sub.add_parser("try", help="transcribe one recording, and print its language and text")
     vtry.add_argument("file", type=Path, help="the recording: webm, ogg, opus, m4a, mp3, wav or flac")
     vtry.add_argument("--engine", choices=["whisper", "openai"], default="whisper")
-    vtry.add_argument("--model", help="whisper: large-v3 by default; openai: gpt-4o-transcribe by default")
+    vtry.add_argument("--model", help="whisper: large-v3 by default; openai: gpt-transcribe by default")
     vtry.add_argument("--device", choices=["auto", "cuda", "cpu"], help="whisper: auto by default")
     vtry.add_argument("--compute-type", help="whisper: float16 on cuda and int8 on cpu by default")
     vtry.add_argument("--language", help="the language's code, such as ru; detected when left out")
