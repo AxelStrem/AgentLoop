@@ -30,6 +30,17 @@ when it said MERGED and no conflict markers are left; otherwise it is aborted, t
 local, and the loop stops: `push` and `pull` return a `Stopped` that says which clone, which files
 and why, and the loop tells the owner what to do (item push-conflict).
 
+A replay that git finished can still be broken: one side adds a call of a function, the other gives
+it an argument more, on lines far apart. So when both sides changed a file in common, other than
+the conflicted ones a session has just resolved, the result is handed to `check` before the clone
+is moved to it (item clean-replay-unchecked): the same sessions as a conflict's run the project's
+checks in the worktree and repair what the combination broke. A repair is committed on top, and
+never amended into the last commit, which may be the owner's. A check that fails stops the loop as
+an unresolved conflict does. A replay with no file in common is pushed unchecked.
+
+The clone is moved only while it is still at the commit that was replayed: one made in it
+meanwhile, by the owner or another loop, would otherwise drop off the branch. It is replayed again.
+
 A fetch or push that fails on a GitHub remote in the form this machine does not sign in with,
 HTTPS or SSH, has the remote switched to the other form and is tried once more (gitauth.py).
 
@@ -95,16 +106,38 @@ Resolve = Callable[[Conflict], "str | None"]
 
 
 @dataclass(frozen=True)
+class Combined:
+    """A replay git finished, for a session to check: the clone, the worktree that holds the
+    result, the upstream it was replayed onto, the files both sides changed, and the commits to
+    compare - `base`, where the two sides parted, `onto`, the upstream's, and `head`, the replay's."""
+
+    repo: Path
+    worktree: Path
+    upstream: Upstream
+    files: list[str]
+    base: str
+    onto: str
+    head: str
+
+
+# A finished replay's check: None when it holds, repaired in the worktree if need be, or why not.
+Check = Callable[[Combined], "str | None"]
+
+
+@dataclass(frozen=True)
 class Stopped:
     """Why a push has to stop the loop (item push-conflict): the clone, the upstream it was
     replayed onto, why it stopped, and - when it stopped at a conflict - the commit that
-    conflicted and the files left conflicted, for the loop to tell the owner what to do."""
+    conflicted and the files left conflicted, for the loop to tell the owner what to do. With
+    `checked` it stopped at the check of a finished replay, and the files are those both sides
+    changed."""
 
     repo: Path
     upstream: Upstream
     why: str
     commit: str = ""
     files: tuple[str, ...] = ()
+    checked: bool = False
 
 
 def _env() -> dict[str, str]:
@@ -122,6 +155,11 @@ def _git(repo: Path, *args: str, timeout: float | None = None) -> subprocess.Com
 
 def _out(done: subprocess.CompletedProcess) -> str:
     return done.stdout.decode("utf-8", errors="replace").strip()
+
+
+def _names(done: subprocess.CompletedProcess) -> list[str]:
+    # What a git command given -z names: without it, git quotes a name that is not ASCII.
+    return [name for name in done.stdout.decode("utf-8", errors="surrogateescape").split("\0") if name]
 
 
 def upstream(repo: Path) -> Upstream | None:
@@ -167,11 +205,12 @@ def _plural(n: int, word: str) -> str:
 
 # Before a session
 
-def pull(repos: list[Path], worktrees: Path, resolve: Resolve, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
+def pull(repos: list[Path], worktrees: Path, resolve: Resolve, check: Check, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
     """Each clone brought up to its upstream: fast-forwarded when it is only behind it, and its own
     commits replayed onto it and pushed when both have moved on. None when the session can start -
     a clone that cannot be fetched or fast-forwarded is said so, and the session starts from what
-    it has; what stopped it when a replay's conflict was not resolved, or a replay failed."""
+    it has; what stopped it when a replay's conflict was not resolved, or a replay or its check
+    failed."""
     for repo in repos:
         up = upstream(repo)
         if up is None:
@@ -186,7 +225,7 @@ def pull(repos: list[Path], worktrees: Path, resolve: Resolve, say: Say, *, trie
             # An earlier push left these local. Replayed and pushed now, so that the session starts
             # from everyone's work, with any conflict resolved before it rather than at its push.
             say(f"  {repo.name}: has {_plural(ahead, 'commit')} {up} has not, and {up} {_plural(behind, 'commit')} it has not; they are replayed onto it before the session.", "DarkYellow")
-            stopped = _push_one(repo, up, worktrees / repo.name, resolve, say, max(1, tries), lock)
+            stopped = _push_one(repo, up, worktrees / repo.name, resolve, check, say, max(1, tries), lock)
             if stopped is not None:
                 return stopped
             continue
@@ -201,23 +240,23 @@ def pull(repos: list[Path], worktrees: Path, resolve: Resolve, say: Say, *, trie
 
 # After a session
 
-def push(repos: list[Path], worktrees: Path, resolve: Resolve, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
+def push(repos: list[Path], worktrees: Path, resolve: Resolve, check: Check, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
     """Each clone's commits pushed to its upstream, replayed onto it first when it has moved on.
     None when the loop can go on; what stopped it when it has to stop: a replay's conflict was
-    not resolved, or a replay failed.
+    not resolved, or a replay or its check failed.
     A push that fails otherwise - the remote out of reach, or moving on `tries` times - leaves
     the commits local, said so, and the next session's push carries them."""
     for repo in repos:
         up = upstream(repo)
         if up is None:
             continue
-        stopped = _push_one(repo, up, worktrees / repo.name, resolve, say, max(1, tries), lock)
+        stopped = _push_one(repo, up, worktrees / repo.name, resolve, check, say, max(1, tries), lock)
         if stopped is not None:
             return stopped
     return None
 
 
-def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, say: Say, tries: int, lock: Path | None) -> Stopped | None:
+def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, check: Check, say: Say, tries: int, lock: Path | None) -> Stopped | None:
     for _ in range(tries):
         if not _fetched(repo, up, say):
             say(f"  {repo.name}: could not fetch from {up.remote}; not pushed - the commits are left local, for a later session's push.", "DarkYellow")
@@ -226,12 +265,22 @@ def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, say: S
         if not ahead:
             return None
         if behind:
-            replayed = replay(repo, up, worktree, resolve, say)
+            head = _out(_git(repo, "rev-parse", "--verify", "HEAD"))
+            replayed = replay(repo, up, head, worktree, resolve, check, say)
             if isinstance(replayed, Stopped):
                 return replayed
-            with commits.commit_lock(lock):
-                moved = _git(repo, "reset", "-q", "--keep", replayed)
-            if moved.returncode != 0:
+            moved = None
+            if replayed is not None:
+                with commits.commit_lock(lock):
+                    # A session may have worked on the replay for long: a commit made in the clone
+                    # since is not in the result, and moving the clone would lose it.
+                    still = _out(_git(repo, "rev-parse", "--verify", "HEAD")) == head
+                    if still:
+                        moved = _git(repo, "reset", "-q", "--keep", replayed)
+                if not still:
+                    say(f"  {repo.name}: a commit was made here during the replay; replayed again with it.", "DarkGray")
+                    continue
+            if moved is None or moved.returncode != 0:
                 say(f"  {repo.name}: not pushed - changes here are in files {up} has changed since. The commits are left local.", "DarkYellow")
                 return None
             say(f"  replayed onto {up} in {repo.name}: {_out(_git(repo, 'log', '-1', '--format=%h %s'))}", "DarkGreen")
@@ -247,15 +296,16 @@ def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, say: S
             continue
         say(f"  {repo.name}: the push failed (git exit {done.returncode}); the commits are left local, for a later session's push.", "DarkYellow")
         return None
-    say(f"  {repo.name}: {up} moved on before each push, {_plural(tries, 'time')}; the commits are left local, for a later session's push.", "DarkYellow")
+    say(f"  {repo.name}: {up} or the clone moved on before each push, {_plural(tries, 'time')}; the commits are left local, for a later session's push.", "DarkYellow")
     return None
 
 
-def replay(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, say: Say) -> str | Stopped:
-    """The clone's commits replayed onto its upstream, in a worktree of their own: the commit the
-    replay ends at, or why it could not be finished, said too."""
+def replay(repo: Path, up: Upstream, head: str, worktree: Path, resolve: Resolve, check: Check, say: Say) -> str | Stopped | None:
+    """The clone's commits, up to `head`, replayed onto its upstream in a worktree of their own, and
+    checked there when both sides changed the same files: the commit the replay ends at, or why it
+    could not be finished, said too. None when it needs a check, but local changes in the clone
+    would keep it from being moved to the result."""
     onto = _out(_git(repo, "rev-parse", "--verify", "@{u}"))
-    head = _out(_git(repo, "rev-parse", "--verify", "HEAD"))
     discard(repo, worktree)
     worktree.parent.mkdir(parents=True, exist_ok=True)
     if _git(repo, "worktree", "add", "-q", "--detach", str(worktree), head).returncode != 0:
@@ -264,6 +314,7 @@ def replay(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, say: Say)
     try:
         done = _git(worktree, "rebase", "-q", onto)
         rounds = 0
+        resolved: set[str] = set()
         while _rebasing(worktree):
             files = _unmerged(worktree)
             if not files:
@@ -293,14 +344,72 @@ def replay(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, say: Say)
             if left:
                 say(f"  {repo.name}: conflict markers are left in {', '.join(left)}. The commits are left local.", "Red")
                 return Stopped(repo, up, f"conflict markers are left in {', '.join(left)}", commit, tuple(files))
+            resolved.update(files)
             _git(worktree, "add", "-A")
             done = _git(worktree, "-c", "core.editor=true", "rebase", "--continue")
         if done.returncode != 0:
             say(f"  {repo.name}: the replay onto {up} failed (git exit {done.returncode}). The commits are left local.", "Red")
             return Stopped(repo, up, f"the replay failed (git exit {done.returncode})")
-        return _out(_git(worktree, "rev-parse", "--verify", "HEAD")) or Stopped(repo, up, "the replay ended at no commit")
+        result = _out(_git(worktree, "rev-parse", "--verify", "HEAD"))
+        if not result:
+            return Stopped(repo, up, "the replay ended at no commit")
+        base = _out(_git(worktree, "merge-base", onto, head))
+        shared = [name for name in _in_common(worktree, base, onto, head, result) if name not in resolved]
+        if not shared:
+            return result
+        if _in_the_way(repo, head, result):
+            # Not worth a session: the clone could not be moved to what it checked, and the next
+            # push would have to have it checked again.
+            return None
+        return _checked(Combined(repo, worktree, up, shared, base, onto, result), check, say)
     finally:
         discard(repo, worktree)
+
+
+def _in_common(repo: Path, base: str, onto: str, head: str, result: str) -> list[str]:
+    """The files both sides changed since `base`; empty when the result is what one of the sides
+    was already: nothing was combined."""
+    if any(_git(repo, "diff", "--quiet", side, result).returncode == 0 for side in (onto, head)):
+        return []
+    # A file one side renamed counts under the name it had, which the other side may have changed.
+    theirs, mine = (set(_names(_git(repo, "diff", "--name-only", "--no-renames", "-z", base, side))) for side in (onto, head))
+    return sorted(theirs & mine)
+
+
+def _in_the_way(repo: Path, head: str, result: str) -> bool:
+    """Whether the clone has local changes in a file that moving it to `result` would change."""
+    return bool(set(commits.changed(repo)) & set(_names(_git(repo, "diff", "--name-only", "--no-renames", "-z", head, result))))
+
+
+def _checked(combined: Combined, check: Check, say: Say) -> str | Stopped:
+    """A finished replay checked, and what the check repaired committed on top of it: the commit
+    to push, or why there is none, said too."""
+    repo, worktree, up = combined.repo, combined.worktree, combined.upstream
+
+    def stop(why: str) -> Stopped:
+        say(f"  {repo.name}: the commits replayed onto {up} did not pass their check: {why}. The commits are left local.", "Red")
+        return Stopped(repo, up, why, files=tuple(combined.files), checked=True)
+
+    why = check(combined)
+    if why is not None:
+        return stop(why)
+    # Tracked files only: a build or a test run in the worktree may have left files of its own.
+    # Staged before it is looked at, so that a file whose line endings alone changed is no repair.
+    added = _git(worktree, "add", "-u")
+    if added.returncode != 0:
+        return stop(f"the repair could not be staged (git exit {added.returncode})")
+    repaired = _names(_git(worktree, "diff", "--cached", "--name-only", "-z"))
+    if not repaired:
+        return combined.head
+    left = [name for name in repaired if _has_markers(worktree / name)]
+    if left:
+        return stop(f"conflict markers are in {', '.join(left)}")
+    subject = _out(_git(worktree, "log", "-1", "--format=%s"))
+    done = _git(worktree, "commit", "-q", "-m", f"Repaired after its replay onto {up}: {subject}")
+    if done.returncode != 0:
+        return stop(f"the repair could not be committed (git exit {done.returncode})")
+    say(f"  repaired in {repo.name}: {', '.join(repaired)}", "DarkGreen")
+    return _out(_git(worktree, "rev-parse", "--verify", "HEAD")) or stop("the repair ended at no commit")
 
 
 def _rebasing(worktree: Path) -> bool:

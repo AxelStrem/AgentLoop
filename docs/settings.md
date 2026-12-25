@@ -925,6 +925,15 @@ conflict markers left, or anything changed in the clone itself - the replay is a
 left local, and the loop stops. A push that fails otherwise - the remote out of reach - leaves the
 commits local, and the next session's push carries them.
 
+A replay without a conflict can still be broken: one side adds a call of a function, the other gives
+it an argument more. When both sides changed a file in common, the same session as for a conflict
+checks the result in the replay's worktree before it is pushed, and repairs what the combination
+broke (item clean-replay-unchecked). The loop commits the repair on top, changes to tracked files
+only. `UNMERGED: <why>` stops the loop with the commits left local, as for a conflict. Its line in
+`attempts.jsonl` is of kind `merge`, to `checked` or `unchecked: <why>`. A replay with no file in
+common is pushed unchecked. A commit made in the clone while a replay is worked on is kept: the
+clone is replayed again with it.
+
 The item stays claimed until the session's commit is pushed (item finish-after-push). The tracker
 shows the stage a session set as soon as it sets it, but the work reaches the other loops' clones
 only with the push: an item finished sooner frees the items after it, and a loop that takes one up
