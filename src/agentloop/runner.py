@@ -155,6 +155,10 @@ class LoopStatus:
     endedBy: str | None = None
     # Not running, and `serve` would start it again: why (item autoloops-start).
     comesBack: str | None = None
+    # Not running, and a session of its last run cut off before its commit, which the next start
+    # takes up (item start-afresh): its item, whether by a new session in its place, and how many
+    # times it has been taken up already.
+    cutOff: dict | None = None
     # Started again by `serve` at its start, as {at, why}, or not started then, with {error} too.
     restarted: dict | None = None
 
@@ -187,6 +191,8 @@ class Killed:
     item: str | None = None
     session: str | None = None
     resume: str | None = None
+    # A new session was asked for, and there was a cut-off one for it to take the place of.
+    fresh: bool = False
 
 
 @dataclass
@@ -228,6 +234,15 @@ def _read_json(path: Path) -> dict | None:
             return None
         return value if isinstance(value, dict) else None
     return None
+
+
+def cut_off(files: _Files) -> dict | None:
+    """The session a loop that is not running left cut off, as the page is told of it."""
+    record = loop_mod.read_interrupted(loop_mod.interrupted_path(files.dir))
+    if record is None or not record.get("item"):
+        return None
+    resumes = record.get("resumes")
+    return {"item": str(record["item"]), "fresh": bool(record.get("fresh")), "resumes": resumes if isinstance(resumes, int) else 0}
 
 
 def _now() -> str:
@@ -512,11 +527,13 @@ class Runner:
             raise RunnerError(f"No loop named {name}. The loops are: {known}")
         return found
 
-    def start(self, name: str, setup: bool = False, why: str | None = None) -> LoopStatus:
+    def start(self, name: str, setup: bool = False, why: str | None = None, fresh: bool | None = None) -> LoopStatus:
         """Starts the loop as a process of its own. Refused while its project is being worked.
         With `setup`, a run that runs its project's setup script again and ends, no session run
         (item project-setup). With `why`, a start `serve` made of its own (`come_back`), kept in
-        restarted.json for the page; a start without one is a person's, and clears it."""
+        restarted.json for the page; a start without one is a person's, and clears it. `fresh`
+        says how a session cut off before its commit is taken up (item start-afresh): True by a
+        new one in its place, False carried on, None as its record says already."""
         found = self._loop(name)
         files = _files(found)
         # A loop of ours that has said how it ended is waited for, for the moment it takes to exit.
@@ -547,6 +564,8 @@ class Runner:
                         # Held open by a process the last run started, which is still going.
                         raise RunnerError(f"The last run of {name} left a process writing to its output; end it first.") from None
                     time.sleep(0.1)
+        if fresh is not None:
+            loop_mod.mark_fresh(files.dir, fresh)
         loop_mod.remove(files.status)
         loop_mod.remove(files.started)
         with open(files.output, "wb") as out, open(os.devnull, "rb") as nothing:
@@ -598,9 +617,10 @@ class Runner:
         files.stop.touch()
         return self.status(name)
 
-    def kill(self, name: str, grace: float = KILL_GRACE) -> Killed:
+    def kill(self, name: str, grace: float = KILL_GRACE, fresh: bool = False) -> Killed:
         """Ends the loop now, its session's claude and all it started with it, its changes left
-        uncommitted (`kill-agent-loop.ps1`)."""
+        uncommitted (`kill-agent-loop.ps1`). With `fresh`, the next start begins a new session in
+        the place of the one ended, rather than carry it on (item start-afresh)."""
         found = self._loop(name)
         state = self.status(name)
         if not state.alive:
@@ -643,7 +663,9 @@ class Runner:
             # Nor did it let go of the item it was working: let go of here, as the loop would have.
             loop_mod.release_left(files.dir)
         self._reap(name)
-        return Killed(ended_session, ended_loop, running.get("item"), running.get("session"), running.get("resume"))
+        # Only now: the loop writes the record itself as it ends.
+        marked = fresh and loop_mod.mark_fresh(files.dir, True)
+        return Killed(ended_session, ended_loop, running.get("item"), running.get("session"), running.get("resume"), marked)
 
     def _reap(self, name: str) -> None:
         # The page's server asks from several threads: only the process looked at is let go of.
@@ -688,6 +710,7 @@ class Runner:
                     fields["comesBack"] = comes_back(settings or config.load_settings(), found, files, said, lock)
                 except config.ConfigError:
                     fields["comesBack"] = None
+                fields["cutOff"] = cut_off(files)
             fields["cost"] = float(fields.get("cost") or 0.0)
             return LoopStatus(**fields)
 

@@ -700,10 +700,18 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(HTTPStatus.CONFLICT, f"{name} cannot be {done}: {', '.join(copies)} "
                           f"{'is a copy' if len(copies) == 1 else 'are copies'} of it. Delete them first, or make them loops of their own.")
 
+    def _fresh(self) -> bool | None:
+        """What a start or a kill says of the session cut off (item start-afresh): true for a new
+        one in its place, false to carry it on, None where it says nothing."""
+        fresh = self._body().get("fresh")
+        if fresh is not None and not isinstance(fresh, bool):
+            raise Refused(HTTPStatus.BAD_REQUEST, "fresh is true or false.")
+        return fresh
+
     def route_start(self, name: str) -> None:
-        self._body()
+        fresh = self._fresh()
         with self.server.loop_lock(name):
-            self._json(self.server.runner.start(name).as_dict())
+            self._json(self.server.runner.start(name, fresh=fresh).as_dict())
 
     def route_stop(self, name: str) -> None:
         self._body()
@@ -711,9 +719,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self.server.runner.stop(name).as_dict())
 
     def route_kill(self, name: str) -> None:
-        self._body()
+        fresh = bool(self._fresh())
         with self.server.loop_lock(name):
-            killed = self.server.runner.kill(name)
+            killed = self.server.runner.kill(name, fresh=fresh)
         self._json(dataclasses.asdict(killed))
 
     def route_auto_start(self, name: str) -> None:

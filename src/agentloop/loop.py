@@ -157,7 +157,9 @@ Differences from the script, each deliberate:
   its commit. It is carried on under its own id when its engine saved it, with a prompt of its own,
   `resume`, else begun again on its item as the queue would plan it, and its commit is reckoned
   from the snapshot taken before the cut-off session, so that what it changed is committed as its
-  own. It is given up after `resumeUpTo` goes, or once its item is closed or another loop's. The
+  own. It is given up after `resumeUpTo` goes, or once its item is closed or another loop's. A
+  person may ask for a new session in its place, as they kill the loop or start it (item
+  start-afresh, `mark_fresh`): its conversation is dropped then, and its work kept as above. The
   script never knows a session was cut off: the next session takes its changes for the owner's.
 - Only Windows has been tried: this machine is Windows.
 """
@@ -359,6 +361,35 @@ def interrupted_path(folder: Path) -> Path:
     what a start finds when the run before it was cut off - or stopped - in the middle of one, and
     takes up again (item smart-resume)."""
     return folder / "interrupted.json"
+
+
+def read_interrupted(path: Path) -> dict | None:
+    """The record of a cut-off session, or None when there is none or it cannot be read."""
+    # Windows refuses the read for the moment the record is replaced (write_json).
+    for _ in range(50):
+        try:
+            record = json.loads(path.read_bytes().decode("utf-8"))
+        except PermissionError:
+            time.sleep(0.02)
+            continue
+        except (OSError, ValueError):
+            return None
+        return record if isinstance(record, dict) else None
+    return None
+
+
+def mark_fresh(folder: Path, fresh: bool) -> bool:
+    """Says in the record of a loop's cut-off session whether its next start is to begin a new
+    session in its place, or to carry it on (item start-afresh). Only while the loop is not
+    running, which rewrites the record itself. Returns whether there is one to say it in."""
+    path = interrupted_path(folder)
+    record = read_interrupted(path)
+    if record is None:
+        return False
+    if bool(record.get("fresh")) != fresh:
+        record.pop("fresh", None)
+        write_json(path, dict(record, fresh=True) if fresh else record)
+    return True
 
 
 def _tracker_command() -> list[str]:
@@ -650,8 +681,9 @@ class Plan:
 class Resume:
     """A session cut off before its commit, taken up again as a run starts (item smart-resume):
     the item and the kind of work it was, its route, and the session to run - the same id carried
-    on (`resume`), or a new one when its engine never saved the first - with the prompt it is given
-    and the snapshot taken before the cut-off session, which its commit is reckoned from."""
+    on (`resume`), or a new one when its engine never saved the first or a person asked for a new
+    one (`fresh`) - with the prompt it is given and the snapshot taken before the cut-off session,
+    which its commit is reckoned from."""
 
     item: dict
     kind: str
@@ -665,6 +697,8 @@ class Resume:
     files: dict[str, dict[str, list[str]]]
     # How many times it has been taken up, this one included.
     resumes: int = 1
+    # A new session because a person asked for one (item start-afresh), whatever its engine saved.
+    fresh: bool = False
 
 
 # The loop
@@ -1214,8 +1248,9 @@ class Run:
         if kind != "continue":
             picked += self.item_context(item)
         if kind != "continue" and not from_:
-            # A new session in the place of one cut off whose transcript claude never saved: its
-            # changes are said to be this item's before the status would have them the owner's.
+            # A new session in the place of one cut off, whose transcript claude never saved or
+            # which the owner would not have carried on (item start-afresh): its changes are said
+            # to be this item's before the status would have them the owner's.
             if self.resuming is not None:
                 picked += self.cut_off_paragraph(h, saved=False) + "\n\n"
             picked += commits.repo_status(self.repos)
@@ -1259,11 +1294,15 @@ class Run:
                     "a power cut, a lost connection, a kill or a crash - and nothing of it was committed. The loop has started again and resumes it now.")
         else:
             text = (f"A session of this loop on {h} was cut off before it ended - a power cut, a lost connection, a kill or a crash - and nothing of it was committed. "
-                    "Claude never saved its conversation, so this is a new session in its place.")
+                    + ("The owner asked for a new session in its place rather than for that one to go on, and this is it: "
+                       "you have none of its conversation, and what it concluded is only what the item and its files show."
+                       if r.fresh else "Claude never saved its conversation, so this is a new session in its place."))
         if mine:
             text += (" The changes it made are still in the working tree, uncommitted: " + ", ".join(mine) + ". "
                      f"They are that session's work on {h}, not the owner's: AUTOTASK.md's rule to leave uncommitted changes alone does not hold for them. "
-                     "Look at them, go on from them, and leave in them what the work needs - the loop commits them with whatever you add.")
+                     + ("Look at them, and keep, change or redo them as the work needs" if r.fresh
+                        else "Look at them, go on from them, and leave in them what the work needs")
+                     + " - the loop commits them with whatever you add.")
         else:
             text += " It left no changes in the working tree that are still uncommitted."
         if mixed:
@@ -3320,11 +3359,7 @@ class Run:
     # A session cut off before its commit (item smart-resume)
 
     def _read_interrupted(self) -> dict | None:
-        try:
-            record = json.loads(self.interrupted_file.read_bytes().decode("utf-8"))
-        except (OSError, ValueError):
-            return None
-        return record if isinstance(record, dict) else None
+        return read_interrupted(self.interrupted_file)
 
     def _write_interrupted(self, record: dict) -> None:
         write_json(self.interrupted_file, record)
@@ -3343,14 +3378,14 @@ class Run:
     def take_interrupted(self) -> Resume | None:
         """The session the last run left in interrupted.json, cut off - its process ended under it,
         killed, failed or stopped by the agent - before its commit, to be taken up before any item
-        is picked: carried on under its own id when its engine saved it, else begun again on its item
-        as the queue would plan it, its changes said to be the item's. Either way its commit is
-        reckoned from the snapshot taken before the cut-off session, so what it changed is
-        committed as the session's own and not left as the owner's. None when there is none, or
-        it is given up: the item closed, taken up `resumeUpTo` times already, or - with nothing
-        saved to carry on - no longer one a new session may take; it is said on the item then,
-        and its files are left as any others are. A tracker that cannot be read keeps it for the
-        next look. The script has nothing like it: it never knows a session was cut off."""
+        is picked: carried on under its own id when its engine saved it and no person asked for a
+        new session instead (`mark_fresh`, item start-afresh), else begun again on its item as the
+        queue would plan it, its changes said to be the item's. Either way its commit is reckoned
+        from the snapshot taken before the cut-off session, so what it changed is committed as the
+        session's own and not left as the owner's. None when there is none, or it is given up: the item closed, taken up `resumeUpTo` times already - which does not count
+        against a new session a person asked for - or, where a new session is needed, no longer one
+        that may be taken; it is said on the item then, and its files are left
+        as any others are. A tracker that cannot be read keeps it for the next look. The script has nothing like it: it never knows a session was cut off."""
         record = self._read_interrupted()
         if record is None:
             if self.interrupted_file.exists():
@@ -3370,7 +3405,9 @@ class Run:
             self.say(" interrupted.json does not say which session was cut off, and is let go of.", "DarkYellow")
             remove(self.interrupted_file)
             return None
-        if self.auto and record.get("worker") and record["worker"] != self.worker.name:
+        fresh = bool(record.get("fresh"))
+        # A new session needs no transcript, so an auto loop keeps the worker it picked for it.
+        if not fresh and self.auto and record.get("worker") and record["worker"] != self.worker.name:
             on = self._settings_now().worker(str(record["worker"]))
             # Never onto another engine: a session begun on one, before the loop was set to auto, is
             # begun again on this.
@@ -3393,32 +3430,36 @@ class Run:
             record["ended"] = "interrupted"
             self._write_interrupted(record)
         files = commits.since(before, self.repos, own=self._own())
-        resumes = int(record.get("resumes") or 0)
+        # A new session a person asked for is counted from the start again.
+        resumes = 0 if fresh else int(record.get("resumes") or 0)
         if now.get("closed"):
             self.give_up_interrupted(handle, "it is closed", None, files)
             return None
-        if resumes >= int(self._s("resumeUpTo")):
+        if not fresh and resumes >= int(self._s("resumeUpTo")):
             self.give_up_interrupted(handle, f"it has been taken up {resumes} {'time' if resumes == 1 else 'times'} already (resumeUpTo)", now, files)
             return None
         now = dict(now, discuss="discuss" in _flags(now))
         scratch = Path(record["scratch"]) if record.get("scratch") else self.loop_dir / "scratch" / old_session
-        if self.engine.find_transcript(old_session, self.account):
+        if not fresh and self.engine.find_transcript(old_session, self.account):
             # The same session carried on, whatever has become of its item since: it is finishing
             # what it began, and its prompt says to move nothing again if it is done.
             taken = Resume(picked, kind, route, old_session, "resume", True, before, scratch, files, resumes + 1)
             self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}, begun {record.get('started')}); carrying it on.", "Yellow")
         else:
-            # Nothing to carry on: a new session on the item, as the queue would plan it, and only
+            # Nothing to carry on, or not wanted: a new session on the item, as the queue would plan it, and only
             # where the queue could offer it - never an item now held for a person.
             if not _free(now) or (now.get("stage") not in ("filed", "planning", "ready") and not now.get("discuss")):
-                self.give_up_interrupted(handle, f"{self.engine.name} never saved its session, and the item is at {now.get('stage')}"
+                because = "a new session was asked for in its place" if fresh else f"{self.engine.name} never saved its session"
+                self.give_up_interrupted(handle, f"{because}, and the item is at {now.get('stage')}"
                                          f"{', flagged ' + ', '.join(_flags(now)) if _flags(now) else ''} now, where no new session may take it", now, files)
                 return None
             plan = self.plan(now)
             new_session = str(uuid.uuid4())
             taken = Resume(now, plan.kind, plan.route, new_session, plan.kind, False, before,
-                           self.loop_dir / "scratch" / new_session, files, resumes + 1)
-            self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and {self.engine.name} never saved it; a new session takes it up.", "Yellow")
+                           self.loop_dir / "scratch" / new_session, files, resumes + 1, fresh)
+            why = "a new session was asked for in its place" if fresh else f"{self.engine.name} never saved it; a new session takes it up"
+            self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and {why}.", "Yellow")
+        # The mark, if any, stays until the new session writes a record of its own.
         self._write_interrupted(dict(record, resumes=resumes + 1))
         return taken
 

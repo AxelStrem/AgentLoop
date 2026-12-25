@@ -364,6 +364,66 @@ def test_none_is_taken_up_with_resume_up_to_zero(tmp_path, monkeypatch, repo):
     assert run.specs == [] and record(run) is None
 
 
+# A new session asked for in its place (item start-afresh)
+
+@pytest.mark.parametrize("resumes, up_to", [(0, 2), (2, 2), (0, 0)])
+def test_a_marked_one_is_begun_afresh_though_it_was_saved(tmp_path, monkeypatch, repo, resumes, up_to):
+    kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
+    items = {"item": {"handle": "item", "stage": "ready", "complexity": "low", "title": "T"}}
+    seen = []
+
+    def work(spec):
+        seen.append(record(run))
+        return done()
+
+    run = again(tmp_path, monkeypatch, repo, dict(kept, resumes=resumes, fresh=True), [work], items, transcripts={sid}, resumeUpTo=up_to)
+    assert run._loop() == 0
+    spec = run.specs[0]
+    assert spec.session_id != sid and not spec.resume
+    assert "The owner asked for a new session in its place" in spec.prompt and "never saved" not in spec.prompt
+    assert "repo/new.py" in spec.prompt and "Build it as its plan says" in spec.prompt
+    # The new session's own record is unmarked: cut off in its turn, it is carried on.
+    assert seen[0]["session"] == spec.session_id and "fresh" not in seen[0] and seen[0]["resumes"] == 1
+    assert sorted(git(repo, "show", "--name-only", "--format=", "HEAD").split()) == ["code.py", "new.py"]
+    assert " M owner.txt" in git(repo, "status", "--porcelain")
+    assert record(run) is None
+
+
+def test_a_marked_one_stays_marked_until_the_new_session_begins(tmp_path, monkeypatch, repo):
+    kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
+    items = {"item": {"handle": "item", "stage": "ready", "complexity": "low", "title": "T"}}
+    run = again(tmp_path, monkeypatch, repo, dict(kept, fresh=True), [], items, transcripts={sid})
+    taken = run.take_interrupted()
+    assert taken.fresh and not taken.resume and record(run)["fresh"] is True
+
+
+def test_a_marked_one_on_an_item_held_for_a_person_is_given_up(tmp_path, monkeypatch, repo):
+    kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
+    items = {"item": {"handle": "item", "stage": "planning", "flags": "asked", "title": "T"}}
+    run = again(tmp_path, monkeypatch, repo, dict(kept, fresh=True), [], items, transcripts={sid})
+    assert run._loop() == 0
+    assert run.specs == [] and record(run) is None
+    note = next(c for c in run.calls if c[0] == "note")
+    text = Path(note[2][1:]).read_text(encoding="utf-8")
+    assert "a new session was asked for in its place" in text and "never saved" not in text
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_an_auto_loop_goes_back_to_the_worker_only_to_carry_the_session_on(tmp_path, monkeypatch, repo, fresh):
+    kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
+    items = {"item": {"handle": "item", "stage": "ready", "complexity": "low", "title": "T"}}
+    run = again(tmp_path, monkeypatch, repo, dict(kept, worker="other", **({"fresh": True} if fresh else {})), [], items, transcripts={sid})
+    run.auto = True
+    other = SimpleNamespace(name="other", engine="claude")
+    run._settings_now = lambda: SimpleNamespace(worker=lambda name: other)
+    monkeypatch.setattr(engine, "of", lambda worker: engine.CLAUDE)
+    took = []
+    run._take_worker = took.append
+    run._note_choice = lambda busy: None
+    assert run.take_interrupted().resume is not fresh
+    assert took == ([] if fresh else [other])
+
+
 def test_a_record_that_cannot_be_read_is_let_go_of(tmp_path, monkeypatch, repo):
     run = bare_run(tmp_path / "second", monkeypatch, repo, [], {})
     run.interrupted_file.write_text("{not json", encoding="utf-8")

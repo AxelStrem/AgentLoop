@@ -65,6 +65,8 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--colour", choices=["auto", "always", "never"], default="auto", help=argparse.SUPPRESS)
     start = sub.add_parser("start", help="start a loop as a process of its own, which goes on when this ends")
     start.add_argument("loop")
+    start.add_argument("--fresh", action="store_true", help="if its last session was cut off, begin a new one on the item rather than "
+                       "carry it on; its uncommitted changes are kept")
     # Given by a loop moving to a newer build (item autoloops-update): start once that run has
     # ended, and say why on the page.
     start.add_argument("--after", type=int, help=argparse.SUPPRESS)
@@ -73,6 +75,8 @@ def _parser() -> argparse.ArgumentParser:
     stop.add_argument("loop")
     kill = sub.add_parser("kill", help="stop a loop now, its session ended, as kill-agent-loop.ps1 does")
     kill.add_argument("loop")
+    kill.add_argument("--fresh", action="store_true", help="have the next start begin a new session on the item rather than carry this one on; "
+                      "its uncommitted changes are kept")
     status = sub.add_parser("status", help="what each loop is doing, or one")
     status.add_argument("loop", nargs="?")
     status.add_argument("--json", action="store_true", help="as JSON")
@@ -370,19 +374,21 @@ def _runner(args: argparse.Namespace) -> int:
                     print(s.line())
             return 0
         if args.command == "start":
-            s = r.start_after(args.loop, args.after, args.why) if args.after else r.start(args.loop, why=args.why)
+            s = r.start_after(args.loop, args.after, args.why) if args.after else r.start(args.loop, why=args.why, fresh=args.fresh or None)
             print(f"Started {args.loop} on {s.project}; its output goes to {runner.output_path(args.loop)}")
             return 0
         if args.command == "stop":
             r.stop(args.loop)
             print(f"The loop {args.loop} will stop once the item at work is done.")
             return 0
-        killed = r.kill(args.loop)
+        killed = r.kill(args.loop, fresh=args.fresh)
         how = ", its session ended" if killed.ended_session else " - it was between sessions, or waiting"
         print(f"The loop {args.loop} is stopped{how}.")
         if killed.session:
             print(f"The session at work was {killed.item}'s; its changes are uncommitted. To carry it on by hand:")
             print(f"  {killed.resume}")
+        if args.fresh:
+            print("The next start begins a new session on it." if killed.fresh else "No session was cut off, so the next start picks an item as usual.")
         return 0
     except (config.ConfigError, runner.RunnerError) as error:
         print(f"agentloop {args.command}: {error}", file=sys.stderr)

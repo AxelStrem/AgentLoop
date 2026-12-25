@@ -368,6 +368,8 @@ function drawSummary() {
 
 function renderLoops() {
   const body = $("loops");
+  // Every row is drawn anew: the button that has the keyboard keeps it.
+  const focused = body.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
   body.replaceChildren();
   $("no-loops").hidden = state.loops.length > 0;
   drawComingBack();
@@ -472,6 +474,8 @@ function renderLoops() {
     }
     const worker = workerOf(onWorker);
     const login = worker && worker.login.state !== "in" ? h("span", { class: "problem", text: worker.login.line }) : null;
+    // A session cut off, which the next start begins afresh rather than carry on (item start-afresh).
+    if (!s.alive && s.cutOff && s.cutOff.fresh) stateCell.push(h("span", { class: "sub", text: `next start: a new session on ${s.cutOff.item}` }));
     const canStart = !s.alive && !s.busy;
     const row = h("tr", {},
       h("td", { "data-label": "loop" }, h("strong", { text: loop.name }), loop.like ? h("span", { class: "sub", text: `copy of ${loop.like}` }) : null),
@@ -495,9 +499,7 @@ function renderLoops() {
           s.alive && s.worker ? `auto → ${s.worker}` : "auto")
         : loop.worker, login),
       h("td", { class: "actions" },
-        h("button", { type: "button", class: "small primary", "aria-label": `Start ${loop.name}`, disabled: !canStart, onclick: () => startLoop(loop.name) }, "Start"),
-        h("button", { type: "button", class: "small", "aria-label": `Stop ${loop.name}`, disabled: !s.alive || s.state === "stopping", title: "Stop once the item at work is done", onclick: () => stopLoop(loop.name) }, "Stop"),
-        h("button", { type: "button", class: "small danger", "aria-label": `Kill ${loop.name}`, disabled: !s.alive, title: "Stop at once, leaving the session's changes uncommitted", onclick: () => killLoop(loop.name) }, "Kill"),
+        startStop(loop, canStart),
         h("button", { type: "button", class: "small toggle", "aria-pressed": String(!!loop.effective.autoStart), "aria-label": `Auto-start ${loop.name}`, title: "On: wait for work when the queue is empty, looking every so often, rather than end", onclick: () => toggleAuto(loop.name, canStart) }, "Auto"),
         h("button", { type: "button", class: "small", "aria-label": `Output of ${loop.name}`, onclick: () => openPane(loop.name, true) }, "Output"),
         setupState && setupState !== "none" && setupState !== "off" ? h("button", {
@@ -512,6 +514,152 @@ function renderLoops() {
     );
     body.append(row);
   }
+  if (focused) {
+    const button = [...body.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === focused);
+    if (button) button.focus({ preventScroll: true });
+  }
+  followMenu();
+}
+
+// Start and Stop (item start-afresh): never both usable, so one button in one place, with a chevron
+// beside it for its variants - Kill among Stop's, and among Start's, when a session was cut off,
+// whether to carry it on or begin a new one.
+
+// Whether each loop was running as last drawn, and when that changed. A click that lands just after
+// it did was meant for the button that was there before: a second one on Start must not stop the loop.
+const turned = new Map();
+const TURN_MS = 600;
+
+function startStop(loop, canStart) {
+  const s = loop.status;
+  const was = turned.get(loop.name);
+  if (!was || was.alive !== s.alive) turned.set(loop.name, { alive: s.alive, at: was ? performance.now() : -TURN_MS });
+  const settled = (act) => () => { if (performance.now() - turned.get(loop.name).at >= TURN_MS) act(); };
+  const look = s.alive ? "small" : "small primary";
+  const main = s.alive
+    ? h("button", { type: "button", class: look, "aria-label": `Stop ${loop.name}`, disabled: s.state === "stopping",
+      title: "Stop once the item at work is done", onclick: settled(() => stopLoop(loop.name)) }, "Stop")
+    : h("button", { type: "button", class: look, "aria-label": `Start ${loop.name}`, disabled: !canStart,
+      title: s.cutOff ? startTitle(loop) : null, onclick: settled(() => startLoop(loop.name)) }, "Start");
+  if (!s.alive && !s.cutOff) return main;
+  return h("span", { class: "split" }, main,
+    h("button", { type: "button", class: `${look} chevron`, "data-menu": loop.name, "aria-label": `Ways to ${s.alive ? "stop" : "start"} ${loop.name}`,
+      "aria-haspopup": "menu", "aria-expanded": "false", disabled: !s.alive && !canStart, onclick: settled(() => toggleMenu(loop.name)) }));
+}
+
+// Whether a cut-off session has been carried on as often as the loop's settings let it be.
+function resumedOut(loop) {
+  return loop.status.cutOff.resumes >= ((loop.effective || {}).resumeUpTo ?? 2);
+}
+
+function startTitle(loop) {
+  const cut = loop.status.cutOff;
+  if (cut.fresh) return `Begins a new session on ${cut.item}, in the place of the one cut off`;
+  if (resumedOut(loop)) return `Lets go of the session cut off on ${cut.item}, taken up as often as resumeUpTo allows, and picks an item`;
+  return `Carries on the session cut off on ${cut.item}`;
+}
+
+function menuItems(loop) {
+  const { name, status: s } = loop;
+  if (s.alive) {
+    return [
+      { label: "Stop after this item", note: s.state === "stopping" ? "It is stopping already" : "Its work is finished and committed first",
+        disabled: s.state === "stopping", act: () => stopLoop(name) },
+      { label: "Kill now", note: "Ends the session at once, its changes uncommitted; the next start carries it on", danger: true, act: () => killLoop(name) },
+      { label: "Kill now, new session next time", note: "The same, but the next start begins a new session on the item", danger: true, act: () => killLoop(name, true) },
+    ];
+  }
+  const out = !s.cutOff.fresh && resumedOut(loop);
+  return [
+    { label: `Continue the session on ${s.cutOff.item}`,
+      note: out ? "Taken up as often as resumeUpTo allows already" : "From where it was cut off, if its conversation was saved",
+      disabled: out, act: () => startLoop(name, false) },
+    { label: `Start a new session on ${s.cutOff.item}`, note: "Without the earlier conversation; its uncommitted changes are kept", act: () => startLoop(name, true) },
+  ];
+}
+
+// The one menu of the page, outside the table, which would clip it and draws its rows anew under it.
+// `openMenu` is the loop it is open for, and what it was drawn from.
+let openMenu = null;
+
+function chevronOf(name) {
+  return [...document.querySelectorAll("#loops [data-menu]")].find((b) => b.dataset.menu === name) || null;
+}
+
+// What the menu's items are chosen by: another state of it, and they are other items.
+function menuKey(loop) {
+  return JSON.stringify([loop.status.alive, loop.status.cutOff || null, loop.status.busy || null]);
+}
+
+function toggleMenu(name) {
+  if (openMenu && openMenu.name === name) {
+    closeMenu(true);
+    return;
+  }
+  const loop = loopOf(name);
+  if (!loop) return;
+  openMenu = { name, key: menuKey(loop) };
+  drawMenu(loop);
+  $("loop-menu").showPopover();
+  placeMenu();
+  focusItem(0);
+}
+
+function drawMenu(loop) {
+  const menu = $("loop-menu");
+  menu.setAttribute("aria-label", `Ways to ${loop.status.alive ? "stop" : "start"} ${loop.name}`);
+  menu.replaceChildren(...menuItems(loop).map((item) => h("button", {
+    type: "button", role: "menuitem", tabindex: "-1", class: item.danger ? "danger" : null, "aria-disabled": item.disabled ? "true" : null,
+    onclick: () => {
+      if (item.disabled) return;
+      closeMenu(true);
+      item.act();
+    },
+  }, item.label, h("span", { class: "sub", text: item.note }))));
+}
+
+function focusItem(index) {
+  const items = $("loop-menu").children;
+  items[(index + items.length) % items.length].focus({ preventScroll: true });
+}
+
+// Under its chevron, or over it where there is no room below, and within the window.
+function placeMenu() {
+  const chevron = openMenu && chevronOf(openMenu.name);
+  if (!chevron) return;
+  chevron.setAttribute("aria-expanded", "true");
+  const menu = $("loop-menu");
+  const at = chevron.getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  const below = at.bottom + 4;
+  const top = below + menu.offsetHeight > window.innerHeight - 8 ? at.top - 4 - menu.offsetHeight : below;
+  menu.style.left = `${Math.max(8, Math.min(at.right - menu.offsetWidth, width - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, top)}px`;
+}
+
+function closeMenu(refocus) {
+  if (!openMenu) return;
+  const chevron = chevronOf(openMenu.name);
+  openMenu = null;
+  $("loop-menu").hidePopover();
+  if (!chevron) return;
+  chevron.setAttribute("aria-expanded", "false");
+  if (refocus) chevron.focus({ preventScroll: true });
+}
+
+// After the rows are drawn again: the menu stays by its loop's new chevron, unless the loop has
+// changed so that it would offer something else.
+function followMenu() {
+  if (!openMenu) return;
+  const loop = loopOf(openMenu.name);
+  if (!loop || !chevronOf(openMenu.name) || menuKey(loop) !== openMenu.key) {
+    closeMenu(true);
+    return;
+  }
+  const index = [...$("loop-menu").children].indexOf(document.activeElement);
+  drawMenu(loop);
+  placeMenu();
+  if (index >= 0) focusItem(index);
 }
 
 // The setup button's tooltip: what the script does, whether a run is needed, and when a press runs
@@ -688,7 +836,9 @@ async function readLoopDefinition(name) {
   }
 }
 
-async function startLoop(name) {
+// With `anew`, how a session cut off is taken up (item start-afresh): true by a new one in its place,
+// false carried on; left out, as the loop's record of it says.
+async function startLoop(name, anew) {
   try {
     const [{ fresh, unread }] = await Promise.all([readLoopDefinition(name), loadAccounts(false).catch(() => null)]);
     const known = loopOf(name);
@@ -700,18 +850,18 @@ async function startLoop(name) {
     const out = worker && (worker.login.state === "out" || worker.login.state === "no-folder");
     const unknown = worker && worker.login.state === "unknown";
     if (fresh.missing.length || out || unknown) {
-      beforeStart(fresh, worker, { blocked: fresh.missing.length > 0 || out, unread });
+      beforeStart(fresh, worker, { blocked: fresh.missing.length > 0 || out, unread, anew });
       return;
     }
-    await reallyStart(name);
+    await reallyStart(name, anew);
   } catch (error) {
     failed(error);
   }
 }
 
-async function reallyStart(name) {
+async function reallyStart(name, anew) {
   try {
-    const status = await api("POST", `/api/loops/${encodeURIComponent(name)}/start`, {});
+    const status = await api("POST", `/api/loops/${encodeURIComponent(name)}/start`, anew === undefined ? {} : { fresh: anew });
     setStatus(name, status);
     openPane(name, true);
     say(`${name} started.`);
@@ -722,7 +872,7 @@ async function reallyStart(name) {
 
 // Asks for what a start needs first: the repositories the loop has not placed, a worker that is not
 // logged in.
-function beforeStart(loop, worker, { blocked, unread = null }) {
+function beforeStart(loop, worker, { blocked, unread = null, anew }) {
   const dialog = $("before-start");
   $("before-title").textContent = `Before ${loop.name} can start`;
   const body = $("before-body");
@@ -742,14 +892,14 @@ function beforeStart(loop, worker, { blocked, unread = null }) {
   const buttons = $("before-buttons");
   buttons.replaceChildren(h("span", {},
     h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
-    loop.missing.length ? h("button", { type: "button", onclick: () => { dialog.close(); startLoop(loop.name); } }, "Read definition again") : null,
+    loop.missing.length ? h("button", { type: "button", onclick: () => { dialog.close(); startLoop(loop.name, anew); } }, "Read definition again") : null,
     loop.missing.length ? h("button", { type: "button", onclick: () => { dialog.close(); editLoop(loop.name, loop.missing); } }, "Set them") : null,
     worker && worker.login.state !== "in" ? h("button", { type: "button", onclick: async () => {
       dialog.close();
       await loadAccounts(true).catch(failed);
-      startLoop(loop.name);
+      startLoop(loop.name, anew);
     } }, "Ask again") : null,
-    blocked ? null : h("button", { type: "button", class: "primary", onclick: () => { dialog.close(); reallyStart(loop.name); } }, "Start anyway"),
+    blocked ? null : h("button", { type: "button", class: "primary", onclick: () => { dialog.close(); reallyStart(loop.name, anew); } }, "Start anyway"),
   ));
   dialog.showModal();
 }
@@ -792,10 +942,17 @@ async function stopLoop(name) {
   }
 }
 
-async function killLoop(name) {
-  if (!confirm(`Kill ${name} now? The session at work is ended, and its changes are left uncommitted.`)) return;
+// With `anew`, the next start begins a new session on the item rather than carry this one on.
+async function killLoop(name, anew = false) {
+  const next = anew ? "The next start begins a new session on the item, which is given them." : "The next start carries the session on.";
+  if (!confirm(`Kill ${name} now? The session at work is ended, and its changes are left uncommitted. ${next}`)) return;
   try {
-    setStatus(name, await api("POST", `/api/loops/${encodeURIComponent(name)}/kill`, {}));
+    const path = `/api/loops/${encodeURIComponent(name)}`;
+    const killed = await api("POST", `${path}/kill`, { fresh: anew });
+    // The answer says what was ended, and not how the loop stands now.
+    setStatus(name, (await api("GET", path)).status);
+    say(!anew ? `${name} was killed.` : killed.fresh ? `${name} was killed; its next start begins a new session.`
+      : `${name} was killed; it had no session at work, so its next start picks an item.`);
   } catch (error) {
     failed(error);
   }
@@ -2122,6 +2279,26 @@ $("side-by-side").addEventListener("change", () => {
   savePanes();
 });
 window.addEventListener("hashchange", showView);
+
+// The loops' menu: closed by a press outside it, by Escape and by Tab, and moved along by the arrows.
+document.addEventListener("pointerdown", (event) => {
+  if (!openMenu || $("loop-menu").contains(event.target)) return;
+  // A press on its own chevron closes it by the click.
+  const chevron = event.target instanceof Element && event.target.closest("[data-menu]");
+  if (!chevron || chevron.dataset.menu !== openMenu.name) closeMenu(false);
+}, true);
+$("loop-menu").addEventListener("keydown", (event) => {
+  const items = [...event.currentTarget.children];
+  const index = items.indexOf(document.activeElement);
+  const to = { ArrowDown: index + 1, ArrowUp: index < 0 ? -1 : index - 1, Home: 0, End: -1 }[event.key];
+  if (to !== undefined) focusItem(to);
+  else if (event.key === "Escape" || event.key === "Tab") closeMenu(true);
+  else return;
+  event.preventDefault();
+});
+window.addEventListener("resize", placeMenu);
+window.addEventListener("scroll", placeMenu, true);
+window.addEventListener("hashchange", () => closeMenu(false));
 
 // The rows depend on the width, and the wrapped lines with it; a change of height alone, as the
 // loop list grows, changes neither.

@@ -829,6 +829,15 @@ uncommitted for the owner - once its item is closed, another loop has it, or it 
 `resumeUpTo` times. The cut-off session gets a line `interrupted` in attempts.jsonl; what it used
 before it was cut off is not known, and is in no work record.
 
+A person may ask for a new session although the first was saved (item start-afresh): on the page,
+**Kill now, new session next time** beside Stop, or **Start a new session** beside Start once the
+loop is not running; in a terminal `agentloop kill <loop> --fresh` or `agentloop start <loop>
+--fresh`. It is kept as `fresh` in `interrupted.json` until that session begins, and **Continue
+the session** beside Start takes it back. Only the conversation is dropped: the new session goes on
+the same item, is told which uncommitted files are the earlier one's, and may keep or redo them.
+It is planned as the queue would plan the item, an auto loop keeps the worker it has picked, and
+`resumeUpTo` does not count against it. An item held for a person is still not taken.
+
 An item is finished by the loop once it reaches `testing` (items trusted-item, autoaccept), unless
 a person is to check it first: it is flagged `review` - a flag a person sets, in the project
 template from version 3 - or `manual` or `asked`, which are a person's already. It is finished

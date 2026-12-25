@@ -53,8 +53,9 @@ Windows) has the launcher start `serve` at login, so that loops come back after 
 - **Loops** - each loop on this machine, with its state, the item it is on, and its output. A loop
   is a project, a worker, and where that project's repositories are on this PC. **Start**; **stop**,
   which ends the loop once the item at work is done; **kill**, which ends the session at work now.
-  If something is missing before a loop can start (a repository's folder, a key file), the page says
-  what.
+  Kill is under the chevron beside Stop; a killed session is carried on at the next start, unless
+  you choose there, or beside Start, to have a new one begun on its item. If something is missing
+  before a loop can start (a repository's folder, a key file), the page says what.
 - **This machine** - the workers (the Claude accounts, and the Overseer server each reaches the
   trackers on, its account and its key file), and the machine's settings.
 
@@ -63,7 +64,7 @@ The same, from a terminal:
 ```sh
 agentloop start <loop>     # as the page's start
 agentloop stop <loop>
-agentloop kill <loop>
+agentloop kill <loop>      # with --fresh, on kill or start: a new session on the item, not the ended one
 agentloop status [<loop>]
 agentloop run <loop>       # one loop in this terminal, as run-agent-loop.ps1
 agentloop run <loop> --dry [--item <handle>]   # stop where the first session would begin: no session run
