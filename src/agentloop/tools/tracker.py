@@ -49,6 +49,9 @@
                                                topic's or a feature's
     python tracker.py ask <handle> <question>  add a question to it, move it to planning and flag
                                                it asked: it waits on a person
+    python tracker.py ask-unpushed <handle> <question>
+                                               the loop's: the same on an item whose commits could
+                                               not be pushed, one at testing too
     python tracker.py answered [<handle> ...]  the loop's: take the asked flag off each item -
                                                of those named, or every one - whose question a
                                                person answered by clicking its controls, and say
@@ -2187,6 +2190,22 @@ def ask(t, args):
     answer and take the flag off. Never a flag without its question."""
     _, _, f = t.item(args.handle)
     leave_alone(f, args.handle)
+    ask_on(t, args, f)
+
+
+def ask_unpushed(t, args):
+    """The loop's own question about an item's commits, which it could not push (item
+    triage-before-dirty-tree-repair): asked at testing too, where a build is by the time its push
+    fails. The item comes back to planning, held, or it would be finished without its work.
+    Anything else that waits on a person, or on its parts, is refused as ever."""
+    _, _, f = t.item(args.handle)
+    if f['stage'] != 'testing' or held(f):
+        leave_alone(f, args.handle)
+    ask_on(t, args, f)
+
+
+def ask_on(t, args, f):
+    """The question, the stage and the flag, on an item found free to be asked on."""
     said = add_comment(t, args.handle, args.question)
     if f['stage'] != 'planning':
         t.set_field(args.handle, 'stage', quoted('planning'))
@@ -2843,6 +2862,7 @@ def main():
                    help='flag it review too: a person checks it at testing before it closes - with a --note saying what')
     p = command('note'); p.add_argument('handle'); p.add_argument('text')
     p = command('ask'); p.add_argument('handle'); p.add_argument('question')
+    p = command('ask-unpushed'); p.add_argument('handle'); p.add_argument('question')
     p = command('answered'); p.add_argument('handles', nargs='*')
     p = command('after'); p.add_argument('handle'); p.add_argument('handles', nargs='+')
     p = command('file'); p.add_argument('handle'); p.add_argument('title')
@@ -2878,7 +2898,7 @@ def main():
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
     args = parser.parse_args()
     run = {'queue': queue, 'next': next_item, 'claim': claim, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
-           'note': note, 'ask': ask, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
+           'note': note, 'ask': ask, 'ask-unpushed': ask_unpushed, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
            'append': append, 'inbox': inbox, 'inbox-heard': inbox_heard, 'take': take, 'inbox-drop': inbox_drop,
            'inbox-claim': inbox_claim, 'inbox-release': inbox_release, 'spawn': spawn,

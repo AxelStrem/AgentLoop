@@ -917,8 +917,8 @@ With `push` on (item git-sync), loops on several machines work one branch. Befor
 loop fetches each clone's upstream and fast-forwards a clone that is only behind it; a clone whose
 uncommitted changes are in files the pull would change is left as it is. A clone that has commits
 of its own the upstream has not - an earlier push left them local - is replayed onto the upstream
-and pushed there and then, as after a session, so that the session starts from everyone's work
-(item merge-conflicts). After the session's
+and pushed there and then, so that the session starts from everyone's work (item merge-conflicts);
+one whose replay conflicts, or would need a check, is set aside (below). After the session's
 commit it fetches again, replays the clone's commits onto the upstream if it has moved on, and
 pushes `HEAD` to the upstream's branch, never with `--force`; a push refused because another loop
 pushed first is fetched, replayed and tried again, `pushTries` times in all. A clone with no
@@ -929,27 +929,42 @@ The replay runs in a worktree of its own, `logs/<project>/loops/<loop>/sync/<rep
 the clone's working tree, which may hold the owner's uncommitted work; the clone is then moved to
 its result with `git reset --keep`, which refuses, changing nothing, if a file it would change has
 local changes - the commits are then left local, and said so. A replay after a session that
-conflicts resumes the session that made the commit, with a prompt of its own; one before a session
-is given to a session of its own on the item's model, before the item is claimed. Either resolves the files in that worktree and
-ends with `MERGED: <how>`, or leaves them and ends with `UNMERGED: <why>`. Unresolved - or with
-conflict markers left, or anything changed in the clone itself - the replay is aborted, the commit
-left local, and the loop stops. A push that fails otherwise - the remote out of reach - leaves the
-commits local, and the next session's push carries them.
+conflicts resumes the session that made the commit, with a prompt of its own. It resolves the files
+in that worktree and ends with `MERGED: <how>`, or leaves them and ends with `UNMERGED: <why>`.
+Unresolved - or with conflict markers left, or anything changed in the clone itself - the replay is
+aborted, and the commits are set aside. A push that fails otherwise - the remote out of reach -
+leaves the commits local, and the next session's push carries them.
 
 A replay without a conflict can still be broken: one side adds a call of a function, the other gives
-it an argument more. When both sides changed a file in common, the same session as for a conflict
+it an argument more. When both sides changed a file in common, the session that made the commit
 checks the result in the replay's worktree before it is pushed, and repairs what the combination
 broke (item clean-replay-unchecked). The loop commits the repair on top, changes to tracked files
-only. `UNMERGED: <why>` stops the loop with the commits left local, as for a conflict. Its line in
+only. `UNMERGED: <why>` has the commits set aside, as for a conflict. Its line in
 `attempts.jsonl` is of kind `merge`, to `checked` or `unchecked: <why>`. A replay with no file in
 common is pushed unchecked. A commit made in the clone while a replay is worked on is kept: the
 clone is replayed again with it.
+
+Commits the loop cannot push by itself are set aside, and it goes on (item
+triage-before-dirty-tree-repair): those a session could not settle, and, before a session, any that
+conflict or share a changed file with the upstream - no agent and no test is run for these. The
+clone's commits go to a branch, `agentloop/unpushed-<commit>`, which is pushed; the tracker is asked
+what to do with it - finish it, discard it, or leave it to you - and the clone is moved to the
+upstream. The question is asked on the session's item, or before a session on the item the commits
+are of when that is open; otherwise on a new item, `unpushed-<commit>`, that the item in hand names
+in a comment. The commits of the very item about to start hold it: the loop takes the next. The
+branch is never deleted. Commits you made by hand in the loop's clone are moved with the others.
+
+Nothing is set aside when uncommitted changes are in files the move would change, or while an item
+the commits are of is claimed by another loop: before a session it then starts from what the clone
+has, and after one the loop stops with the commits left local. It stops too when git itself fails,
+or the question cannot be written.
 
 The item stays claimed until the session's commit is pushed (item finish-after-push). The tracker
 shows the stage a session set as soon as it sets it, but the work reaches the other loops' clones
 only with the push: an item finished sooner frees the items after it, and a loop that takes one up
 pulls a clone without the work it builds on. `tracker.py finish` leaves a claimed item alone, so
-neither the loop nor any other finishes it before then. When the push stops the loop the item stays
+neither the loop nor any other finishes it before then. One whose commits were set aside is let go
+of, held by the question about them. When the push stops the loop the item stays
 claimed, and the next start of the loop lets go of it - push the commit by hand first, as the loop's
 message says. A push that fails otherwise lets go of it as usual.
 

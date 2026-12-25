@@ -1,16 +1,23 @@
-"""A loop's clones kept in step with their upstream (items git-sync, merge-conflicts, clean-replay-unchecked): the pull before
-a session fast-forwards a clone that is only behind, leaves the owner's changes alone, and replays
-and pushes the commits an earlier push left local - a conflict in that replay given to `resolve`,
-and the loop stopped, the clone untouched, when it is not resolved. Driven in real git
-repositories, an upstream and two clones of it, all on this machine; and on a bare Run, as
-test_resume drives its, for the session the loop runs to resolve such a conflict."""
+"""A loop's clones kept in step with their upstream (items git-sync, merge-conflicts,
+clean-replay-unchecked, triage-before-dirty-tree-repair): the pull before a session fast-forwards a
+clone that is only behind, leaves the owner's changes alone, and replays and pushes the commits an
+earlier push left local; the push after one has the session settle a conflict; and what neither can
+push goes to a branch of its own and is asked about, the clone going on without it. Driven in real
+git repositories, an upstream and two clones of it, all on this machine; and on a bare Run, as
+test_resume drives its, for what the loop asks, and on which item."""
+import json
+import re
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from agentloop import sync
+from agentloop import commits, loop, sync
+from agentloop.aside import Asked
 
 from test_commits import git, make_repo
+from test_quick_add import DOC, served, shown, tool  # noqa: F401 - served is a fixture
 from test_resume import attempts, bare_run, done
 
 
@@ -48,9 +55,30 @@ def _upstream_file(upstream: Path, name: str) -> str:
     return git(upstream, "show", f"main:{name}")
 
 
-def _pull(mine: Path, tmp_path: Path, resolve, check=None):
+class Owner:
+    """The loop's part in setting commits aside, recorded: `keeps` why they must stay, `writes`
+    whether the question can be written."""
+
+    def __init__(self, keeps=None, writes=True):
+        self.asked = []
+        self.keeps, self.writes = keeps, writes
+
+    def aside(self):
+        return sync.Aside(lambda found: self.keeps, lambda found: self.asked.append(found) or self.writes)
+
+
+def _pull(mine, tmp_path: Path, owner=None):
     said = []
-    stopped = sync.pull([mine], tmp_path / "sync", resolve, check or _never, lambda text, colour=None: said.append(text))
+    repos = mine if isinstance(mine, list) else [mine]
+    owner = owner or Owner()
+    stopped = sync.pull(repos, tmp_path / "sync", owner.aside(), lambda text, colour=None: said.append(text))
+    return stopped, said
+
+
+def _push(mine: Path, tmp_path: Path, resolve, check=None, owner=None):
+    said = []
+    stopped = sync.push([mine], tmp_path / "sync", resolve, check or _never, (owner or Owner()).aside(),
+                        lambda text, colour=None: said.append(text))
     return stopped, said
 
 
@@ -61,7 +89,7 @@ def _never(conflict):
 def test_a_clone_only_behind_is_fast_forwarded(world, tmp_path):
     upstream, mine, theirs = world
     _commit(theirs, "theirs.txt", "theirs\n", "theirs", send=True)
-    stopped, said = _pull(mine, tmp_path, _never)
+    stopped, said = _pull(mine, tmp_path)
     assert stopped is None
     assert _head(mine) == _head(upstream, "main"), said
     assert any("pulled in mine" in line for line in said)
@@ -72,7 +100,7 @@ def test_the_owners_changes_in_a_file_the_pull_changes_are_left_alone(world, tmp
     _commit(theirs, "owner.txt", "theirs\n", "theirs", send=True)
     (mine / "owner.txt").write_text("the owner's work\n", encoding="utf-8", newline="\n")
     was = _head(mine)
-    stopped, said = _pull(mine, tmp_path, _never)
+    stopped, said = _pull(mine, tmp_path)
     assert stopped is None
     assert _head(mine) == was
     assert (mine / "owner.txt").read_text(encoding="utf-8") == "the owner's work\n"
@@ -83,8 +111,9 @@ def test_commits_left_local_are_replayed_and_pushed_before_the_session(world, tm
     upstream, mine, theirs = world
     _commit(mine, "mine.txt", "mine\n", "mine")
     _commit(theirs, "theirs.txt", "theirs\n", "theirs", send=True)
-    stopped, said = _pull(mine, tmp_path, _never)
-    assert stopped is None
+    owner = Owner()
+    stopped, said = _pull(mine, tmp_path, owner)
+    assert stopped is None and not owner.asked
     # The session starts from everyone's work, and the clone's own commit is upstream already.
     assert (mine / "theirs.txt").exists() and (mine / "mine.txt").exists()
     assert _head(mine) == _head(upstream, "main")
@@ -107,7 +136,7 @@ def test_a_conflict_is_resolved_then_pushed(world, tmp_path):
         (conflict.worktree / "README.md").write_text("one\ntheirs\nmine\nthree\n", encoding="utf-8", newline="\n")
         return None
 
-    stopped, _ = _pull(mine, tmp_path, resolve)
+    stopped, _ = _push(mine, tmp_path, resolve)
     assert stopped is None and len(given) == 1
     assert _head(mine) == _head(upstream, "main")
     assert _upstream_file(upstream, "README.md") == "one\ntheirs\nmine\nthree\n"
@@ -116,25 +145,127 @@ def test_a_conflict_is_resolved_then_pushed(world, tmp_path):
     assert (mine / "owner.txt").read_text(encoding="utf-8") == "the owner's work\n"
 
 
-def test_an_unresolved_conflict_stops_and_leaves_the_clone_as_it_was(world, tmp_path):
+def _branch(repo: Path, head: str) -> str:
+    return f"agentloop/unpushed-{head[:10]}"
+
+
+def _has(repo: Path, ref: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", ref], capture_output=True).returncode == 0
+
+
+def test_an_unresolved_conflict_is_set_aside_with_why(world, tmp_path):
     upstream, mine, theirs = world
-    _commit(mine, "README.md", "one\nmine\nthree\n", "mine")
-    _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
+    _diverged(mine, theirs)
     was, there = _head(mine), _head(upstream, "main")
-    stopped, _ = _pull(mine, tmp_path, lambda conflict: "not plain from the two sides")
-    assert isinstance(stopped, sync.Stopped)
-    assert stopped.repo == mine and stopped.files == ("README.md",) and stopped.why == "not plain from the two sides"
-    assert _head(mine) == was and _head(upstream, "main") == there
-    assert (mine / "README.md").read_text(encoding="utf-8") == "one\nmine\nthree\n"
+    owner = Owner()
+    stopped, _ = _push(mine, tmp_path, lambda conflict: "not plain from the two sides", owner=owner)
+    assert stopped is None
+    [found] = owner.asked
+    assert found.repo == mine and found.files == ("README.md",) and found.why == "not plain from the two sides"
+    assert found.commits == ((was[:7], "mine"),) and found.behind == 1 and found.pushed and not found.checked
+    assert _head(mine) == there == _head(upstream, "main")
+    assert _head(mine, found.branch) == _head(upstream, found.branch) == was
     assert not (tmp_path / "sync" / "mine").exists()
 
 
-def test_markers_left_in_a_resolution_stop_it(world, tmp_path):
+def test_markers_left_in_a_resolution_are_set_aside(world, tmp_path):
     upstream, mine, theirs = world
-    _commit(mine, "README.md", "one\nmine\nthree\n", "mine")
-    _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
-    stopped, _ = _pull(mine, tmp_path, lambda conflict: None)
-    assert isinstance(stopped, sync.Stopped) and "conflict markers" in stopped.why
+    _diverged(mine, theirs)
+    owner = Owner()
+    stopped, _ = _push(mine, tmp_path, lambda conflict: None, owner=owner)
+    assert stopped is None and "conflict markers" in owner.asked[0].why
+
+
+def test_before_a_session_a_conflict_is_set_aside_untried(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+    (mine / "owner.txt").write_text("the owner's work\n", encoding="utf-8", newline="\n")
+    was = _head(mine)
+    owner = Owner()
+    stopped, said = _pull(mine, tmp_path, owner)
+    assert stopped is None
+    [found] = owner.asked
+    assert found.why == "" and found.files == ("README.md",) and "mine" in found.commit
+    assert found.branch == _branch(mine, was) and _head(upstream, found.branch) == was
+    assert _head(mine) == _head(upstream, "main")
+    assert (mine / "README.md").read_text(encoding="utf-8") == "one\ntheirs\nthree\n"
+    # The owner's uncommitted work rides along untouched.
+    assert (mine / "owner.txt").read_text(encoding="utf-8") == "the owner's work\n"
+    assert any("1 commit set aside" in line for line in said)
+
+
+def test_changes_in_the_way_keep_the_commits_where_they_are(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+    (mine / "README.md").write_text("the owner's work\n", encoding="utf-8", newline="\n")
+    was = _head(mine)
+    owner = Owner()
+    stopped, said = _pull(mine, tmp_path, owner)
+    # Before a session it starts from what the clone has; after one the loop stops.
+    assert stopped is None and any("changes here are in files" in line for line in said)
+    stopped, _ = _push(mine, tmp_path, lambda conflict: "not plain", owner=owner)
+    assert isinstance(stopped, sync.Stopped) and stopped.why == "not plain"
+    assert _head(mine) == was and not owner.asked and not _has(mine, _branch(mine, was))
+    assert (mine / "README.md").read_text(encoding="utf-8") == "the owner's work\n"
+
+
+def test_commits_the_loop_says_to_keep_are_kept(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+    was = _head(mine)
+    owner = Owner(keeps="another loop is working on x")
+    stopped, said = _pull(mine, tmp_path, owner)
+    assert stopped is None and any("another loop is working on x" in line for line in said)
+    stopped, _ = _push(mine, tmp_path, lambda conflict: "not plain", owner=owner)
+    assert isinstance(stopped, sync.Stopped)
+    assert _head(mine) == was and not owner.asked and not _has(mine, _branch(mine, was))
+
+
+def test_a_question_that_cannot_be_written_stops_with_the_clone_as_it_was(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+    was = _head(mine)
+    stopped, _ = _pull(mine, tmp_path, Owner(writes=False))
+    assert isinstance(stopped, sync.Stopped) and "could not be written" in stopped.why
+    assert _head(mine) == was
+    # The next start finds the branch it made, and goes on from there.
+    owner = Owner()
+    stopped, _ = _pull(mine, tmp_path, owner)
+    assert stopped is None and len(owner.asked) == 1 and _head(mine) == _head(upstream, "main")
+
+
+def test_a_branch_that_cannot_be_pushed_is_kept_here_and_said_so(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+    was = _head(mine)
+    git(mine, "remote", "set-url", "--push", "origin", str(tmp_path / "nowhere.git"))
+    owner = Owner()
+    stopped, said = _pull(mine, tmp_path, owner)
+    assert stopped is None and not owner.asked[0].pushed
+    assert any("on this machine only" in line for line in said)
+    assert _head(mine, _branch(mine, was)) == was and _head(mine) == _head(upstream, "main")
+
+
+def test_a_commit_made_meanwhile_keeps_the_clone_where_it_is(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+    owner = Owner()
+    aside = sync.Aside(lambda found: _commit(mine, "meanwhile.txt", "x\n", "meanwhile"), owner.aside().ask)
+    said = []
+    stopped = sync.pull([mine], tmp_path / "sync", aside, lambda text, colour=None: said.append(text))
+    assert stopped is None and not owner.asked
+    assert git(mine, "log", "-1", "--format=%s").strip() == "meanwhile"
+
+
+def test_the_next_clone_is_pulled_after_one_is_set_aside(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+    other = _clone(upstream, tmp_path / "other")
+    git(other, "reset", "-q", "--hard", "HEAD~1")
+    owner = Owner()
+    stopped, _ = _pull([mine, other], tmp_path, owner)
+    assert stopped is None and len(owner.asked) == 1
+    assert _head(mine) == _head(other) == _head(upstream, "main")
 
 
 # The loop
@@ -157,50 +288,239 @@ def _diverged(mine, theirs):
     _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
 
 
-def test_the_loop_has_a_session_resolve_a_pulls_conflict_before_the_item(world, tmp_path, monkeypatch):
-    upstream, mine, theirs = world
-    _diverged(mine, theirs)
-    seen = {}
+# Item triage-before-dirty-tree-repair: what the loop asks about commits set aside, and where.
 
-    def merge(spec):
-        seen["claimed"] = set(run.claimed)
-        worktree = tmp_path / "run" / "loop" / "sync" / "mine"
-        (worktree / "README.md").write_text("one\ntheirs\nmine\nthree\n", encoding="utf-8", newline="\n")
-        return done("MERGED: kept both lines")
+class Tracker:
+    """tracker.py as the question reaches it: `items` by handle, changed as its commands would
+    change them, and each command kept with its text."""
 
+    def __init__(self, run, items, fails=()):
+        self.items, self.fails, self.wrote = items, fails, []
+        read = run.read_tracker
+        run.read_tracker = lambda *args: self.show(args[1]) if args[0] == "show" else read(*args)
+        run.tracker_for = self.write
+        run.tags = lambda: {"core": {}, "ui": {}}
+
+    def show(self, handle):
+        return dict(self.items[handle]) if handle in self.items else None
+
+    def write(self, item, command, handle, *args):
+        text = Path(args[-1][1:]).read_text(encoding="utf-8")
+        if command in self.fails:
+            return subprocess.CompletedProcess(args, 1, b"", b"no server")
+        self.wrote.append((command, handle, args[:-1], text))
+        if command in ("ask-unpushed", "file"):
+            shown = self.items.setdefault(handle, {"handle": handle})
+            shown.update(stage="planning", flags="asked", comments=[{"body": text}])
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+
+def _work(mine):
     def work(spec):
-        # The item's session starts from everyone's work, the conflict resolved.
-        assert (mine / "README.md").read_text(encoding="utf-8") == "one\ntheirs\nmine\nthree\n"
         (mine / "new.py").write_text("y = 1\n")
         return done()
-
-    run = _loop_run(tmp_path, monkeypatch, mine, [merge, work])
-    assert run._loop() == 0
-    first, second = run.specs
-    assert "Before work on item begins" in first.prompt and "do not work on item itself" in first.prompt
-    assert "README.md" in first.prompt and "MERGED:" in first.prompt and not first.resume
-    assert second.session_id != first.session_id and "Before work on" not in second.prompt
-    # Resolved before the item was claimed.
-    assert seen["claimed"] == set()
-    assert [(a["kind"], a["to"], a["session"]) for a in attempts(run)][0] == ("merge", "merged", first.session_id)
-    # The session's own commit went up after it, on top of the resolved one.
-    assert _head(mine) == _head(upstream, "main")
-    assert "new.py" in git(mine, "show", "--name-only", "--format=", "HEAD")
-    assert _upstream_file(upstream, "README.md") == "one\ntheirs\nmine\nthree\n"
+    return work
 
 
-def test_the_loop_stops_before_the_item_when_a_pulls_conflict_is_not_resolved(world, tmp_path, monkeypatch):
+def _ready(tmp_path, monkeypatch, mine, sessions, items=None, fails=()):
+    run = _loop_run(tmp_path, monkeypatch, mine, sessions)
+    return run, Tracker(run, {"item": dict(ITEM), **(items or {})}, fails)
+
+
+def _of(mine, theirs, *subjects):
+    """Commits of these subjects in mine, the last in conflict with one of theirs."""
+    for n, subject in enumerate(subjects[:-1]):
+        _commit(mine, f"{n}.txt", "x\n", subject)
+    _commit(mine, "README.md", "one\nmine\nthree\n", subjects[-1])
+    _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
+
+
+def test_commits_of_an_open_item_are_asked_about_on_it_and_the_work_begins(world, tmp_path, monkeypatch):
     upstream, mine, theirs = world
-    _diverged(mine, theirs)
+    _of(mine, theirs, "other: did a thing [opus high]")
     was = _head(mine)
-    run = _loop_run(tmp_path, monkeypatch, mine, [lambda spec: done("UNMERGED: both rewrote the same line")])
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], {"other": {"handle": "other", "stage": "ready"}})
+    assert run._loop() == 0
+    # One session, the item's own: nobody was asked to resolve anything.
+    [spec] = run.specs
+    assert "Build it as its plan says" in spec.prompt
+    [(command, handle, _, text)] = tracker.wrote
+    assert (command, handle) == ("ask-unpushed", "other")
+    assert _branch(mine, was) in text and "of this item" in text and "`README.md`" in text and "no tests were run" in text
+    assert was[:12] in text and "tracker.py ask" not in text
+    assert "new.py" in git(upstream, "ls-tree", "--name-only", "main")
+    assert _upstream_file(upstream, "README.md") == "one\ntheirs\nthree\n"
+
+
+@pytest.mark.parametrize("subjects,items,says", [
+    (["other: did it"], {"other": {"stage": "finished", "closed": True, "labels": "ui, retired"}}, ["of <#other>, closed"]),
+    (["other: did it"], {"other": {"stage": "planning", "flags": "asked"}}, ["of <#other>, open at planning"]),
+    (["other: did it"], {"other": {"stage": "testing", "flags": "review"}}, None),
+    (["other: did it", "third: too"], {"other": {"stage": "ready"}, "third": {"stage": "filed"}},
+     ["of <#other>, open at ready", "of <#third>, open at filed"]),
+    (["by hand"], {}, ["names no item"]),
+    (["far: did it"], {"side:far": {"stage": "ready"}}, ["of `side:far`, open at ready"]),
+])
+def test_other_commits_are_asked_about_on_an_item_of_their_own(world, tmp_path, monkeypatch, subjects, items, says):
+    upstream, mine, theirs = world
+    _of(mine, theirs, *subjects)
+    was = _head(mine)
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], items)
+    run.beside = lambda: ["side"]
+    assert run._loop() == 0 and len(run.specs) == 1
+    if says is None:
+        # At testing it takes the loop's question, as an agent's would be refused.
+        assert [w[:2] for w in tracker.wrote] == [("ask-unpushed", "other")]
+        return
+    (command, handle, args, text), (noted, on, _, note) = tracker.wrote
+    assert (command, handle) == ("file", f"unpushed-{was[:10]}") and args[-1] == "--ask"
+    assert ("--labels" in args) == ("labels" in items.get("other", {})) and "retired" not in " ".join(args)
+    assert all(line in text for line in says)
+    assert (noted, on) == ("note", "item") and f"<#{handle}>" in note and _branch(mine, was) in note
+
+
+def test_an_item_whose_own_commits_are_asked_about_is_not_begun(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    _of(mine, theirs, "item: planned it")
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [])
+    assert run._loop() == 0
+    assert not run.specs and not run.claimed
+    assert [w[:2] for w in tracker.wrote] == [("ask-unpushed", "item")]
+    assert "item waits for the answer, and is not begun" in "\n".join(run.lines)
+    assert _head(mine) == _head(upstream, "main")
+
+
+def test_commits_of_an_item_another_loop_is_at_are_left(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    _of(mine, theirs, "far: did it")
+    was = _head(mine)
+    # Its loop has committed in this shared clone, and is about to push.
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [lambda spec: done()], {"side:far": {"stage": "testing", "working": "true"}})
+    run.beside = lambda: ["side"]
+    run.push = lambda *args: True
+    assert run._loop() == 0
+    assert len(run.specs) == 1 and not tracker.wrote and _head(mine) == was
+    assert "another loop is working on side:far" in "\n".join(run.lines)
+
+
+def test_a_question_asked_by_a_start_that_was_cut_off_is_not_asked_again(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    _of(mine, theirs, "other: did it")
+    was = _head(mine)
+    asked = {"stage": "planning", "flags": "asked", "comments": [{"body": f"on {_branch(mine, was)}"}]}
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], {"other": asked})
+    assert run._loop() == 0
+    assert not tracker.wrote and len(run.specs) == 1 and _head(mine) == _head(upstream, "main")
+
+
+def test_the_loop_stops_before_the_item_when_the_question_cannot_be_written(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    _of(mine, theirs, "other: did it")
+    was = _head(mine)
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [], {"other": {"stage": "ready"}}, fails=("ask-unpushed",))
     assert run._loop() == 1
-    assert len(run.specs) == 1 and not run.claimed
-    assert _head(mine) == was
     text = "\n".join(run.lines)
-    assert "could not be pushed" in text and "item is not begun" in text and "README.md" in text
-    assert "both rewrote the same line" in text and run.specs[0].session_id in text
-    assert [(a["kind"], a["to"]) for a in attempts(run)] == [("merge", "unmerged: both rewrote the same line")]
+    assert "could not be written to the tracker" in text and "item is not begun" in text and "no server" in text
+    assert "start the loop again" in text and _head(mine) == was and not run.claimed
+
+
+def test_commits_a_session_cannot_push_are_asked_about_and_the_loop_goes_on(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+
+    def work(spec):
+        # Another loop pushes a change to the same line while this session works.
+        _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
+        (mine / "README.md").write_text("one\nmine\nthree\n", encoding="utf-8", newline="\n")
+        tracker.items["item"]["stage"] = "testing"
+        return done()
+
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [work, lambda spec: done("UNMERGED: both rewrote the same line")])
+    seen = _watched(run, upstream, mine)
+    assert run._loop() == 0
+    [(command, handle, _, text)] = tracker.wrote
+    assert (command, handle) == ("ask-unpushed", "item") and "both rewrote the same line" in text
+    # Let go of, and held by the question rather than by the claim.
+    assert not run.claimed and not run.kept and tracker.items["item"]["stage"] == "planning"
+    assert ("finish", True) not in seen
+    assert ("merge", "unmerged: both rewrote the same line") in [(a["kind"], a["to"]) for a in attempts(run)]
+    assert _head(mine) == _head(upstream, "main")
+
+
+def test_a_session_that_asked_itself_has_its_commits_asked_about_beside_it(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+
+    def work(spec):
+        _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
+        (mine / "README.md").write_text("one\nmine\nthree\n", encoding="utf-8", newline="\n")
+        tracker.items["item"].update(stage="planning", flags="asked", comments=[{"body": "Which?"}])
+        return done()
+
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [work, lambda spec: done("UNMERGED: no")])
+    assert run._loop() == 0
+    # No comment on the item: its own question has to stay the last there for a click to answer it.
+    assert [w[0] for w in tracker.wrote] == ["file"] and "After a session on <#item>" in tracker.wrote[0][3]
+
+
+def test_a_finish_as_the_question_says_is_committed_by_the_loop(world, tmp_path, monkeypatch):
+    """The commands the question gives the session that reads it, run as they are written, leave
+    the work where the loop's commit takes it."""
+    upstream, mine, theirs = world
+    _commit(mine, "added.bin", "\0\1\n", "other: adds a file")
+    _of(mine, theirs, "other: did it")
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], {"other": {"stage": "ready"}})
+    assert run._loop() == 0
+    git(theirs, "pull", "-q", "--ff-only")
+    [(_, _, _, text)] = tracker.wrote
+    before = commits.snapshot([theirs])
+    finish = next(line for line in text.splitlines() if line.startswith("- **Finish:**"))
+    for command in [c for c in re.findall(r"`(git [^`]+)`", finish) if not c.startswith("git add")]:
+        words = command.replace("<your scratch folder>", "SCRATCH").split()
+        subprocess.run([w.replace("SCRATCH", tmp_path.as_posix()) for w in words], cwd=theirs, capture_output=True)
+    assert "<<<<<<<" in (theirs / "README.md").read_text(encoding="utf-8")
+    assert not commits.commit_session(before, "other: again", [theirs]).ok
+    _write(theirs / "README.md", "one\ntheirs\nmine\nthree\n")
+    git(theirs, "add", "README.md")
+    made = commits.commit_session(before, "other: again", [theirs])
+    assert made.ok, made.said
+    assert set(git(theirs, "show", "--name-only", "--format=", "HEAD").split()) == {"README.md", "added.bin"}
+    assert not git(theirs, "status", "--porcelain")
+
+
+def test_the_question_is_written_on_a_server_and_answered_by_a_click(world, tmp_path, monkeypatch, served):
+    """The whole way with the real tracker.py: a session's commit at testing, a new item for a
+    closed one's commit, and the click that hands each back to the loop."""
+    upstream, mine, theirs = world
+    _of(mine, theirs, "button: did it")
+    was = _head(mine)
+    run = _loop_run(tmp_path, monkeypatch, mine, [])
+    run.tracker, run.tracker_env, run.scratch = DOC, dict(served.env), tmp_path
+    for name in ("read_tracker", "_tracker", "tracker_for"):
+        monkeypatch.setattr(run, name, getattr(loop.Run, name).__get__(run), raising=False)
+    run.tags = loop.Run.tags.__get__(run)
+    run._tags = None
+    asked = Asked(run, {"handle": "alpha"})
+    assert sync.pull([mine], tmp_path / "sync", asked.aside(), run.say) is None, run.lines
+    handle = f"unpushed-{was[:10]}"
+    item = shown(served, handle)
+    assert item["stage"] == "planning" and set(item["flags"].split(", ")) == {"auto", "asked"}
+    assert "of <#button>, closed" in item["comments"][-1]["body"] and not asked.on_item
+    assert f"<#{handle}>" in shown(served, "alpha")["comments"][-1]["body"]
+
+    assert tool(served, "move", "alpha", "testing", "--note", "Built.").returncode == 0
+    _commit(mine, "README.md", "one\nmine again\nthree\n", "alpha: did it")
+    _commit(theirs, "README.md", "one\ntheirs again\nthree\n", "theirs again", send=True)
+    after = Asked(run, {"handle": "alpha"}, session=True)
+    assert sync.push([mine], tmp_path / "sync", lambda conflict: "not plain", _never, after.aside(), run.say) is None, run.lines
+    item = shown(served, "alpha")
+    assert item["stage"] == "planning" and item["flags"] == "asked" and after.on_item
+    # Waiting on a click, then answered by one: the choice made and signed as the page signs it.
+    assert json.loads(tool(served, "answered").stdout) == {"lifted": []}
+    text = served.doc.read_text(encoding="utf-8")
+    chosen = re.sub(r"- \( \) (Finish it.*?)(\\n)", r"- (x) \1 <@owner>\2", text)
+    assert chosen.count("(x)") == 2
+    served.doc.write_text(chosen, encoding="utf-8")
+    time.sleep(0.3)
+    assert set(json.loads(tool(served, "answered").stdout)["lifted"]) == {"alpha", handle}
 
 
 # Item finish-after-push: the tracker shows the stage a session set at once, but its work reaches
@@ -247,18 +567,20 @@ def test_an_item_whose_push_stops_the_loop_stays_claimed(world, tmp_path, monkey
     upstream, mine, theirs = world
 
     def work(spec):
-        # Another loop pushes a change to the same line while this session works.
         _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
         (mine / "README.md").write_text("one\nmine\nthree\n", encoding="utf-8", newline="\n")
         return done()
 
-    run = _loop_run(tmp_path, monkeypatch, mine, [work, lambda spec: done("UNMERGED: both rewrote the same line")])
+    # The question cannot be written, so the commit can be neither pushed nor set aside.
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [work, lambda spec: done("UNMERGED: both rewrote the same line")],
+                          fails=("ask-unpushed",))
     seen = _watched(run, upstream, mine)
     assert run._loop() == 1
     assert run.claimed == run.kept == {"item"}
     assert not [what for what, _ in seen if what == "release"]
     assert ("finish", True) not in seen
-    assert "item stays claimed until this loop starts again" in "\n".join(run.lines)
+    text = "\n".join(run.lines)
+    assert "item stays claimed until this loop starts again" in text and "both rewrote the same line" in text
 
 
 # Item clean-replay-unchecked: a replay git finishes can still be broken, when the two sides
@@ -308,7 +630,7 @@ def test_a_clean_replay_of_a_file_both_sides_changed_is_checked_and_repaired(cod
         (combined.worktree / "cache.bin").write_text("left by a test run\n")
         return None
 
-    stopped, said = _pull(mine, tmp_path, _never, check)
+    stopped, said = _push(mine, tmp_path, _never, check)
     assert stopped is None and len(given) == 1
     assert _head(mine) == _head(upstream, "main"), said
     assert _upstream_file(upstream, "code.py") == MENDED
@@ -323,22 +645,23 @@ def test_a_check_that_repairs_nothing_adds_no_commit(coded, tmp_path):
     upstream, mine, theirs = coded
     _widened(mine)
     _called(theirs)
-    stopped, _ = _pull(mine, tmp_path, _never, lambda combined: None)
+    stopped, _ = _push(mine, tmp_path, _never, lambda combined: None)
     assert stopped is None
     assert _head(mine) == _head(upstream, "main")
     assert git(mine, "log", "-1", "--format=%s").strip() == "widens count"
 
 
-def test_a_failed_check_stops_and_leaves_the_clone_as_it_was(coded, tmp_path):
+def test_a_failed_check_is_set_aside_with_why(coded, tmp_path):
     upstream, mine, theirs = coded
     _widened(mine)
     _called(theirs)
     was, there = _head(mine), _head(upstream, "main")
-    stopped, _ = _pull(mine, tmp_path, _never, lambda combined: "the tests fail")
-    assert isinstance(stopped, sync.Stopped) and stopped.checked
-    assert stopped.files == ("code.py",) and stopped.why == "the tests fail"
-    assert _head(mine) == was and _head(upstream, "main") == there
-    assert not (tmp_path / "sync" / "mine").exists()
+    owner = Owner()
+    stopped, _ = _push(mine, tmp_path, _never, lambda combined: "the tests fail", owner)
+    assert stopped is None
+    [found] = owner.asked
+    assert found.checked and found.files == ("code.py",) and found.why == "the tests fail"
+    assert _head(mine) == _head(upstream, "main") == there and _head(upstream, found.branch) == was
 
 
 def test_the_same_change_on_both_sides_is_not_checked(coded, tmp_path):
@@ -347,7 +670,7 @@ def test_the_same_change_on_both_sides_is_not_checked(coded, tmp_path):
     _called(mine, send=False)
     _called(theirs)
     _commit(theirs, "theirs.txt", "theirs\n", "theirs", send=True)
-    stopped, _ = _pull(mine, tmp_path, _never)
+    stopped, _ = _pull(mine, tmp_path)
     assert stopped is None and _head(mine) == _head(upstream, "main")
 
 
@@ -358,7 +681,7 @@ def test_no_check_is_run_when_the_owners_changes_keep_the_clone_where_it_is(code
     _called(theirs)
     _write(mine / "owner.txt", "the owner's work\n")
     was = _head(mine)
-    stopped, said = _pull(mine, tmp_path, _never)
+    stopped, said = _pull(mine, tmp_path)
     assert stopped is None and _head(mine) == was
     assert (mine / "owner.txt").read_text(encoding="utf-8") == "the owner's work\n"
     assert any("not pushed" in line for line in said)
@@ -377,7 +700,7 @@ def test_a_commit_made_in_the_clone_during_a_check_is_kept(coded, tmp_path):
         _write(combined.worktree / "code.py", MENDED)
         return None
 
-    stopped, said = _pull(mine, tmp_path, _never, check)
+    stopped, said = _push(mine, tmp_path, _never, check)
     assert stopped is None and len(given) == 2
     assert any("replayed again" in line for line in said)
     assert _head(mine) == _head(upstream, "main")
@@ -397,7 +720,7 @@ def test_only_the_files_not_resolved_as_conflicts_are_checked(coded, tmp_path):
         _write(conflict.worktree / "README.md", "one\ntheirs\nmine\nthree\n")
         return None
 
-    stopped, _ = _pull(mine, tmp_path, resolve, lambda combined: given.append(combined.files))
+    stopped, _ = _push(mine, tmp_path, resolve, lambda combined: given.append(combined.files))
     assert stopped is None and given == [["code.py"]]
 
 
@@ -423,24 +746,12 @@ def test_the_loop_has_the_session_check_its_own_commits_replay(coded, tmp_path, 
     assert _upstream_file(upstream, "code.py") == MENDED and _head(mine) == _head(upstream, "main")
 
 
-def test_the_loop_checks_a_pulls_replay_before_the_item_and_stops_if_it_fails(coded, tmp_path, monkeypatch):
+def test_before_an_item_a_file_both_sides_changed_is_asked_about_unchecked(coded, tmp_path, monkeypatch):
     upstream, mine, theirs = coded
     _widened(mine)
     _called(theirs)
-    was, there = _head(mine), _head(upstream, "main")
-    claimed = []
-
-    def check(spec):
-        claimed.append(set(run.claimed))
-        return done("UNMERGED: the call needs a gap nobody chose")
-
-    run = _loop_run(tmp_path, monkeypatch, mine, [check])
-    assert run._loop() == 1
-    assert claimed == [set()] and not run.claimed and len(run.specs) == 1
-    prompt = run.specs[0].prompt
-    assert not run.specs[0].resume and "Before work on item begins" in prompt and "do not work on item itself" in prompt
-    assert _head(mine) == was and _head(upstream, "main") == there
-    text = "\n".join(run.lines)
-    assert "did not pass its check: the call needs a gap nobody chose" in text and "item is not begun" in text
-    assert "repair what the two sides broke together" in text and run.specs[0].session_id in text
-    assert [(a["kind"], a["to"]) for a in attempts(run)] == [("merge", "unchecked: the call needs a gap nobody chose")]
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)])
+    assert run._loop() == 0 and len(run.specs) == 1
+    text = tracker.wrote[0][3]
+    assert "both sides changed `code.py`" in text and "has to be checked first" in text
+    assert _upstream_file(upstream, "code.py") == CODE + "more = count('b')\n"

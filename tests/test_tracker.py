@@ -474,6 +474,27 @@ def _flagged_item(handle, stage, flags="", parent=""):
     return "        - {\n" + "\n".join(lines) + "\n        }\n"
 
 
+def test_the_loops_question_is_asked_at_testing_too(capsys):
+    # Item triage-before-dirty-tree-repair: a build is at testing by the time its push fails.
+    server = _with(_flagged_item("built", "testing", "review"), _flagged_item("idle", "ready"),
+                   _flagged_item("kept", "testing", "manual"), _flagged_item("waits", "planning", "asked"),
+                   _flagged_item("split", "parts"), _flagged_item("shelved", "later"))
+    t = tracker.Tracker(DOC, server)
+    for handle in ["built", "idle"]:
+        tracker.ask_unpushed(t, Namespace(handle=handle, question="Finish it?"))
+    assert server.sets == [(DOC, "project/Items/[built]/stage", {"String": "planning"}),
+                           (DOC, "project/Items/[built]/flags", {"String": "review, asked"}),
+                           (DOC, "project/Items/[idle]/stage", {"String": "planning"}),
+                           (DOC, "project/Items/[idle]/flags", {"String": "asked"})]
+    for handle in ["kept", "waits", "split", "shelved"]:
+        with pytest.raises(SystemExit, match="leave it"):
+            tracker.ask_unpushed(t, Namespace(handle=handle, question="Finish it?"))
+    # An agent's own question is still refused there.
+    with pytest.raises(SystemExit, match="is at testing"):
+        tracker.ask(t, Namespace(handle="built", question="Finish it?"))
+    assert len(server.appends) == 2
+
+
 def _finishing_server(version, flags):
     """The fixtures with a template of that version declaring those flags, and items at testing
     flagged every way that matters to finishing - and one with an open part."""

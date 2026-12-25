@@ -70,15 +70,15 @@ Differences from the script, each deliberate:
   hand, `--dry --item`, is not held to it. The script takes any item.
 - With the run setting `push` on, each session's clones are pulled before it and its commit pushed
   after it (item git-sync, sync.py); the script never pushes. A push whose replay conflicts resumes
-  the session with a prompt of its own, `merge`, and the loop stops if it is not resolved, saying
-  which repository and files, and what to do (item push-conflict). A pull that finds commits an
-  earlier push left local replays and pushes them before the session; a conflict there goes to a
-  session of its own on the item's model, `premerge`, before the item is claimed, and the loop
-  stops the same way if it is not resolved (item merge-conflicts). A replay without a conflict
-  whose two sides changed the same files is checked by the same sessions before it is pushed,
-  `recheck` and `precheck` (item clean-replay-unchecked). Each such
-  phase is a line of attempts.jsonl of kind `merge`, and no work record on the item. A commit's
-  hash in attempts.jsonl is the one it was made with, before any replay.
+  the session with a prompt of its own, `merge`, and one without a conflict whose two sides changed
+  the same files has the session check it, `recheck` (item clean-replay-unchecked). Each such phase
+  is a line of attempts.jsonl of kind `merge`, and no work record on the item. A commit's hash in
+  attempts.jsonl is the one it was made with, before any replay. A pull that finds commits an
+  earlier push left local replays and pushes them before the session (item merge-conflicts).
+  Commits the session could not settle, and before a session any that conflict or need a check, are
+  set aside on a branch and asked about in the tracker, and the loop goes on (item
+  triage-before-dirty-tree-repair, aside.py). Only a fault - of git's, or a question that could
+  not be written - stops it, saying which repository and what to do (item push-conflict).
 - A run has no limit on its items, and the queue none on the items flagged asked (item no-limits):
   it works until nothing on the tracker can be worked, or something else ends it. The script stops
   after `-MaxIterations` items, and on ten items flagged asked.
@@ -181,6 +181,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, engine, session, setup, sync, tools, usage, voice, watch
+from agentloop.aside import Asked
 
 # The pause between clean iterations, in seconds.
 COOLDOWN = 5
@@ -1002,6 +1003,13 @@ class Run:
     def _tracker(self, *args: str) -> subprocess.CompletedProcess:
         return _run_tracker(self.tracker, self.tracker_env, *args)
 
+    def tracker_for(self, handle: str, *args: str) -> subprocess.CompletedProcess:
+        """tracker.py for what the loop writes of its own accord while it has an item in hand: signed
+        as a loop's, which a question has to be for a click to answer it, and what it files is that
+        item's owner's, flagged auto."""
+        return _run_tracker(self.tracker, {**self.tracker_env, "AGENT_AUTHOR": "agentloop", "AGENTIC_LOOP": "1",
+                                           "OVERSEER_ITEM": f"{Path(self.tracker).stem}:{handle}"}, *args)
+
     def read_tracker(self, *args: str) -> dict | None:
         """Asks tracker.py, which answers in one line of JSON; None if it refused (`Read-Tracker`)."""
         done = self._tracker(*args)
@@ -1221,12 +1229,8 @@ class Run:
         h = item["handle"]
         if kind == "merge":
             return self.merge_prompt(h)
-        if kind == "premerge":
-            return self.premerge_prompt(h)
         if kind == "recheck":
             return self.recheck_prompt(h)
-        if kind == "precheck":
-            return self.precheck_prompt(h)
         if kind == "resume":
             return self.resume_prompt(h)
         if from_:
@@ -1331,22 +1335,9 @@ class Run:
             + self.conflict_paragraph(c)
         )
 
-    def premerge_prompt(self, h: str) -> str:
-        """What a session is told when, before the work on an item, replaying the commits an earlier
-        push left local conflicts with what was pushed since (item merge-conflicts). The script has
-        no such prompt: it never pulls."""
-        c = self.conflict
-        return (
-            f"Before work on {h} begins, in the tracker {self.tracker}, the repositories are brought up to date: "
-            f"{_slashes(c.repo)} has commits an earlier push left local, {c.upstream} has moved on since, and replaying them onto it conflicts. "
-            f"This session is only to resolve that conflict: do not work on {h} itself - that comes after, once the commits are pushed. "
-            + self.conflict_paragraph(c)
-        )
-
     @staticmethod
     def conflict_paragraph(c: sync.Conflict) -> str:
-        """Where a replay stopped at a conflict, and how a session is to resolve it - after the
-        session that made the commit, or before one."""
+        """Where a replay stopped at a conflict, and how the session is to resolve it."""
         files = ", ".join(c.files)
         return (
             f"The replay is stopped in a worktree of its own, {_slashes(c.worktree)}, of the repository {_slashes(c.repo)}, at the commit {c.commit}; "
@@ -1355,8 +1346,8 @@ class Run:
             "If a check fails after your resolution, leave it as it is and answer UNMERGED, saying which check failed: the loop does not push what fails. "
             f"Change nothing in {_slashes(c.repo)} itself, and run no git command that changes anything - no add, commit, rebase, cherry-pick, checkout or reset: "
             "the loop stages your resolution, goes on with the replay and pushes it once you are done. "
-            "If the resolution is not plain from the two sides, leave the files as they are, and say why in a comment on the item - "
-            "any open item takes one, whatever its stage - and in the line below: the loop stops, and shows it to the owner. "
+            "If the resolution is not plain from the two sides, leave the files as they are, and say why in the line below: "
+            "the loop then sets the commits aside on a branch, and asks the owner about them with your reason. "
             "End your reply with a line 'MERGED: <how you resolved it>' once it is resolved, or 'UNMERGED: <why>' if you left it."
         )
 
@@ -1370,21 +1361,9 @@ class Run:
             + self.combined_paragraph(c)
         )
 
-    def precheck_prompt(self, h: str) -> str:
-        """The same before the work on an item, for the commits an earlier push left local."""
-        c = self.combined
-        return (
-            f"Before work on {h} begins, in the tracker {self.tracker}, the repositories are brought up to date: "
-            f"{_slashes(c.repo)} has commits an earlier push left local, and {c.upstream} has moved on since. They were replayed onto it with no conflict left, "
-            "but both sides changed the same files, and nobody has run the two together. "
-            f"This session is only to check the result before the loop pushes it: do not work on {h} itself - that comes after. "
-            + self.combined_paragraph(c)
-        )
-
     @staticmethod
     def combined_paragraph(c: sync.Combined) -> str:
-        """Where a finished replay is, and how a session is to check it - after the session that made
-        the commit, or before one."""
+        """Where a finished replay is, and how the session is to check it."""
         worktree = _slashes(c.worktree)
         return (
             f"The result is in a worktree of its own, {worktree}, of the repository {_slashes(c.repo)}; the files both sides changed are: {', '.join(c.files)}. "
@@ -1395,8 +1374,8 @@ class Run:
             "Only changes to files git already tracks are kept: undo by editing whatever a check changed in them, and if the repair needs a new file, answer UNMERGED. "
             f"Change nothing in {_slashes(c.repo)} itself, and run no git command that changes anything - no add, commit, rebase, cherry-pick, checkout or reset: "
             "the loop commits your repair and pushes once you are done. "
-            "If the repair is not plain, or a check still fails because of the combination, say why in a comment on the item - "
-            "any open item takes one, whatever its stage - and in the line below: the loop stops, and shows it to the owner. "
+            "If the repair is not plain, or a check still fails because of the combination, say why in the line below: "
+            "the loop then sets the commits aside on a branch, and asks the owner about them with your reason. "
             "End your reply with a line 'MERGED: <what you checked, and repaired if anything>' when the result can be pushed, or 'UNMERGED: <why>' when it cannot."
         )
 
@@ -1687,10 +1666,10 @@ class Run:
                          resume: bool, from_: str | None, resumed: Resume | None = None) -> bool:
         """Runs one session's work on an item, records it, and commits what it changed
         (`Complete-Session`). False when the loop has to stop: the session failed, a commit did, or
-        the agent found nothing on the project can be worked, or a conflict replaying commits
-        onto their upstream - before the session or after it - was not resolved. `resumed` is the cut-off session it takes up again (item smart-resume): its
-        commit is reckoned from the snapshot taken before that one, so that what it changed is
-        committed as the session's own."""
+        the agent found nothing on the project can be worked, or commits could be neither pushed
+        nor set aside - before the session or after it. `resumed` is the cut-off session it takes
+        up again (item smart-resume): its commit is reckoned from the snapshot taken before that
+        one, so that what it changed is committed as the session's own."""
         self.commits = []
         self.went_on_from = from_
         self.suggested = None
@@ -1700,7 +1679,7 @@ class Run:
         # it on the item too, as the agent at work.
         author = signature(called(route), route)
         # The session's variables: that author, and where an item it files into another project
-        # came from. Set before the pull, whose conflict a session of its own may resolve.
+        # came from.
         self.variables = session.session_variables(
             author=author, scratch=self.scratch, tracker=self.tracker,
             item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
@@ -1708,8 +1687,15 @@ class Run:
         )
         # Pulled before the snapshot, so that what the pull brings is not taken for the session's,
         # and before the claim, so that a pull that stops the loop leaves nothing claimed.
-        if self._s("push") and not self.pull(item, route):
-            return False
+        if self._s("push"):
+            asked = Asked(self, item, own=resumed is None)
+            if not self.pull(item, asked):
+                return False
+            if asked.on_item:
+                # The commits set aside were this item's, and the question about them holds it.
+                self.taken = item["handle"]
+                self.say(f"  {item['handle']} waits for the answer, and is not begun.", "DarkYellow")
+                return True
         before = resumed.before if resumed is not None else commits.snapshot(self.repos)
         # Claimed once the snapshot is taken, and let go of once the session's work is committed
         # and pushed (`settle_session`).
@@ -1824,10 +1810,13 @@ class Run:
     def push(self, item: dict, route: dict, session_id: str) -> bool:
         """The session's commit pushed, with the session resumed to resolve a conflict in the
         replay (item git-sync), or to check one that changed the same files as the upstream (item
-        clean-replay-unchecked). False when the loop has to stop."""
+        clean-replay-unchecked). What it could not settle is set aside, and asked about on the item
+        (item triage-before-dirty-tree-repair): held by the question, the item is not finished,
+        and the ones after it wait. False when the loop has to stop."""
         resolve = lambda conflict: self.resolve_conflict(conflict, item, route, session_id)  # noqa: E731
         check = lambda combined: self.check_combined(combined, item, route, session_id)  # noqa: E731
-        stopped = sync.push(self.repos, self.worktrees, resolve, check, self.say, tries=self._s("pushTries"))
+        asked = Asked(self, item, session=True)
+        stopped = sync.push(self.repos, self.worktrees, resolve, check, asked.aside(), self.say, tries=self._s("pushTries"))
         if stopped is None:
             return True
         # The commit is local: the item stays claimed, so that no loop finishes it and frees the
@@ -1843,38 +1832,15 @@ class Run:
         self.say(f"  {self.resume_command(session_id)}", "Yellow")
         return False
 
-    def pull(self, item: dict, route: dict) -> bool:
-        """The clones brought up to their upstreams before a session on an item, a conflict
-        replaying a clone's unpushed commits resolved by a session of its own on the item's model
-        (item merge-conflicts). False when the loop has to stop, before the item is claimed."""
-        # One session for every conflict and check of this pull: begun at the first, resumed at the next.
-        merger: list[str] = []
-
-        def begun() -> bool:
-            if merger:
-                return True
-            merger.append(str(uuid.uuid4()))
-            return False
-
-        def resolve(conflict: sync.Conflict) -> str | None:
-            resume = begun()
-            return self.resolve_conflict(conflict, item, route, merger[0], kind="premerge", resume=resume)
-
-        def check(combined: sync.Combined) -> str | None:
-            resume = begun()
-            return self.check_combined(combined, item, route, merger[0], kind="precheck", resume=resume)
-
-        stopped = sync.pull(self.repos, self.worktrees, resolve, check, self.say, tries=self._s("pushTries"))
+    def pull(self, item: dict, asked: Asked) -> bool:
+        """The clones brought up to their upstreams before a session on an item (item
+        merge-conflicts), unpushed commits that conflict or need a check set aside and asked about
+        by `asked`. False when the loop has to stop, before the item is claimed."""
+        stopped = sync.pull(self.repos, self.worktrees, asked.aside(), self.say, tries=self._s("pushTries"))
         if stopped is None:
             return True
-        if self.killed:
-            remove(self.kill_file)
-            self.say(f"Stopped at once, as asked, while the commits not yet pushed were replayed before {item['handle']}: they are left local.", "Yellow")
-        else:
-            for line in self.stopped_lines(stopped, item["handle"], before=True):
-                self.say(line, "Red")
-        if merger:
-            self.say(f"  {self.resume_command(merger[0])}", "Yellow")
+        for line in self.stopped_lines(stopped, item["handle"], before=True):
+            self.say(line, "Red")
         return False
 
     @staticmethod
@@ -1885,18 +1851,18 @@ class Run:
         repo = _slashes(stopped.repo)
         if stopped.checked:
             files = ", ".join(stopped.files)
-            what = f"its commits were replayed onto {stopped.upstream} with no conflict left, but both sides changed {files}, and the result did not pass its check: {stopped.why}."
+            what = f"its commits were replayed onto {stopped.upstream} with no conflict left, but both sides changed {files}{': ' if before else ', and the result did not pass its check: '}{stopped.why}."
         elif stopped.files:
             files = ", ".join(stopped.files)
-            what = f"replaying {stopped.commit} onto {stopped.upstream} conflicts in {files}, and it was not resolved: {stopped.why}."
+            what = f"replaying {stopped.commit} onto {stopped.upstream} conflicts in {files}{': ' if before else ', and it was not resolved: '}{stopped.why}."
             fix = f"resolve {files}"
         else:
             what = f"replaying its commits onto {stopped.upstream} could not be finished: {stopped.why}."
             fix = "resolve what it stops at"
         if before:
             left = f"The commits are left local, and {handle} is not begun."
-            # A replay that failed with no conflict had no session to carry on.
-            carry = " Or carry the session that tried to resolve it on with:" if stopped.files else " Then start the loop again."
+            # No session has tried it, so there is none to carry on.
+            carry = " Then start the loop again."
         else:
             left = f"The commit is left local, and {handle} where the session left it."
             carry = " Or carry the session on with:"
@@ -1912,32 +1878,28 @@ class Run:
             f"git add the files and git rebase --continue, then git push.{carry}",
         ]
 
-    def resolve_conflict(self, conflict: sync.Conflict, item: dict, route: dict, session_id: str,
-                         kind: str = "merge", resume: bool = True) -> str | None:
-        """A session resolving the conflict replaying a commit: None once it did, or why not. After
-        a session (`merge`), the session that made the commit, resumed; before one (`premerge`,
-        item merge-conflicts), a session of its own on the item's model."""
+    def resolve_conflict(self, conflict: sync.Conflict, item: dict, route: dict, session_id: str) -> str | None:
+        """The session that made a commit, resumed to resolve the conflict replaying it: None once
+        it did, or why not."""
         self.say(f"  {conflict.repo.name}: replaying {conflict.commit} onto {conflict.upstream} conflicts in {', '.join(conflict.files)}; the session resolves it.", "Yellow")
         self.conflict = conflict
         try:
-            return self.merge_phase(kind, item, route, session_id, resume, "merged", "unmerged")
+            return self.merge_phase("merge", item, route, session_id, "merged", "unmerged")
         finally:
             self.conflict = None
 
-    def check_combined(self, combined: sync.Combined, item: dict, route: dict, session_id: str,
-                       kind: str = "recheck", resume: bool = True) -> str | None:
-        """A session checking a replay that git finished, both sides of which changed the same files
-        (item clean-replay-unchecked): None when it can be pushed, or why not. After a session
-        (`recheck`), the session that made the commit, resumed; before one (`precheck`), the
-        pull's own."""
+    def check_combined(self, combined: sync.Combined, item: dict, route: dict, session_id: str) -> str | None:
+        """The session that made a commit, resumed to check its replay, which git finished but both
+        sides of which changed the same files (item clean-replay-unchecked): None when it can be
+        pushed, or why not."""
         self.say(f"  {combined.repo.name}: replayed onto {combined.upstream} with no conflict left, but both sides changed {', '.join(combined.files)}; the session checks the result.", "Yellow")
         self.combined = combined
         try:
-            return self.merge_phase(kind, item, route, session_id, resume, "checked", "unchecked")
+            return self.merge_phase("recheck", item, route, session_id, "checked", "unchecked")
         finally:
             self.combined = None
 
-    def merge_phase(self, kind: str, item: dict, route: dict, session_id: str, resume: bool,
+    def merge_phase(self, kind: str, item: dict, route: dict, session_id: str,
                     passed: str, refused: str) -> str | None:
         """A session's turn on a replay, and its answer: None when it said MERGED and left the clones
         alone, or why not. `passed` and `refused` are what its line of attempts.jsonl says."""
@@ -1945,7 +1907,7 @@ class Run:
         self.last_shown = None
         before = {repo: commits.changed(repo) for repo in self.repos}
         made = self.commits
-        final = self.run_phase(kind, item, route, session_id, resume, None)
+        final = self.run_phase(kind, item, route, session_id, True, None)
         killed = self.killed or self._killed()
         failed = not final or bool(final.get("is_error"))
         lines = session.parse_final(str(final.get("result") or "") if final else "")

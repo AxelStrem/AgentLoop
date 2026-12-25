@@ -10,9 +10,10 @@ several machines work one project from one branch:
   uncommitted changes along, and refuses - changing nothing - when one of them is in a file the
   pull would change; the clone is then left as it is, and said so: the owner's work in progress is
   no agent's to touch. A clone that has commits of its own its upstream has not - an earlier push
-  left them local - is replayed onto it and pushed there and then, as after a session (item
-  merge-conflicts): otherwise the session would start without everyone else's work, and the
-  conflict would only show at its push.
+  left them local - is replayed onto it and pushed there and then (item merge-conflicts):
+  otherwise the session would start without everyone else's work, and the conflict would only show
+  at its push. Only a replay that needs nobody is: one that conflicts, or would have to be checked,
+  is set aside instead, below.
 - After the session's commit, `push` fetches again, replays the clone's own commits onto the
   upstream when it has moved on, and pushes, never with --force. A push refused because another
   loop pushed first is fetched and replayed again, `pushTries` times in all.
@@ -23,20 +24,31 @@ runs in a worktree of its own, detached, under the loop's folder, and the clone 
 result with `git reset --keep`, which changes only the files that differ between the two commits,
 and refuses, changing nothing, if one of them has local changes.
 
-A replay that conflicts is handed to `resolve`: after a session, the loop resumes the session that
-made the commit; before one, it runs a session of its own on the item's model. It resolves the
-files in the worktree and says MERGED, or leaves them and says UNMERGED. The replay goes on only
-when it said MERGED and no conflict markers are left; otherwise it is aborted, the commit is left
-local, and the loop stops: `push` and `pull` return a `Stopped` that says which clone, which files
-and why, and the loop tells the owner what to do (item push-conflict).
+A replay after a session that conflicts is handed to `resolve`: the loop resumes the session that
+made the commit. It resolves the files in the worktree and says MERGED, or leaves them and says
+UNMERGED. The replay goes on only when it said MERGED and no conflict markers are left.
 
 A replay that git finished can still be broken: one side adds a call of a function, the other gives
 it an argument more, on lines far apart. So when both sides changed a file in common, other than
 the conflicted ones a session has just resolved, the result is handed to `check` before the clone
-is moved to it (item clean-replay-unchecked): the same sessions as a conflict's run the project's
-checks in the worktree and repair what the combination broke. A repair is committed on top, and
-never amended into the last commit, which may be the owner's. A check that fails stops the loop as
-an unresolved conflict does. A replay with no file in common is pushed unchecked.
+is moved to it (item clean-replay-unchecked): the same session as a conflict's runs the project's
+checks in the worktree and repairs what the combination broke. A repair is committed on top, and
+never amended into the last commit, which may be the owner's. A replay with no file in common is
+pushed unchecked.
+
+Commits whose replay needs a person are set aside, and the loop goes on (item
+triage-before-dirty-tree-repair, `_set_aside`): those a session could not resolve or make pass
+their check, and, before a session, any that conflict or would need a check - nobody is asked to
+resolve those, since what to do with them is asked first. The clone's commits go to a branch of
+their own, pushed for every machine to reach, the loop asks about it in the tracker, and the clone
+is moved to its upstream without them. In that order: whatever fails, the commits are still in the
+clone or on the branch. The loop may say they are not to be moved (`Aside.keep`), and they are not
+when local changes are in files the move would change; before a session it then starts from what
+the clone has, and after one the loop stops.
+
+A `Stopped` stops the loop: git itself failed, the question could not be asked, or commits that a
+session could not push may not be set aside. The loop tells the owner what to do (item
+push-conflict).
 
 The clone is moved only while it is still at the commit that was replayed: one made in it
 meanwhile, by the owner or another loop, would otherwise drop off the branch. It is replayed again.
@@ -56,7 +68,7 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -130,7 +142,8 @@ class Stopped:
     replayed onto, why it stopped, and - when it stopped at a conflict - the commit that
     conflicted and the files left conflicted, for the loop to tell the owner what to do. With
     `checked` it stopped at the check of a finished replay, and the files are those both sides
-    changed."""
+    changed. `unsettled` when git did its part and it is the commits that need somebody: they can
+    be set aside, where a fault of git's or the machine's cannot."""
 
     repo: Path
     upstream: Upstream
@@ -138,6 +151,38 @@ class Stopped:
     commit: str = ""
     files: tuple[str, ...] = ()
     checked: bool = False
+    unsettled: bool = False
+
+
+@dataclass(frozen=True)
+class Unpushed:
+    """A clone's commits to be set aside, for the loop to ask about: the clone, its upstream and
+    how many commits that has moved on by, where the two parted (`base`) and the clone's last
+    commit (`head`), the commits between, oldest first, each its short hash and subject, the
+    branch they go to and whether it could be pushed, and why they could not be, as `Stopped`
+    says it - `why` empty when nobody has tried to settle it."""
+
+    repo: Path
+    upstream: Upstream
+    behind: int
+    base: str
+    head: str
+    commits: tuple[tuple[str, str], ...]
+    branch: str
+    pushed: bool
+    commit: str
+    files: tuple[str, ...]
+    checked: bool
+    why: str
+
+
+@dataclass(frozen=True)
+class Aside:
+    """The loop's part in setting commits aside: `keep` says why they must stay in the clone, or
+    None; `ask` asks the owner about them, and is False when the question could not be written."""
+
+    keep: Callable[[Unpushed], "str | None"]
+    ask: Callable[[Unpushed], bool]
 
 
 def _env() -> dict[str, str]:
@@ -205,12 +250,12 @@ def _plural(n: int, word: str) -> str:
 
 # Before a session
 
-def pull(repos: list[Path], worktrees: Path, resolve: Resolve, check: Check, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
+def pull(repos: list[Path], worktrees: Path, aside: Aside, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
     """Each clone brought up to its upstream: fast-forwarded when it is only behind it, and its own
-    commits replayed onto it and pushed when both have moved on. None when the session can start -
-    a clone that cannot be fetched or fast-forwarded is said so, and the session starts from what
-    it has; what stopped it when a replay's conflict was not resolved, or a replay or its check
-    failed."""
+    commits replayed onto it and pushed when both have moved on - or set aside when that needs
+    anybody. None when the session can start - a clone that cannot be fetched or moved is said so,
+    and the session starts from what it has; what stopped it when git failed, or the question about
+    commits set aside could not be asked."""
     for repo in repos:
         up = upstream(repo)
         if up is None:
@@ -222,10 +267,10 @@ def pull(repos: list[Path], worktrees: Path, resolve: Resolve, check: Check, say
         if not behind:
             continue
         if ahead:
-            # An earlier push left these local. Replayed and pushed now, so that the session starts
-            # from everyone's work, with any conflict resolved before it rather than at its push.
+            # An earlier push left these local. Replayed and pushed now, or set aside, so that the
+            # session starts from everyone's work and meets no conflict of theirs at its push.
             say(f"  {repo.name}: has {_plural(ahead, 'commit')} {up} has not, and {up} {_plural(behind, 'commit')} it has not; they are replayed onto it before the session.", "DarkYellow")
-            stopped = _push_one(repo, up, worktrees / repo.name, resolve, check, say, max(1, tries), lock)
+            stopped = _push_one(repo, up, worktrees / repo.name, None, None, aside, say, max(1, tries), lock)
             if stopped is not None:
                 return stopped
             continue
@@ -240,23 +285,25 @@ def pull(repos: list[Path], worktrees: Path, resolve: Resolve, check: Check, say
 
 # After a session
 
-def push(repos: list[Path], worktrees: Path, resolve: Resolve, check: Check, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
+def push(repos: list[Path], worktrees: Path, resolve: Resolve, check: Check, aside: Aside, say: Say, *, tries: int = 3, lock: Path | None = None) -> Stopped | None:
     """Each clone's commits pushed to its upstream, replayed onto it first when it has moved on.
-    None when the loop can go on; what stopped it when it has to stop: a replay's conflict was
-    not resolved, or a replay or its check failed.
+    None when the loop can go on - a replay whose conflict was not resolved, or whose check failed,
+    is set aside and the next clone pushed; what stopped it when git failed, or the commits could
+    not be set aside.
     A push that fails otherwise - the remote out of reach, or moving on `tries` times - leaves
     the commits local, said so, and the next session's push carries them."""
     for repo in repos:
         up = upstream(repo)
         if up is None:
             continue
-        stopped = _push_one(repo, up, worktrees / repo.name, resolve, check, say, max(1, tries), lock)
+        stopped = _push_one(repo, up, worktrees / repo.name, resolve, check, aside, say, max(1, tries), lock)
         if stopped is not None:
             return stopped
     return None
 
 
-def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, check: Check, say: Say, tries: int, lock: Path | None) -> Stopped | None:
+def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve | None, check: Check | None, aside: Aside, say: Say,
+              tries: int, lock: Path | None) -> Stopped | None:
     for _ in range(tries):
         if not _fetched(repo, up, say):
             say(f"  {repo.name}: could not fetch from {up.remote}; not pushed - the commits are left local, for a later session's push.", "DarkYellow")
@@ -268,7 +315,7 @@ def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, check:
             head = _out(_git(repo, "rev-parse", "--verify", "HEAD"))
             replayed = replay(repo, up, head, worktree, resolve, check, say)
             if isinstance(replayed, Stopped):
-                return replayed
+                return _set_aside(replayed, head, behind, aside, say, lock) if replayed.unsettled else replayed
             moved = None
             if replayed is not None:
                 with commits.commit_lock(lock):
@@ -300,11 +347,12 @@ def _push_one(repo: Path, up: Upstream, worktree: Path, resolve: Resolve, check:
     return None
 
 
-def replay(repo: Path, up: Upstream, head: str, worktree: Path, resolve: Resolve, check: Check, say: Say) -> str | Stopped | None:
+def replay(repo: Path, up: Upstream, head: str, worktree: Path, resolve: Resolve | None, check: Check | None, say: Say) -> str | Stopped | None:
     """The clone's commits, up to `head`, replayed onto its upstream in a worktree of their own, and
     checked there when both sides changed the same files: the commit the replay ends at, or why it
     could not be finished, said too. None when it needs a check, but local changes in the clone
-    would keep it from being moved to the result."""
+    would keep it from being moved to the result. With no `resolve` and `check`, a conflict and a
+    result to check end it there and then: nobody is to be asked to settle them."""
     onto = _out(_git(repo, "rev-parse", "--verify", "@{u}"))
     discard(repo, worktree)
     worktree.parent.mkdir(parents=True, exist_ok=True)
@@ -332,18 +380,21 @@ def replay(repo: Path, up: Upstream, head: str, worktree: Path, resolve: Resolve
                 return Stopped(repo, up, f"the replay stopped (git exit {done.returncode})")
             rounds += 1
             if rounds > MAX_ROUNDS:
-                say(f"  {repo.name}: the replay onto {up} stopped at a conflict {MAX_ROUNDS} times. The commits are left local.", "Red")
-                return Stopped(repo, up, f"the replay stopped at a conflict {MAX_ROUNDS} times")
+                say(f"  {repo.name}: the replay onto {up} stopped at a conflict {MAX_ROUNDS} times.", "Red")
+                return Stopped(repo, up, f"the replay stopped at a conflict {MAX_ROUNDS} times", unsettled=True)
             commit = _out(_git(worktree, "log", "-1", "--format=%h %s", "REBASE_HEAD"))
+            if resolve is None:
+                say(f"  {repo.name}: replaying {commit} onto {up} conflicts in {', '.join(files)}.", "Yellow")
+                return Stopped(repo, up, "", commit, tuple(files), unsettled=True)
             conflict = Conflict(repo, worktree, up, commit, files)
             why = resolve(conflict)
             if why is not None:
-                say(f"  {repo.name}: the conflict replaying {commit} onto {up} was not resolved: {why}. The commits are left local.", "Red")
-                return Stopped(repo, up, why, commit, tuple(files))
+                say(f"  {repo.name}: the conflict replaying {commit} onto {up} was not resolved: {why}.", "Red")
+                return Stopped(repo, up, why, commit, tuple(files), unsettled=True)
             left = [name for name in files if _has_markers(worktree / name)]
             if left:
-                say(f"  {repo.name}: conflict markers are left in {', '.join(left)}. The commits are left local.", "Red")
-                return Stopped(repo, up, f"conflict markers are left in {', '.join(left)}", commit, tuple(files))
+                say(f"  {repo.name}: conflict markers are left in {', '.join(left)}.", "Red")
+                return Stopped(repo, up, f"conflict markers are left in {', '.join(left)}", commit, tuple(files), unsettled=True)
             resolved.update(files)
             _git(worktree, "add", "-A")
             done = _git(worktree, "-c", "core.editor=true", "rebase", "--continue")
@@ -361,6 +412,9 @@ def replay(repo: Path, up: Upstream, head: str, worktree: Path, resolve: Resolve
             # Not worth a session: the clone could not be moved to what it checked, and the next
             # push would have to have it checked again.
             return None
+        if check is None:
+            say(f"  {repo.name}: replayed onto {up} with no conflict, but both sides changed {', '.join(shared)}, and nobody has run the two together.", "Yellow")
+            return Stopped(repo, up, "", files=tuple(shared), checked=True, unsettled=True)
         return _checked(Combined(repo, worktree, up, shared, base, onto, result), check, say)
     finally:
         discard(repo, worktree)
@@ -387,8 +441,8 @@ def _checked(combined: Combined, check: Check, say: Say) -> str | Stopped:
     repo, worktree, up = combined.repo, combined.worktree, combined.upstream
 
     def stop(why: str) -> Stopped:
-        say(f"  {repo.name}: the commits replayed onto {up} did not pass their check: {why}. The commits are left local.", "Red")
-        return Stopped(repo, up, why, files=tuple(combined.files), checked=True)
+        say(f"  {repo.name}: the commits replayed onto {up} did not pass their check: {why}.", "Red")
+        return Stopped(repo, up, why, files=tuple(combined.files), checked=True, unsettled=True)
 
     why = check(combined)
     if why is not None:
@@ -410,6 +464,55 @@ def _checked(combined: Combined, check: Check, say: Say) -> str | Stopped:
         return stop(f"the repair could not be committed (git exit {done.returncode})")
     say(f"  repaired in {repo.name}: {', '.join(repaired)}", "DarkGreen")
     return _out(_git(worktree, "rev-parse", "--verify", "HEAD")) or stop("the repair ended at no commit")
+
+
+def _set_aside(stopped: Stopped, head: str, behind: int, aside: Aside, say: Say, lock: Path | None) -> Stopped | None:
+    """A clone's commits, up to `head`, moved to a branch of their own and asked about, and the
+    clone moved to its upstream without them. None when the loop can go on; `stopped`, or a fault
+    in its place, when it has to stop. Nothing is lost at any step: the branch is made first, and
+    the clone moved last."""
+    repo, up = stopped.repo, stopped.upstream
+    onto = _out(_git(repo, "rev-parse", "--verify", "@{u}"))
+    base = _out(_git(repo, "merge-base", onto, head))
+    log = _out(_git(repo, "log", "--reverse", "--format=%h %s", f"{onto}..{head}")).splitlines()
+    branch = f"agentloop/unpushed-{head[:10]}"
+    found = Unpushed(repo, up, behind, base, head, tuple((line.partition(" ")[0], line.partition(" ")[2]) for line in log), branch,
+                     False, stopped.commit, stopped.files, stopped.checked, stopped.why)
+
+    def left(why: str) -> Stopped | None:
+        # Before a session nobody has worked on them: it starts from what the clone has, as when
+        # it cannot be pulled. After one, the session's own work would go unpushed unseen.
+        say(f"  {repo.name}: the commits are left local, and not set aside: {why}.", "DarkYellow")
+        return stopped if stopped.why else None
+
+    def fault(why: str) -> Stopped:
+        say(f"  {repo.name}: {why}. The commits are left local.", "Red")
+        return replace(stopped, why=f"{stopped.why}; {why}" if stopped.why else why, unsettled=False)
+
+    if (why := aside.keep(found)) is not None:
+        return left(why)
+    if _in_the_way(repo, head, onto):
+        return left(f"changes here are in files {up} has changed since")
+    # One at the same commit is an earlier start's, cut off before the clone was moved.
+    if _out(_git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}")) != head and _git(repo, "branch", "--no-track", branch, head).returncode != 0:
+        return fault(f"the branch {branch} could not be made to set them aside on")
+    ref = f"refs/heads/{branch}:refs/heads/{branch}"
+    sent = lambda: _git(repo, "push", "-q", "--porcelain", up.remote, ref, timeout=NETWORK_TIMEOUT).returncode == 0  # noqa: E731
+    pushed = sent() or (gitauth.switch(repo, up.remote, say) and sent())
+    if not pushed:
+        say(f"  {repo.name}: {branch} could not be pushed to {up.remote}, and is on this machine only.", "DarkYellow")
+    # Asked and moved under one lock, so that no other loop commits here in between: the question
+    # would then be about less than the clone holds.
+    with commits.commit_lock(lock):
+        if _out(_git(repo, "rev-parse", "--verify", "HEAD")) != head:
+            return left("a commit was made here meanwhile")
+        if not aside.ask(replace(found, pushed=pushed)):
+            return fault("the question what to do with them could not be written to the tracker")
+        moved = _git(repo, "reset", "-q", "--keep", onto)
+    if moved.returncode != 0:
+        return fault(f"they are on {branch}, but the clone could not be moved to {up} (git exit {moved.returncode})")
+    say(f"  {repo.name}: {_plural(len(log), 'commit')} set aside on {branch}; the clone is at {up}.", "Green")
+    return None
 
 
 def _rebasing(worktree: Path) -> bool:
