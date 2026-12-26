@@ -28,6 +28,10 @@ Differences from the script, each deliberate:
   session that changed the clone - would otherwise leave it changed for good, every later
   session's tools would be left out of their commits, and the loop would hold for it. The script
   has no Brewfile.
+- A commit a hook refused - a linter's, say - names the hook's output (`Committed.refused`), for the
+  loop to have the session fix it (item commit-refused). A hook that changed the files itself, as a
+  formatter does, is only run again on what it left; an index another git holds is waited for; and
+  the reason said is git's own, not a warning printed before it. The script stops at the first line.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
@@ -50,6 +54,16 @@ SCRIPT_MUTEX = "commit"
 
 # How many lines of a repository's status the prompt gives before it says how many more there are.
 STATUS_LINES = 40
+
+# How long an index another git program holds is waited for, in seconds, and how often it is tried.
+INDEX_WAIT = 10.0
+INDEX_EVERY = 0.5
+
+# How much of what a hook printed is kept, from its end: where a linter sums up what it found.
+HOOK_OUTPUT = 12000
+
+# The hooks that can refuse a commit.
+HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg")
 
 Snapshot = dict[Path, dict[str, str]]
 
@@ -263,18 +277,33 @@ def session_lines(before: Snapshot, repos: list[Path], lock: Path | None = None,
 
 # Committing
 
+@dataclass(frozen=True)
+class Refused:
+    """A commit a repository's hook refused: what it printed, and the files that were to go in."""
+
+    repo: Path
+    output: str
+    files: tuple[str, ...]
+
+
 @dataclass
 class Committed:
     """What `commit_session` did: whether every commit worked, a record of each - the script's
     `$script:Commits` - and the lines to print. `left` names, by repository, the files left
     uncommitted because they were changed before the session and again by it; `untouched` those
-    changed before it and not by it, which are only the owner's and stay so."""
+    changed before it and not by it, which are only the owner's and stay so. `refused` is set when
+    a hook refused the commit, which the session may be able to put right."""
 
     ok: bool = True
     commits: list[dict] = field(default_factory=list)
     said: list[str] = field(default_factory=list)
     left: dict[str, list[str]] = field(default_factory=dict)
     untouched: dict[str, list[str]] = field(default_factory=dict)
+    refused: Refused | None = None
+
+    def after(self, earlier: Committed) -> Committed:
+        """This go at a session's commits, with what the one before it had committed already."""
+        return replace(self, commits=earlier.commits + self.commits, said=earlier.said + self.said)
 
 
 def _shortstat(repo: Path) -> dict[str, int]:
@@ -297,6 +326,44 @@ def _concluding(repo: Path) -> bool:
                for head in ("MERGE_HEAD", "CHERRY_PICK_HEAD"))
 
 
+def _unlocked(repo: Path, *args: str, paths: list[str] | None = None) -> subprocess.CompletedProcess:
+    """A git command that writes the index, tried again for a while when another git - an editor's,
+    the owner's own - holds it. A lock left by one that died is never taken away: it may be alive."""
+    until = time.monotonic() + INDEX_WAIT
+    while True:
+        done = _git(repo, *args, paths=paths)
+        if done.returncode == 0 or b"index.lock" not in done.stderr or time.monotonic() >= until:
+            return done
+        time.sleep(INDEX_EVERY)
+
+
+def _has_hook(repo: Path) -> bool:
+    # Resolved by git, which reads core.hooksPath; a relative answer is from the repository.
+    folder = repo / _text(_git(repo, "rev-parse", "--git-path", "hooks").stdout).strip()
+    return any((folder / name).is_file() for name in HOOKS)
+
+
+def _same_as_head(repo: Path, paths: list[str]) -> bool:
+    differ = _git(repo, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+    return differ.returncode == 0 and not set(_text(differ.stdout).split("\0")) & set(paths)
+
+
+def _reason(*runs: subprocess.CompletedProcess) -> str:
+    """Why git failed, in a line: its `fatal:` or `error:`, else the first line that is no warning -
+    one about line endings comes before the reason, and is none."""
+    lines = [line.strip() for done in runs for line in _text(done.stderr + b"\n" + done.stdout).splitlines()]
+    lines = [line for line in lines if line and not line.startswith(("warning:", "hint:"))]
+    if any("tell me who you are" in line for line in lines):
+        return "git has no name and email to commit with here: set user.name and user.email with git config"
+    return next((line for line in lines if line.startswith(("fatal:", "error:"))), lines[0] if lines else "git gave no reason")
+
+
+def nameless(repos: list[Path]) -> list[Path]:
+    """The repositories git has no name and email to commit in."""
+    return [repo for repo in repos if _git(repo, "var", "GIT_COMMITTER_IDENT").returncode != 0
+            and _git(repo, "rev-parse", "--git-dir").returncode == 0]
+
+
 def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: Path | None = None,
                    own: Own | None = None) -> Committed:
     """Commit, in each repository, what changed since `before` was taken - and only that:
@@ -305,7 +372,10 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
     files (`own`, by repository) are committed whenever they are changed."""
     result = Committed()
     with commit_lock(lock):
-        for repo in repos:
+        rerun: set[Path] = set()
+        waiting = list(repos)
+        while waiting:
+            repo = waiting.pop(0)
             now = changed(repo)
             was = before.get(repo, {})
             mine, mixed, same = _split(before, repo, now, own)
@@ -313,6 +383,7 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                 result.untouched[repo.name] = same
             if mixed:
                 result.left[repo.name] = mixed
+            if mixed and repo not in rerun:
                 result.said.append(f"left uncommitted in {repo.name}, already changed before this session: {', '.join(mixed)}")
             if not mine:
                 continue
@@ -329,8 +400,7 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
             # files beside it are then unknown to the commit. A gone one needs no adding; the
             # commit takes it as it stands.
             there = [path for path in mine if (repo / path).exists()]
-            if there:
-                _git(repo, "add", paths=there)
+            added = [_unlocked(repo, "add", paths=there)] if there else []
             if concluding:
                 # git commits a merge or cherry-pick whole, never some of its files. A session's
                 # own is all its own: git begins one only on an index that matches HEAD, so the
@@ -342,13 +412,32 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                     result.said.append(f"not committed in {repo.name}: a merge in progress holds files changed before this session: {', '.join(theirs)}")
                     result.ok = False
                     return result
-                done = _git(repo, "commit", "-q", "--no-edit", "-m", message)
+                done = _unlocked(repo, "commit", "-q", "--no-edit", "-m", message)
             else:
                 # --only: these files and nothing else, whatever the owner has staged.
-                done = _git(repo, "commit", "-q", "--only", "-m", message, paths=mine)
+                done = _unlocked(repo, "commit", "-q", "--only", "-m", message, paths=mine)
             if done.returncode != 0:
-                reason = next((line for line in _text(done.stderr).splitlines() if line.strip()), "git gave no reason")
-                result.said.append(f"not committed in {repo.name}: {reason}")
+                # git exits 1 for a hook that refused, or with nothing to commit, and 128 for most
+                # faults of its own - but 1 too for a new file it could not add.
+                failed = [run for run in added if run.returncode]
+                refused = done.returncode == 1 and not failed
+                hook = refused and _has_hook(repo)
+                if hook and repo not in rerun and any(changed(repo).get(path) != now[path] for path in mine):
+                    # The hook changed the files, as a formatter does, and may take what it left.
+                    result.said.append(f"changed in {repo.name} by its commit hook, and tried again")
+                    rerun.add(repo)
+                    waiting.insert(0, repo)
+                    continue
+                if refused and not concluding and _same_as_head(repo, mine):
+                    # Changed in line endings only, which git takes for no change.
+                    result.said.append(f"nothing to commit in {repo.name}: {', '.join(mine)} hold what they did")
+                    continue
+                if hook:
+                    output = _text(done.stdout + done.stderr).strip()
+                    result.refused = Refused(repo, output[-HOOK_OUTPUT:], tuple(mine))
+                    result.said.append(f"not committed in {repo.name}: its commit hook refused it: {_reason(done)}")
+                else:
+                    result.said.append(f"not committed in {repo.name}: {_reason(*failed, done)}")
                 result.ok = False
                 return result
             result.said.append(f"committed in {repo.name}: {_head(repo, '%h %s')} ({len(mine)} files)")

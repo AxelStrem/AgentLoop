@@ -473,11 +473,13 @@ class FinalLines:
     # A merge phase's word on the conflict it was given (item git-sync); the script has neither.
     merged: str | None = None
     unmerged: str | None = None
+    # A session's word that it could not put right a commit a hook refused (item commit-refused).
+    unfixed: str | None = None
 
 
 def parse_final(text: str | None) -> FinalLines:
     """The COMMIT, NEXT and STOP_LOOP lines of a session's final answer, matched as
-    `Complete-Session` matches them, and a merge phase's MERGED or UNMERGED. Whether a STOP_LOOP
+    `Complete-Session` matches them, a merge phase's MERGED or UNMERGED, and a refused commit's UNFIXED. Whether a STOP_LOOP
     counts - only in a result that is not an error - is the caller's to judge."""
     text = text or ""
     commit = re.search(r"(?m)^\s*COMMIT:\s*(.+?)\s*$", text)
@@ -485,8 +487,9 @@ def parse_final(text: str | None) -> FinalLines:
     stop = re.search(r"(?m)^\s*STOP_LOOP:\s*(.+?)\s*$", text)
     merged = re.search(r"(?m)^\s*MERGED:\s*(.+?)\s*$", text)
     unmerged = re.search(r"(?m)^\s*UNMERGED:\s*(.+?)\s*$", text)
+    unfixed = re.search(r"(?m)^\s*UNFIXED:\s*(.+?)\s*$", text)
     return FinalLines(commit and commit.group(1), nxt and nxt.group(1), stop and stop.group(1),
-                      merged and merged.group(1), unmerged and unmerged.group(1))
+                      merged and merged.group(1), unmerged and unmerged.group(1), unfixed and unfixed.group(1))
 
 
 def _slashes(path: Any) -> str:

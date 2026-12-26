@@ -117,3 +117,116 @@ def test_a_session_whose_paths_overflow_a_command_line_is_committed(tmp_path, lo
     assert result.ok, result.said
     assert len(committed(repo)) == 500
     assert git(repo, "status", "--porcelain") == ""
+
+
+def hook(repo: Path, script: str, name: str = "pre-commit") -> None:
+    path = repo / ".git" / "hooks" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("#!/bin/sh\n" + script, encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+
+
+# Refuses a commit that holds the word, saying where, as a linter does.
+LINT = 'git diff --cached | grep -q "^+.*BAD" && { echo "code.py: BAD is not allowed"; exit 1; }\nexit 0\n'
+
+
+def test_a_commit_a_hook_refuses_gives_its_output_and_can_be_tried_again(tmp_path, lock):
+    first, second = make_repo(tmp_path / "first"), make_repo(tmp_path / "second")
+    hook(second, LINT)
+    before = commits.snapshot([first, second], lock=lock)
+    (first / "a.txt").write_text("a\n", newline="\n")
+    (second / "code.py").write_text("BAD\n", newline="\n")
+    result = commits.commit_session(before, "item: it", [first, second], lock=lock)
+    assert not result.ok and result.refused.repo == second and result.refused.files == ("code.py",)
+    assert "BAD is not allowed" in result.refused.output and "BAD is not allowed" in result.said[-1]
+    (second / "code.py").write_text("good\n", newline="\n")
+    again = commits.commit_session(before, "item: it", [first, second], lock=lock).after(result)
+    assert again.ok and again.refused is None
+    # What the first go had committed already is in the record of both.
+    assert [c["repo"] for c in again.commits] == ["first", "second"]
+    assert committed(second) == ["code.py"]
+
+
+def test_what_a_hook_reformatted_is_committed_without_asking(tmp_path, lock):
+    repo = make_repo(tmp_path / "repo", {"owner.txt": "owner\n", "code.py": "x\n"})
+    hook(repo, 'grep -q "  $" code.py || exit 0\nsed -i "s/ *$//" code.py\necho reformatted\nexit 1\n')
+    (repo / "owner.txt").write_text("owner's\n", newline="\n")
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "code.py").write_text("y   \n", newline="\n")
+    result = commits.commit_session(before, "item: it", [repo], lock=lock)
+    assert result.ok and result.refused is None, result.said
+    assert git(repo, "show", "HEAD:code.py") == "y\n" and committed(repo) == ["code.py"]
+
+
+def test_a_hook_that_never_settles_is_run_again_only_once(tmp_path, lock):
+    repo = make_repo(tmp_path / "repo")
+    hook(repo, "echo x >> new.txt\necho x >> .git/runs\nexit 1\n")
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "new.txt").write_text("a\n", newline="\n")
+    result = commits.commit_session(before, "item: it", [repo], lock=lock)
+    assert not result.ok and result.refused
+    assert (repo / ".git" / "runs").read_text().split() == ["x", "x"]
+
+
+def test_an_index_held_for_a_moment_is_waited_for(tmp_path, lock, monkeypatch):
+    repo = make_repo(tmp_path / "repo")
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "new.txt").write_text("a\n", newline="\n")
+    held = repo / ".git" / "index.lock"
+    held.write_text("")
+    waits = []
+    monkeypatch.setattr(commits.time, "sleep", lambda s: waits.append(s) or (len(waits) == 2 and held.unlink()))
+    assert commits.commit_session(before, "item: it", [repo], lock=lock).ok
+    assert len(waits) == 2
+
+
+def test_an_index_held_for_good_is_said_and_left(tmp_path, lock, monkeypatch):
+    repo = make_repo(tmp_path / "repo")
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "new.txt").write_text("a\n", newline="\n")
+    held = repo / ".git" / "index.lock"
+    held.write_text("")
+    monkeypatch.setattr(commits, "INDEX_WAIT", 0)
+    result = commits.commit_session(before, "item: it", [repo], lock=lock)
+    assert not result.ok and result.refused is None and "index.lock" in result.said[-1]
+    assert held.exists()
+
+
+def test_the_reason_said_is_not_a_warning_about_line_endings(tmp_path, lock, monkeypatch):
+    repo = make_repo(tmp_path / "repo")
+    git(repo, "config", "core.autocrlf", "true")
+    hook(repo, "echo 'line 3 is too long' >&2\nexit 1\n")
+    before = commits.snapshot([repo], lock=lock)
+    (repo / "new.txt").write_text("a\n", newline="\n")
+    result = commits.commit_session(before, "item: it", [repo], lock=lock)
+    assert result.said[-1].endswith("line 3 is too long")
+
+
+def test_a_file_changed_in_line_endings_only_stops_nothing(tmp_path, lock):
+    first, second = make_repo(tmp_path / "first"), make_repo(tmp_path / "second")
+    git(first, "config", "core.autocrlf", "true")
+    before = commits.snapshot([first, second], lock=lock)
+    (first / "README.md").write_bytes(b"readme\r\n")
+    (second / "new.txt").write_text("a\n", newline="\n")
+    result = commits.commit_session(before, "item: it", [first, second], lock=lock)
+    assert result.ok, result.said
+    assert committed(second) == ["new.txt"]
+
+
+def test_a_repository_with_nobody_to_commit_as_is_found_and_said(tmp_path, lock, monkeypatch):
+    repo = make_repo(tmp_path / "repo")
+    before = commits.snapshot([repo], lock=lock)
+    assert commits.nameless([repo, tmp_path / "none"]) == []
+    git(repo, "config", "--unset", "user.name")
+    git(repo, "config", "--unset", "user.email")
+    git(repo, "config", "user.useConfigOnly", "true")
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(empty))
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    assert commits.nameless([repo]) == [repo]
+    (repo / "new.txt").write_text("a\n", newline="\n")
+    result = commits.commit_session(before, "item: it", [repo], lock=lock)
+    assert not result.ok and result.refused is None and "user.name" in result.said[-1]

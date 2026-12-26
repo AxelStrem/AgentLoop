@@ -820,6 +820,22 @@ with a session whenever it is changed, changed before the session or not, and ne
 ran - cut off and given up, or a merge session that changed the clone - would otherwise keep every
 later session's tools out of their commits, and hold the loop.
 
+### A commit a hook refuses
+
+A repository's commit hook - a linter's, a formatter's - may refuse the session's commit (item
+commit-refused). One that changed the files itself, as a formatter does, is run again on what it
+left. Otherwise the session that made the changes is resumed with what the hook printed, and a prompt
+of its own, to put it right; the loop then commits again, under the message the session gave first.
+It is asked twice at most. A session that cannot - the hook is broken, or complains of files that
+are yours - ends with `UNFIXED: <why>`, and the loop stops with the changes uncommitted, as it does
+when the commit is refused still, the hook's output shown. Each go has a line in `attempts.jsonl`, of
+kind `commit`, to `fixed` or `unfixed: <why>`. A replay's repair is not covered: refused, its commits
+are set aside.
+
+Any other failure is not the session's to mend, and stops the loop with git's reason. An index
+another git program holds (`index.lock`) is waited for first, ten seconds. A repository with no name
+and email to commit with is said as the loop starts, before a session's work is spent.
+
 ### A session cut off
 
 A session can end before the loop commits its work: the machine loses power, the container stops,

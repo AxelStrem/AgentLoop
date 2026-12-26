@@ -185,6 +185,10 @@ from agentloop.aside import Asked
 
 # The pause between clean iterations, in seconds.
 COOLDOWN = 5
+# How many times a session is asked to put right a commit a hook refused before the loop stops
+# (item commit-refused), and how many of its files that prompt names.
+COMMIT_FIXES = 2
+FILES_NAMED = 40
 # How long a tracker that changed must stay still before an idle loop looks at it (item instant-auto).
 SETTLE_SECONDS = 10
 # How often an idle loop looks for a newer build to move to, in seconds (item autoloops-update).
@@ -897,6 +901,8 @@ class Run:
         self.conflict: sync.Conflict | None = None
         # The finished replay one is asked to check.
         self.combined: sync.Combined | None = None
+        # The commit a hook refused, which one is asked to put right.
+        self.refusal: commits.Refused | None = None
         # The tracker's watch stream while the loop is idle, for a test to see.
         self.watcher: watch.Watcher | None = None
         # The items whose voice messages could not be transcribed this run, and why: skipped for
@@ -1233,6 +1239,8 @@ class Run:
             return self.merge_prompt(h)
         if kind == "recheck":
             return self.recheck_prompt(h)
+        if kind == "refused":
+            return self.refused_prompt(h)
         if kind == "resume":
             return self.resume_prompt(h)
         if from_:
@@ -1379,6 +1387,25 @@ class Run:
             "If the repair is not plain, or a check still fails because of the combination, say why in the line below: "
             "the loop then sets the commits aside on a branch, and asks the owner about them with your reason. "
             "End your reply with a line 'MERGED: <what you checked, and repaired if anything>' when the result can be pushed, or 'UNMERGED: <why>' when it cannot."
+        )
+
+    def refused_prompt(self, h: str) -> str:
+        """What a session is told when a hook of the repository refused its commit (item
+        commit-refused)."""
+        r = self.refusal
+        repo = _slashes(r.repo)
+        # Named only so far: a session may have written a thousand files.
+        files = ", ".join(r.files[:FILES_NAMED]) + (f" and {len(r.files) - FILES_NAMED} more" if len(r.files) > FILES_NAMED else "")
+        return (
+            f"The loop tried to commit your work on {h}, and the commit hook of the repository {repo} refused it. Nothing of it is committed there. "
+            f"The files that were to go in: {files}. What the hook printed:\n\n{r.output or '(nothing)'}\n\n"
+            f"Put right in {repo} what it complains of, in the files of your work only, and check the result as the brief says if the repair could change what the code does. "
+            "Changes that were there before your session are the owner's: leave them as they are, whatever the hook says of them. "
+            "Do not get round the hook: change neither it nor its settings, and silence no rule only to have the commit pass. "
+            "Run no git command that changes anything - no add, commit, checkout, restore, stash or reset: the loop commits again once you are done. "
+            f"Do not move {h} in the tracker again unless the repair changes what you recorded there. "
+            "If it cannot be put right this way - the hook itself is broken, or what it complains of is not of your work - leave the files as they are, "
+            "and end your reply with a line 'UNFIXED: <why>': the loop then stops, and shows the owner your reason."
         )
 
     # Records
@@ -1793,21 +1820,78 @@ class Run:
         # The item it would go on to, given what it has read: taken up by the loop if it can be.
         self.suggested = lines.next
         self.add_work_record(before, item, kind, route, now)
-        done = commits.commit_session(before, message, self.repos, own=self._own())
+        done = self.commit(before, message, item, route, session_id)
         if done.ok:
             remove(self.interrupted_file)
-        for said in done.said:
-            self.say("  " + said, "DarkGreen" if said.startswith("committed") else "DarkYellow")
+        if now is not None and self.last_shown is None:
+            # A session asked to put a refused commit right may have changed the item.
+            now = self.read_tracker("show", item["handle"], "--json") or now
+            self.last_shown = now
         self.keep_left(item, done)
         self.commits = done.commits
         self.add_attempt(item, kind, route, session_id, outcome, now)
         self.note_outcome(item, route, now)
         if not done.ok:
+            if self.killed:
+                remove(self.kill_file)
+                self.say(f"Stopped at once, as asked, before {item['handle']} was committed. To carry the session on by hand:", "Yellow")
+                self.say(f"  {self.resume_command(session_id)}", "Yellow")
+                return False
+            if done.refused:
+                self.say(f"What the hook printed:\n{done.refused.output}", "DarkYellow")
             self.say("A commit failed. Stopping, with the session's changes as they are.", "Red")
             return False
         if self._s("push"):
             return self.push(item, route, session_id)
         return True
+
+    def commit(self, before: commits.Snapshot, message: str, item: dict, route: dict, session_id: str) -> commits.Committed:
+        """The session's changes committed. One a hook refuses is put to the session that made them,
+        `COMMIT_FIXES` times at most, and tried again (item commit-refused): a linter's complaint is
+        for it to put right, and stopping the loop over one leaves it to the owner."""
+        done = commits.commit_session(before, message, self.repos, own=self._own())
+        self._say_commits(done.said)
+        for n in range(COMMIT_FIXES):
+            if done.refused is None:
+                break
+            self.say(f"  The session is asked to put it right ({n + 1} of {COMMIT_FIXES}).", "Yellow")
+            why = self.fix_refused(done.refused, item, route, session_id)
+            if why is not None:
+                self.say(f"  not put right: {why}", "DarkYellow")
+                break
+            again = commits.commit_session(before, message, self.repos, own=self._own())
+            self._say_commits(again.said)
+            done = again.after(done)
+        return done
+
+    def _say_commits(self, lines: list[str]) -> None:
+        for said in lines:
+            self.say("  " + said, "DarkGreen" if said.startswith("committed") else "DarkYellow")
+
+    def fix_refused(self, refusal: commits.Refused, item: dict, route: dict, session_id: str) -> str | None:
+        """A session's turn on a commit a hook refused: None when it is to be tried again, or why
+        not. Whether it is put right, the hook says."""
+        self.last_shown = None
+        # The session's own figures, which are recorded once its work is committed.
+        own = self.phase
+        made = self.commits
+        self.refusal = refusal
+        try:
+            final = self.run_phase("refused", item, route, session_id, True, None)
+        finally:
+            self.refusal = None
+        if self.killed or self._killed():
+            self.killed = True
+            why = "the loop was killed"
+        elif not final or bool(final.get("is_error")):
+            why = "the session failed"
+        else:
+            why = session.parse_final(str(final.get("result") or "")).unfixed
+        self.commits = []
+        self.add_attempt(item, "commit", route, session_id, f"unfixed: {why}" if why else "fixed", None)
+        self.commits = made
+        self.phase = own
+        return why
 
     def push(self, item: dict, route: dict, session_id: str) -> bool:
         """The session's commit pushed, with the session resumed to resolve a conflict in the
@@ -2688,6 +2772,16 @@ class Run:
                 raise LoopError(f"The loop {name} is working {self.project} in {_slashes(shared[0])}, as this one would: "
                                 "each loop of a project needs clones of its own.")
 
+    def _nameless(self) -> int | None:
+        """1 when a repository could not be committed to for want of a name and email: said before
+        a session's work is spent, not at its commit (item commit-refused)."""
+        nameless = commits.nameless(self.repos)
+        for repo in nameless:
+            self.say(f"Stopping: git has no name and email to commit with in {repo}. Set them, and start the loop again:", "Red")
+            self.say(f'  git -C "{repo}" config user.name "<name>"', "Yellow")
+            self.say(f'  git -C "{repo}" config user.email "<email>"', "Yellow")
+        return 1 if nameless else None
+
     def _loop(self) -> int:
         self.started_at = datetime.fromtimestamp(self.clock.now()).strftime("%Y%m%d-%H%M%S")
         if self.setup_only:
@@ -2733,6 +2827,8 @@ class Run:
                 # The project's tools, set up before its first session and whenever the accepted
                 # definition's setup script changes (item project-setup).
                 ended = self._setup()
+            if ended is None and self.iteration == 0:
+                ended = self._nameless()
             if ended is None:
                 ended = self._pause()
             # A session the run before cut off is taken up before anything else: its files are
