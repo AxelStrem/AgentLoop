@@ -3272,11 +3272,11 @@ class Run:
             return None
         script = self.project_def.files / "tools" / tool["file"]
         try:
-            if setup.due(self.project, tool):
+            if setup.due(self.project, tool, self.repos):
                 self.say(f" Setting up {self.project}'s tools: {tool['file']}, in {_slashes(setup.env_dir(self.project))}.", "Cyan")
                 self._status(state="setting-up")
                 found = setup.run(self.project, script, tool, lambda line: self.say(f"  {line}", "DarkGray"),
-                                  on_start=self._setup_started)
+                                  on_start=self._setup_started, repos=self.repos)
                 self.say(f" {self.project} is set up.", "Green")
                 self._status(state="running")
             elif self.project_env is None:
@@ -3308,7 +3308,7 @@ class Run:
             return 0
         if self.again:
             setup.forget(self.project)
-        elif not setup.due(self.project, tool):
+        elif not setup.due(self.project, tool, self.repos):
             self.say(f" {self.project} is set up already, by this {tool['file']}.", "Green")
             return 0
         # As before a session: the Brewfile's tools are there before the script that may use them.

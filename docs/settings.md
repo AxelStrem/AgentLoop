@@ -113,7 +113,7 @@ one is a changed definition, so under `acceptDefinition` `"ask"` it does not run
 is accepted.
 
 A loop runs it before its first session, and again before the next session whenever its sha256
-changes or its last run failed. It runs as the person running AgentLoop, never as root: a loop
+changes, its last run failed, or the loop works in a clone it has not been run for. It runs as the person running AgentLoop, never as root: a loop
 running as root refuses it. It is started by its kind: `.ps1` with `pwsh` (else Windows
 PowerShell), `-NoProfile -ExecutionPolicy Bypass -File`; `.sh` with `bash` (else `sh`); `.py` with
 the Python the app runs on; `.cmd` and `.bat` with `cmd /c`; anything else as itself. Its working
@@ -125,6 +125,7 @@ with:
 | `AGENTLOOP_PROJECT_ENV` | the project's folder, with forward slashes: install here |
 | `AGENTLOOP_SYSTEM` | `windows`, `macos` or `linux` |
 | `AGENTLOOP_PROJECT` | the project's name |
+| `AGENTLOOP_REPOS` | the loop's clones, one path a line in the definition's order: for a script that installs a commit hook in them, say |
 
 That folder is shared by every loop of the project on the machine, and outlives upgrades, and a
 container's redeploys when the data folder is a volume. The script writes what it installs there,

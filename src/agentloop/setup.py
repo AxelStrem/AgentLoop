@@ -6,9 +6,10 @@ fetched and hash-checked as every tool is, and only once the definition that bro
 accepted: until then it waits in the pending folder, never here.
 
 AgentLoop runs it before a loop's first session, and again whenever the script's sha256 changes or
-its last run failed. It runs as the person running AgentLoop - never as root - in a folder of the
+its last run failed, or for a clone it has not been run for. It runs as the person running AgentLoop - never as root - in a folder of the
 project's own, `<data>/projects/<project>/env`, which it is given as `AGENTLOOP_PROJECT_ENV`
-along with `AGENTLOOP_SYSTEM` (windows, macos or linux) and `AGENTLOOP_PROJECT`. That folder is
+along with `AGENTLOOP_SYSTEM` (windows, macos or linux), `AGENTLOOP_PROJECT` and `AGENTLOOP_REPOS`,
+the loop's clones, one path a line in the definition's order. That folder is
 shared by every loop of the project, and outlives upgrades and, under `/data`, a container's
 redeploys. The script installs there, and leaves `session-env.txt` in it saying what every session
 of the project then gets:
@@ -24,7 +25,7 @@ skipping what is already there: "Rerun setup" on the page, or `agentloop setup <
 runs it on request.
 
 What it did last is `setup.json` beside the folder: the script's sha256, the system, when, whether
-it succeeded, and the end of its output, for the page to show. System packages are not the
+it succeeded, the clones it has been run for, and the end of its output, for the page to show. System packages are not the
 script's to install, since that needs root.
 """
 
@@ -40,7 +41,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 from agentloop import config
 
@@ -108,11 +109,16 @@ def forget(project: str) -> None:
         pass
 
 
-def due(project: str, tool: dict) -> bool:
-    """Whether the setup `tool` is to run: never run, run for another script or system, or failed."""
+def due(project: str, tool: dict, repos: Sequence[Path] = ()) -> bool:
+    """Whether the setup `tool` is to run: never run, run for another script or system, failed, or
+    not run for one of `repos`. A record from before the clones were kept says nothing of them."""
     last = record(project)
     return (last is None or last.get("sha256") != tool["sha256"] or last.get("system") != config.this_system()
-            or not last.get("ok"))
+            or not last.get("ok") or ("repos" in last and not set(_slashed(repos)) <= set(last["repos"])))
+
+
+def _slashed(repos: Sequence[Path]) -> list[str]:
+    return [repo.as_posix() for repo in repos]
 
 
 def state(project: str, tool: dict | None, mode: str) -> dict:
@@ -194,12 +200,16 @@ def _as_root() -> bool:
 
 
 def run(project: str, script: Path, tool: dict, say: Callable[[str], None],
-        on_start: Callable[[subprocess.Popen], None] | None = None) -> SessionEnv:
-    """Runs the setup script `script` - the fetched copy of `tool` - for `project`, each line of
-    its output given to `say`, and records how it went. What it leaves for the sessions when it
+        on_start: Callable[[subprocess.Popen], None] | None = None, repos: Sequence[Path] = ()) -> SessionEnv:
+    """Runs the setup script `script` - the fetched copy of `tool` - for `project` and the clones
+    `repos`, each line of its output given to `say`, and records how it went. What it leaves for the sessions when it
     succeeds; a SetupError, with the end of its output, when it does not."""
     folder = env_dir(project)
     tail: deque[str] = deque(maxlen=TAIL)
+    # Another loop's clones stay counted while the script is the one they were set up by.
+    last = record(project) or {}
+    before = last.get("repos") or [] if last.get("ok") and last.get("sha256") == tool["sha256"] else []
+    covered = sorted({*before, *_slashed(repos)})
 
     def done(ok: bool, why: str | None = None) -> None:
         if why:
@@ -207,6 +217,7 @@ def run(project: str, script: Path, tool: dict, say: Callable[[str], None],
         config.save_json(record_path(project), {
             "sha256": tool["sha256"], "system": config.this_system(), "file": tool["file"], "ok": ok,
             "at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"), "tail": list(tail),
+            "repos": covered,
         })
 
     if _as_root():
@@ -216,7 +227,7 @@ def run(project: str, script: Path, tool: dict, say: Callable[[str], None],
     folder.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env.update({"AGENTLOOP_PROJECT_ENV": str(folder).replace("\\", "/"), "AGENTLOOP_SYSTEM": config.this_system(),
-                "AGENTLOOP_PROJECT": project})
+                "AGENTLOOP_PROJECT": project, "AGENTLOOP_REPOS": "\n".join(_slashed(repos))})
     try:
         process = subprocess.Popen(command(script), cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
