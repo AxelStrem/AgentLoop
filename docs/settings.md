@@ -929,6 +929,11 @@ that stopped on an error for you to look at, and one never started. Each run say
 its `status.json` (`endedBy`: `stop`, `kill`, `autoOff`, `empty`, `update`, `error` or `done`). The loop's row
 on the page says when and why it was started again, or why it could not be - kept until you start
 it yourself - and the page says which loops are waiting to come back while any are.
+**Stop everything** on the page and `agentloop quit` stop every loop at once, `quit` with no `serve`
+running too (item stop-everything). The time it was asked is kept in `<data>/stop-all.json`: a loop whose run began before it
+is not started again by `serve`, nor on a newer build it was moving to, until a person starts it.
+A `serve` running ends itself once the loops have, unless told to stay.
+
 `agentloop serve --no-restart-loops` starts none of them. Without `serve` started at login, the
 loops come back the first time you start it after a restart.
 

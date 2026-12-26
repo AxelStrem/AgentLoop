@@ -44,7 +44,8 @@ launcher the build makes:
 the browser. The page only answers on this machine, and only to a browser that has the token
 (`docs/install.md` says how to reach it from another machine, as a container needs). A
 loop started from the page is a process of its own: it keeps working when the app is closed, and
-the app finds it again when it next starts. `<path>/agentloop login-start on` (`agentloop.cmd` on
+the app finds it again when it next starts. **Stop everything** on the page, or `agentloop quit`,
+ends the loops too. `<path>/agentloop login-start on` (`agentloop.cmd` on
 Windows) has the launcher start `serve` at login, so that loops come back after a restart: see
 [docs/install.md](docs/install.md#starting-the-page-at-login).
 
@@ -55,7 +56,8 @@ Windows) has the launcher start `serve` at login, so that loops come back after 
   which ends the loop once the item at work is done; **kill**, which ends the session at work now.
   Kill is under the chevron beside Stop; a killed session is carried on at the next start, unless
   you choose there, or beside Start, to have a new one begun on its item. If something is missing
-  before a loop can start (a repository's folder, a key file), the page says what.
+  before a loop can start (a repository's folder, a key file), the page says what. **Stop everything**
+  stops or kills every loop, and then closes AgentLoop itself unless you untick that.
 - **This machine** - the workers (the Claude accounts, and the Overseer server each reaches the
   trackers on, its account and its key file), and the machine's settings.
 
@@ -64,6 +66,7 @@ The same, from a terminal:
 ```sh
 agentloop start <loop>     # as the page's start
 agentloop stop <loop>
+agentloop quit             # stop every loop and then the page; --kill ends the sessions at work now
 agentloop kill <loop>      # with --fresh, on kill or start: a new session on the item, not the ended one
 agentloop status [<loop>]
 agentloop run <loop>       # one loop in this terminal, as run-agent-loop.ps1

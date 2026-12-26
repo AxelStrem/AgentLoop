@@ -31,6 +31,12 @@ the run lock, status.json, running.json, the output - is in files, not in this p
   (`agentloop start --after <pid>`, `Runner.start_after`, item autoloops-update): it waits for the
   old run to end, then starts the loop as any start does, `restarted.json` saying why.
 
+- Everything is stopped, or killed, at once (`Runner.stop_all`, item stop-everything): when it was
+  asked is kept in `stop-all.json` in the data folder, and every run begun before then ends and
+  stays ended - one moving to a newer build is not started on it, and `serve` starting brings none
+  back - until a person starts it. A file, so that it works with no `serve` running, and so that a
+  `serve` that is running ends too when it was asked to (server.Server.follow_stop_all).
+
 Differences from the scripts, each deliberate:
 - The kill ends the claude running.json names, not every claude.exe whose parent is the loop.
 - On Windows the tree is ended as `taskkill /T /F` ends it, but swept again until nothing is left:
@@ -44,6 +50,7 @@ Only Windows has been tried: this machine is Windows. The process group, `start_
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import signal
@@ -74,6 +81,12 @@ LET_GO = 2.0
 # How long a handover's start waits for the loop it takes over from to end, in seconds: it has
 # only to say how it ended and exit (item autoloops-update).
 HANDOVER_WAIT = 300.0
+
+# What was asked of every loop at once, in the data folder: {"at", "kill", "quit"}.
+STOP_ALL = "stop-all.json"
+
+# How often the loops still ending are looked at again, in seconds.
+SWEEP_EVERY = 2.0
 
 # How long a repository's top is remembered for what is only shown, in seconds.
 TOP_KEPT = 60.0
@@ -236,6 +249,32 @@ def _read_json(path: Path) -> dict | None:
     return None
 
 
+def stop_all_asked() -> dict | None:
+    """The last time everything was asked to stop, or None: {"at", "kill", "quit"}."""
+    asked = _read_json(config.paths().data / STOP_ALL)
+    return asked if asked and isinstance(asked.get("at"), (int, float)) else None
+
+
+def ask_stop_all(kill: bool = False, quit: bool = False) -> dict:
+    asked = {"at": time.time(), "kill": kill, "quit": quit}
+    config.paths().data.mkdir(parents=True, exist_ok=True)
+    loop_mod.write_json(config.paths().data / STOP_ALL, asked)
+    return asked
+
+
+def stay_open() -> None:
+    """Has `serve` go on once the loops have ended, after all."""
+    asked = stop_all_asked()
+    if asked:
+        loop_mod.write_json(config.paths().data / STOP_ALL, {**asked, "quit": False})
+
+
+def _begun_before(files: _Files, asked: dict | None) -> bool:
+    """Whether the loop's last run began before everything was asked to stop."""
+    at = (_read_json(files.started) or {}).get("at")
+    return asked is not None and isinstance(at, (int, float)) and at <= asked["at"]
+
+
 def cut_off(files: _Files) -> dict | None:
     """The session a loop that is not running left cut off, as the page is told of it."""
     record = loop_mod.read_interrupted(loop_mod.interrupted_path(files.dir))
@@ -266,9 +305,10 @@ def comes_back(settings: config.Settings, found: config.Loop, files: _Files, sai
       while Auto start was off, which it no longer is.
 
     A loop a person stopped, killed or turned Auto start off for, one that stopped on an error for
-    the owner to look at - starting it again unseen would spend sessions on what stopped it - and
-    one that never said anything, which may never have begun, are not."""
-    if lock or said is None or files.kill.exists() or files.stop.exists():
+    the owner to look at - starting it again unseen would spend sessions on what stopped it - one
+    whose run everything was asked to stop in, and one that never said anything, which may never
+    have begun, are not."""
+    if lock or said is None or files.kill.exists() or files.stop.exists() or _begun_before(files, stop_all_asked()):
         return None
     state = said.get("state")
     if not state:
@@ -534,6 +574,8 @@ class Runner:
         restarted.json for the page; a start without one is a person's, and clears it. `fresh`
         says how a session cut off before its commit is taken up (item start-afresh): True by a
         new one in its place, False carried on, None as its record says already."""
+        # Before anything is looked at, so that everything asked to stop from here on means this run too.
+        began = time.time()
         found = self._loop(name)
         files = _files(found)
         # A loop of ours that has said how it ended is waited for, for the moment it takes to exit.
@@ -582,7 +624,7 @@ class Runner:
             if process is None:
                 raise RunnerError(f"The loop {name} could not be started.")
         self._started[name] = process
-        loop_mod.write_json(files.started, {"pid": process.pid, "at": time.time()})
+        loop_mod.write_json(files.started, {"pid": process.pid, "at": began})
         if why:
             loop_mod.write_json(files.restarted, {"at": _now(), "why": why})
         else:
@@ -596,11 +638,14 @@ class Runner:
         it held be moved aside while it is open. On macOS and Linux the lock alone says it: there
         an open file can be renamed, and a run `serve` started stays a zombie until it is reaped."""
         found = self._loop(name)
+        files = _files(found)
         deadline = time.monotonic() + wait
         while held(found) or (os.name == "nt" and pid_alive(pid)):
             if time.monotonic() >= deadline:
                 raise RunnerError(f"The run of {name} it was to take over from, process {pid}, has not ended.")
             time.sleep(0.2)
+        if _begun_before(files, stop_all_asked()):
+            raise RunnerError(f"{name} is not started again: every loop was asked to stop.")
         return self.start(name, why=why)
 
     def not_restarted(self, name: str, why: str, error: str) -> None:
@@ -666,6 +711,36 @@ class Runner:
         # Only now: the loop writes the record itself as it ends.
         marked = fresh and loop_mod.mark_fresh(files.dir, True)
         return Killed(ended_session, ended_loop, running.get("item"), running.get("session"), running.get("resume"), marked)
+
+    def stop_all(self, asked: dict) -> list[str]:
+        """Asks every loop begun before `asked` (`ask_stop_all`) to stop once its item is done, or
+        kills it, and names those that have not ended yet. Called again until none is left: a run
+        only just begun clears the stop file it finds, and one may be starting this moment."""
+        settings = config.load_settings()
+
+        def left() -> list[config.Loop]:
+            # Alive before the time: a run that ends takes nothing with it that would say so.
+            return [found for found in settings.loops if self._alive(found)
+                    and (_begun_before(_files(found), asked) or not _files(found).started.exists())]
+
+        def end(found: config.Loop) -> None:
+            try:
+                if asked.get("kill"):
+                    self.kill(found.name)
+                else:
+                    self.stop(found.name)
+            except RunnerError:
+                pass  # It ended meanwhile.
+
+        found = left()
+        if found:
+            with concurrent.futures.ThreadPoolExecutor(len(found)) as pool:
+                list(pool.map(end, found))
+        return [each.name for each in left()]
+
+    def _alive(self, found: config.Loop) -> bool:
+        # The lock alone says it for a run under way, and costs no look at git as a status may.
+        return held(found) or (_read_json(_files(found).status) is None and self._status(found).alive)
 
     def _reap(self, name: str) -> None:
         # The page's server asks from several threads: only the process looked at is let go of.

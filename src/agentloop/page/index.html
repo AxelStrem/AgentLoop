@@ -28,6 +28,7 @@
       </div>
       <span class="buttons-row">
         <button type="button" id="add-from-tracker">Add from a tracker</button>
+        <button type="button" id="stop-all" class="danger">Stop everything</button>
       </span>
     </div>
     <table class="loops">
@@ -38,6 +39,7 @@
     </table>
     <p id="no-loops" class="note" hidden>No loops in this machine's settings yet: add one from its tracker.</p>
     <p id="coming-back" class="note" hidden></p>
+    <div id="stopping-all" class="buttons-row" role="status" hidden></div>
 
     <div class="bar output-bar">
       <h2>Output</h2>
@@ -84,6 +86,20 @@
     <h2 id="before-title"></h2>
     <div id="before-body"></div>
     <div class="buttons" id="before-buttons"></div>
+  </form>
+</dialog>
+
+<dialog id="stop-all-dialog">
+  <form method="dialog" class="fields">
+    <h2>Stop everything</h2>
+    <p id="stop-all-text"></p>
+    <label class="switch"><input type="checkbox" id="stop-all-quit" checked> then close AgentLoop itself</label>
+    <p class="note">Stopped loops stay stopped, also after a restart, until you start them.</p>
+    <div class="buttons">
+      <button type="submit">Cancel</button>
+      <button type="button" id="stop-all-kill" class="danger">Kill now</button>
+      <button type="button" id="stop-all-finish" class="primary">Stop after their items</button>
+    </div>
   </form>
 </dialog>
 

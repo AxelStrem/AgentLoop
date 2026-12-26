@@ -77,6 +77,9 @@ def _parser() -> argparse.ArgumentParser:
     kill.add_argument("loop")
     kill.add_argument("--fresh", action="store_true", help="have the next start begin a new session on the item rather than carry this one on; "
                       "its uncommitted changes are kept")
+    leave = sub.add_parser("quit", help="stop every loop once its item at work is done, and then the page; works with no page running")
+    leave.add_argument("--kill", action="store_true", help="end the sessions at work now; the next start carries them on")
+    leave.add_argument("--keep-page", action="store_true", help="stop the loops alone")
     status = sub.add_parser("status", help="what each loop is doing, or one")
     status.add_argument("loop", nargs="?")
     status.add_argument("--json", action="store_true", help="as JSON")
@@ -373,6 +376,8 @@ def _runner(args: argparse.Namespace) -> int:
                 for s in found:
                     print(s.line())
             return 0
+        if args.command == "quit":
+            return _quit(r, args.kill, args.keep_page)
         if args.command == "start":
             s = r.start_after(args.loop, args.after, args.why) if args.after else r.start(args.loop, why=args.why, fresh=args.fresh or None)
             print(f"Started {args.loop} on {s.project}; its output goes to {runner.output_path(args.loop)}")
@@ -393,6 +398,32 @@ def _runner(args: argparse.Namespace) -> int:
     except (config.ConfigError, runner.RunnerError) as error:
         print(f"agentloop {args.command}: {error}", file=sys.stderr)
         return 1
+
+
+def _quit(r, kill: bool, keep_page: bool) -> int:
+    """`quit` (item stop-everything): every loop ended, waited for here. A page's server sees what
+    was asked in the same file, and ends by itself once the loops have."""
+    import time
+
+    from agentloop import runner
+
+    asked = runner.ask_stop_all(kill=kill, quit=not keep_page)
+    told: list[str] | None = None
+    clear = 0
+    try:
+        while clear < 2:
+            left = r.stop_all(asked)
+            clear = 0 if left else clear + 1
+            if left and left != told:
+                told = left
+                print(f"Waiting for {len(left)} to finish: {', '.join(left)}", flush=True)
+            if clear < 2:
+                time.sleep(runner.SWEEP_EVERY)
+    except KeyboardInterrupt:
+        print("\nNot waited for: the loops still stop once their items are done. To end them now: agentloop quit --kill")
+        return 0
+    print("Every loop has ended." + ("" if keep_page else " A page that is open closes by itself in a few seconds."))
+    return 0
 
 
 def _pairs(given: list[str] | None, flag: str) -> dict[str, str]:
@@ -773,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
         return _approve_limit(args)
     if args.command == "check-usage":
         return _check_usage(args)
-    if args.command in ("start", "stop", "kill", "status"):
+    if args.command in ("start", "stop", "kill", "quit", "status"):
         return _runner(args)
     print(f"agentloop {args.command}: not built yet (item {_STUBS[args.command]})", file=sys.stderr)
     return 2

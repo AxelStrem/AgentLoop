@@ -152,7 +152,7 @@ def test_on_windows_start_after_waits_for_the_process_too(tmp_path, monkeypatch)
 
 
 def test_a_loop_whose_handover_failed_comes_back_when_serve_starts(tmp_path):
-    files = SimpleNamespace(kill=tmp_path / "kill", stop=tmp_path / "stop")
+    files = SimpleNamespace(kill=tmp_path / "kill", stop=tmp_path / "stop", started=tmp_path / "started.json")
     found = SimpleNamespace(settings={"autoStart": True})
     settings = SimpleNamespace(defaults={})
     said = {"state": "stopped", "endedBy": "update", "killed": False}

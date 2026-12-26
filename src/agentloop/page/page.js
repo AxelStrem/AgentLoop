@@ -212,6 +212,7 @@ async function readLoops() {
   state.loops = data.loops;
   state.loopsVersion = data.version;
   state.loginStart = data.loginStart || null;
+  state.stopAll = data.stopAll || null;
   renderLoops();
 }
 
@@ -323,6 +324,61 @@ const endedEmpty = (s) => !s.alive && !!s.comesBack && s.endedBy === "empty";
 
 // The loops nobody ended that are not running (item autoloops-start): serve starts them again as
 // it starts, so these are mostly ones it could not start, or ones that ended since it did.
+// Everything stopped at once (item stop-everything): the server ends the loops, and then itself.
+function askStopAll() {
+  const alive = state.loops.filter((l) => l.status.alive);
+  const working = alive.filter((l) => l.status.item).length;
+  $("stop-all-text").textContent = !alive.length ? "No loop is running."
+    : `${alive.length === 1 ? "1 loop is" : `${alive.length} loops are`} running, ${working || "none"} with an item at work.` +
+      (working ? " Items at work can be finished first, or killed now: a killed session's changes are left uncommitted, and the loop's next start carries it on." : "");
+  $("stop-all-kill").hidden = !working;
+  $("stop-all-finish").textContent = working ? "Stop after their items" : "Stop";
+  $("stop-all-dialog").showModal();
+}
+
+async function stopAll(kill, quit) {
+  $("stop-all-dialog").close();
+  try {
+    state.stopAll = (await api("POST", "/api/stop-all", { kill, quit })).stopAll;
+    drawStopAll();
+  } catch (error) {
+    failed(error);
+  }
+}
+
+async function stayOpen() {
+  try {
+    state.stopAll = (await api("POST", "/api/stop-all/stay", {})).stopAll;
+    drawStopAll();
+  } catch (error) {
+    failed(error);
+  }
+}
+
+function drawStopAll() {
+  const now = state.stopAll;
+  const el = $("stopping-all");
+  $("stop-all").disabled = !!now;
+  el.hidden = !now;
+  if (!now) return;
+  const left = state.loops.filter((l) => l.status.alive).map((l) => l.name);
+  el.replaceChildren(
+    h("span", { text: (left.length ? `${now.kill ? "Killing" : "Stopping, once their items are done"}: ${left.join(", ")}.` : "Every loop has ended.") +
+      (now.quit ? " AgentLoop then closes." : "") }),
+    now.kill || !left.length ? null : h("button", { type: "button", class: "danger", onclick: () => {
+      if (confirm("Kill the loops still running? Their changes are left uncommitted, and the next start carries them on.")) stopAll(true, now.quit);
+    } }, "Kill them now"),
+    now.quit ? h("button", { type: "button", onclick: stayOpen }, "Keep it open") : null);
+}
+
+// The server is gone, as it was asked to be: said instead of an error at each look.
+function closed(error) {
+  if (error instanceof ApiError || !state.stopAll || !state.stopAll.quit) return false;
+  say("AgentLoop has closed, and no loop is running. Start it again with: agentloop serve --open", true);
+  $("stopping-all").hidden = true;
+  return true;
+}
+
 function drawComingBack() {
   const back = state.loops.filter((l) => !l.status.alive && l.status.comesBack);
   const note = $("coming-back");
@@ -380,6 +436,7 @@ function renderLoops() {
   body.replaceChildren();
   $("no-loops").hidden = state.loops.length > 0;
   drawComingBack();
+  drawStopAll();
   drawSummary();
   for (const loop of state.loops) {
     const s = loop.status;
@@ -2033,6 +2090,9 @@ function editCopy(name, raw, base, problems) {
 }
 
 $("add-from-tracker").addEventListener("click", () => addFromTracker());
+$("stop-all").addEventListener("click", askStopAll);
+$("stop-all-finish").addEventListener("click", () => stopAll(false, $("stop-all-quit").checked));
+$("stop-all-kill").addEventListener("click", () => stopAll(true, $("stop-all-quit").checked));
 
 // This machine: its workers and its settings.
 
@@ -2450,7 +2510,7 @@ async function poll() {
       await loadLoops();
       if (!$("view-machine").hidden) await readUsage();
     } catch (error) {
-      failed(error);
+      if (!closed(error)) failed(error);
     }
   }
   setTimeout(poll, POLL_MS);

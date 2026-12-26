@@ -170,6 +170,11 @@ class Server(ThreadingHTTPServer):
         self.loop_locks: dict[str, threading.Lock] = {}
         self.locks_lock = threading.Lock()
         self.settings_lock = threading.Lock()
+        # Everything asked to stop (item stop-everything): what was asked before this server began
+        # ends the loops, and not the server. `ended` is the asking whose loops have all ended.
+        self.began = time.time()
+        self.ended: float | None = None
+        self.asked = threading.Event()
         super().__init__((host, port), Handler)
 
     @property
@@ -208,6 +213,43 @@ class Server(ThreadingHTTPServer):
         with self.locks_lock:
             return self.loop_locks.setdefault(name, threading.Lock())
 
+    def stopping_all(self) -> dict | None:
+        """What was asked of every loop at once, while some have yet to end or the server is to."""
+        asked = runner.stop_all_asked()
+        if asked is None or (asked["at"] == self.ended and not self._to_quit(asked)):
+            return None
+        return {"kill": bool(asked.get("kill")), "quit": self._to_quit(asked)}
+
+    def _to_quit(self, asked: dict) -> bool:
+        return bool(asked.get("quit")) and asked["at"] >= self.began
+
+    def follow_stop_all(self, every: float = runner.SWEEP_EVERY) -> None:
+        """Ends the loops when everything is asked to stop, from the page or by `agentloop quit`,
+        and then the server when that was asked too. Runs until then, in a thread of its own."""
+        clear = 0
+        while True:
+            self.asked.wait(every)
+            self.asked.clear()
+            asked = runner.stop_all_asked()
+            if asked is None:
+                continue
+            if asked["at"] != self.ended:
+                try:
+                    left = self.runner.stop_all(asked)
+                except (config.ConfigError, OSError) as error:
+                    if self.log:
+                        self.log(f"agentloop serve: the loops could not all be stopped: {type(error).__name__}")
+                    continue
+                # Seen ended twice: a loop may have been between two processes the first time.
+                clear = 0 if left else clear + 1
+                if clear < 2:
+                    continue
+                clear = 0
+                self.ended = asked["at"]
+            if self._to_quit(asked):
+                self.shutdown()
+                return
+
     def close(self) -> None:
         """Ends the server. The loops go on: each is a process of its own."""
         self.shutdown()
@@ -234,6 +276,8 @@ ROUTES = [
     ("POST", r"/api/loops/([^/]+)/setup", "setup_again"),
     ("POST", r"/api/loops/([^/]+)/clone", "clone_for_loop"),
     ("GET", r"/api/loops/([^/]+)/tags", "loop_tags"),
+    ("POST", r"/api/stop-all", "stop_all"),
+    ("POST", r"/api/stop-all/stay", "stay"),
     ("POST", r"/api/output", "output"),
     ("GET", r"/api/settings", "get_settings"),
     ("PUT", r"/api/settings", "put_settings"),
@@ -580,7 +624,8 @@ class Handler(BaseHTTPRequestHandler):
         machine = config.load_machine()
         self._json({"version": version(machine.settings.path),
                     "loops": [self._loop_dict(machine, found) for found in machine.settings.loops],
-                    "loginStart": self._login_start()})
+                    "loginStart": self._login_start(),
+                    "stopAll": self.server.stopping_all()})
 
     @staticmethod
     def _login_start() -> dict:
@@ -731,7 +776,28 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(HTTPStatus.BAD_REQUEST, "fresh is true or false.")
         return fresh
 
+    def route_stop_all(self) -> None:
+        """Every loop stopped, or killed, and then the server ended when `quit` (item
+        stop-everything): asked here, and done by `follow_stop_all`."""
+        given = self._body()
+        kill, leave = given.get("kill", False), given.get("quit", False)
+        if not isinstance(kill, bool) or not isinstance(leave, bool):
+            raise Refused(HTTPStatus.BAD_REQUEST, "kill and quit are true or false.")
+        runner.ask_stop_all(kill=kill, quit=leave)
+        self.server.asked.set()
+        self._json({"stopAll": self.server.stopping_all()})
+
+    def route_stay(self) -> None:
+        self._body()
+        runner.stay_open()
+        self._json({"stopAll": self.server.stopping_all()})
+
+    def _not_quitting(self) -> None:
+        if (self.server.stopping_all() or {}).get("quit"):
+            raise Refused(HTTPStatus.CONFLICT, "AgentLoop is closing: choose Keep it open first.")
+
     def route_start(self, name: str) -> None:
+        self._not_quitting()
         fresh = self._fresh()
         with self.server.loop_lock(name):
             self._json(self.server.runner.start(name, fresh=fresh).as_dict())
@@ -797,6 +863,7 @@ class Handler(BaseHTTPRequestHandler):
         """The page's Rerun setup: the setup's last run forgotten, so that a loop that is running
         runs the script before its next session; one that is stopped is started to run it alone,
         and ends (item project-setup)."""
+        self._not_quitting()
         self._body()
         machine, found = self._machine_loop(name)
         loaded = definition.project_for(machine, found, loop_mod.loop_dir(found.project, found.name), read=False)
@@ -1027,6 +1094,7 @@ def serve(port: int | None = None, open_browser: bool = False, host: str | None 
 
         webbrowser.open(server.url)
     previous = _end_on_sigterm()
+    threading.Thread(target=server.follow_stop_all, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1035,7 +1103,21 @@ def serve(port: int | None = None, open_browser: bool = False, host: str | None 
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
         server.server_close()
+        _say_left(server.runner)
     return 0
+
+
+def _say_left(the_runner: runner.Runner) -> None:
+    """The loops that go on without the page, and how to end them: closing it does not."""
+    try:
+        alive = [status.name for status in the_runner.statuses() if status.alive]
+    except (config.ConfigError, OSError):
+        return
+    if alive:
+        print(f"The page is closed. {len(alive)} loop{'' if len(alive) == 1 else 's'} still running: {', '.join(alive)}. "
+              "To stop them too: agentloop quit", flush=True)
+    else:
+        print("AgentLoop has ended; no loop is running.", flush=True)
 
 
 def restart_loops_left(the_runner: runner.Runner) -> list[str]:
