@@ -32,15 +32,21 @@ Differences from the script, each deliberate:
   loop to have the session fix it (item commit-refused). A hook that changed the files itself, as a
   formatter does, is only run again on what it left; an index another git holds is waited for; and
   the reason said is git's own, not a warning printed before it. The script stops at the first line.
+- A file a session took out of the repository but left on disk, with `git rm --cached`, is
+  committed as taken out (item commit-drops-untracking). `--only` reads the folder, not the index,
+  and would put it back, so such a commit is made from an index of its own (`_commit_untracking`).
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -65,17 +71,27 @@ HOOK_OUTPUT = 12000
 # The hooks that can refuse a commit.
 HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg")
 
+# Before the hash of a file that is on disk but deleted in the index, so that taking a file out of
+# the repository is a change to it even when what it holds stays the same.
+UNTRACKED = "untracked:"
+
+# Paths taken as they are written, a `*` or `[` in one matching only itself. Never set for a commit:
+# its hooks would inherit it, and their own patterns would match nothing.
+LITERAL = {"GIT_LITERAL_PATHSPECS": "1"}
+
 Snapshot = dict[Path, dict[str, str]]
 
 
-def _git(repo: Path, *args: str, paths: list[str] | None = None) -> subprocess.CompletedProcess:
+def _git(repo: Path, *args: str, paths: list[str] | None = None,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     # git warns on stderr (line endings, for one); whether a command worked is its exit code.
     # `paths` go in on stdin, not the command line: Windows refuses a command line over 32,767
     # characters, and a session that writes a thousand files is past it (WinError 206).
+    whole = {**os.environ, **env} if env else None
     if paths is None:
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=whole)
     return subprocess.run(["git", "-C", str(repo), *args, "--pathspec-from-file=-", "--pathspec-file-nul"],
-                          input="\0".join(paths).encode("utf-8"), capture_output=True)
+                          input="\0".join(paths).encode("utf-8"), capture_output=True, env=whole)
 
 
 def _text(data: bytes) -> str:
@@ -166,23 +182,19 @@ def changed(repo: Path) -> dict[str, str]:
     """The files git sees as changed in a repository, each with a hash of what it holds now:
     `Get-Changed`."""
     found: dict[str, str] = {}
-    done = _git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-    entries = _text(done.stdout).split("\0")
-    k = 0
-    while k < len(entries):
-        entry = entries[k]
-        k += 1
+    # Without renames: a file moved is one gone and one new, both the session's to commit. Paired,
+    # one taken out of the index but left on disk would hide behind a new file that is like it.
+    done = _git(repo, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+    for entry in _text(done.stdout).split("\0"):
         if len(entry) < 4:
             continue
-        if "R" in entry[:2] or "C" in entry[:2]:
-            # Followed by the name it had. A rename's old name is a file taken away, and is the
-            # session's to commit with the new one - or the old file stays in the commit beside it.
-            if "R" in entry[:2] and k < len(entries) and entries[k] and not (repo / entries[k]).is_file():
-                found[entries[k]] = "gone"
-            k += 1
         path = entry[3:]
         full = repo / path
-        found[path] = hashlib.sha1(full.read_bytes()).hexdigest().upper() if full.is_file() else "gone"
+        held = hashlib.sha1(full.read_bytes()).hexdigest().upper() if full.is_file() else "gone"
+        # One git does not ignore comes twice, `D ` and then `??`: the mark is kept.
+        if (entry[:2] == "D " and (full.is_file() or full.is_symlink())) or found.get(path, "").startswith(UNTRACKED):
+            held = UNTRACKED + held
+        found[path] = held
     return found
 
 
@@ -326,15 +338,72 @@ def _concluding(repo: Path) -> bool:
                for head in ("MERGE_HEAD", "CHERRY_PICK_HEAD"))
 
 
-def _unlocked(repo: Path, *args: str, paths: list[str] | None = None) -> subprocess.CompletedProcess:
+def _unlocked(repo: Path, *args: str, paths: list[str] | None = None,
+              env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """A git command that writes the index, tried again for a while when another git - an editor's,
     the owner's own - holds it. A lock left by one that died is never taken away: it may be alive."""
     until = time.monotonic() + INDEX_WAIT
     while True:
-        done = _git(repo, *args, paths=paths)
+        done = _git(repo, *args, paths=paths, env=env)
         if done.returncode == 0 or b"index.lock" not in done.stderr or time.monotonic() >= until:
             return done
         time.sleep(INDEX_EVERY)
+
+
+@contextlib.contextmanager
+def _index_of_head(repo: Path) -> Iterator[tuple[dict[str, str], subprocess.CompletedProcess]]:
+    """An index of its own that holds what HEAD does, gone afterwards: the environment that has git
+    use it, and the run that filled it. In a folder of its own, so that the lock of one a killed
+    loop left behind is in nobody's way."""
+    git_dir = Path(_text(_git(repo, "rev-parse", "--absolute-git-dir").stdout).strip())
+    folder = Path(tempfile.mkdtemp(prefix="agentloop-index-", dir=git_dir))
+    try:
+        env = {"GIT_INDEX_FILE": (folder / "index").as_posix()}
+        yield env, _git(repo, "read-tree", "HEAD", env=env)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _untracked(repo: Path, now: dict[str, str], mine: list[str]) -> set[str]:
+    """The files of `mine` taken out of the repository and left on disk. `git rm` and then writing
+    the file anew leaves the index the same way, and that is a changed file: so only one git now
+    ignores, or that holds what it did at HEAD."""
+    paths = [path for path in mine if now[path].startswith(UNTRACKED)]
+    if not paths:
+        return set()
+    ignored = subprocess.run(["git", "-C", str(repo), "check-ignore", "-z", "--stdin"],
+                             input="\0".join(paths).encode("utf-8"), capture_output=True)
+    out = set(_text(ignored.stdout).split("\0")) & set(paths)
+    if len(out) < len(paths):
+        with _index_of_head(repo) as (env, read):
+            differ = _git(repo, "diff", "--name-only", "--no-renames", "-z", env=env)
+            if read.returncode == 0 and differ.returncode == 0:
+                out |= set(paths) - set(_text(differ.stdout).split("\0"))
+    return out
+
+
+def _commit_untracking(repo: Path, message: str, mine: list[str], there: list[str]
+                       ) -> tuple[list[subprocess.CompletedProcess], subprocess.CompletedProcess]:
+    """Commit `mine`, of which only `there` stay in the repository, from an index made for it: what
+    the owner has staged is in the real one, and is neither committed nor touched. The runs that
+    led to the commit or followed it, and the commit's own - or the one that failed before it."""
+    with _index_of_head(repo) as (env, read):
+        runs = [read]
+        gone = sorted(set(mine) - set(there))
+        # Taken out first: a file may have given way to a folder of its name, whose files the
+        # removal would then match. Forced, since one the session added with `-f` is ignored; none
+        # that is ignored and not added is ever in `mine`.
+        for args, paths in ((("rm", "-q", "--cached", "--ignore-unmatch"), gone),
+                            (("add", "-f"), there)):
+            if paths and runs[-1].returncode == 0:
+                runs.append(_git(repo, *args, paths=paths, env={**env, **LITERAL}))
+        if runs[-1].returncode:
+            return runs[:-1], runs[-1]
+        done = _unlocked(repo, "commit", "-q", "-m", message, env=env)
+    if done.returncode == 0:
+        # The real index still holds these as they were before.
+        runs.append(_unlocked(repo, "reset", "-q", paths=mine, env=LITERAL))
+    return runs, done
 
 
 def _has_hook(repo: Path) -> bool:
@@ -348,6 +417,12 @@ def _same_as_head(repo: Path, paths: list[str]) -> bool:
     return differ.returncode == 0 and not set(_text(differ.stdout).split("\0")) & set(paths)
 
 
+def _touched(repo: Path, now: dict[str, str], paths: list[str]) -> bool:
+    """Whether any of the files holds something else than it did; adding one is no such change."""
+    after = changed(repo)
+    return any(after.get(path, "").removeprefix(UNTRACKED) != now[path].removeprefix(UNTRACKED) for path in paths)
+
+
 def _reason(*runs: subprocess.CompletedProcess) -> str:
     """Why git failed, in a line: its `fatal:` or `error:`, else the first line that is no warning -
     one about line endings comes before the reason, and is none."""
@@ -356,6 +431,11 @@ def _reason(*runs: subprocess.CompletedProcess) -> str:
     if any("tell me who you are" in line for line in lines):
         return "git has no name and email to commit with here: set user.name and user.email with git config"
     return next((line for line in lines if line.startswith(("fatal:", "error:"))), lines[0] if lines else "git gave no reason")
+
+
+def _command(run: subprocess.CompletedProcess) -> str:
+    # ["git", "-C", <repository>, <command>, ...]
+    return run.args[3]
 
 
 def nameless(repos: list[Path]) -> list[Path]:
@@ -399,8 +479,11 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
             # folder and the index - a file taken away with `git rm` or `git mv` - and the new
             # files beside it are then unknown to the commit. A gone one needs no adding; the
             # commit takes it as it stands.
-            there = [path for path in mine if (repo / path).exists()]
-            added = [_unlocked(repo, "add", paths=there)] if there else []
+            # One untracked and left on disk must not be added either: that tracks it again.
+            untracked = _untracked(repo, now, mine)
+            there = [path for path in mine if path not in untracked and (repo / path).exists()]
+            apart = bool(untracked) and not concluding
+            added = [_unlocked(repo, "add", paths=there)] if there and not apart else []
             if concluding:
                 # git commits a merge or cherry-pick whole, never some of its files. A session's
                 # own is all its own: git begins one only on an index that matches HEAD, so the
@@ -413,6 +496,8 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                     result.ok = False
                     return result
                 done = _unlocked(repo, "commit", "-q", "--no-edit", "-m", message)
+            elif apart:
+                added, done = _commit_untracking(repo, message, mine, there)
             else:
                 # --only: these files and nothing else, whatever the owner has staged.
                 done = _unlocked(repo, "commit", "-q", "--only", "-m", message, paths=mine)
@@ -420,9 +505,9 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                 # git exits 1 for a hook that refused, or with nothing to commit, and 128 for most
                 # faults of its own - but 1 too for a new file it could not add.
                 failed = [run for run in added if run.returncode]
-                refused = done.returncode == 1 and not failed
+                refused = done.returncode == 1 and not failed and _command(done) == "commit"
                 hook = refused and _has_hook(repo)
-                if hook and repo not in rerun and any(changed(repo).get(path) != now[path] for path in mine):
+                if hook and repo not in rerun and _touched(repo, now, mine):
                     # The hook changed the files, as a formatter does, and may take what it left.
                     result.said.append(f"changed in {repo.name} by its commit hook, and tried again")
                     rerun.add(repo)
@@ -440,6 +525,9 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
                     result.said.append(f"not committed in {repo.name}: {_reason(*failed, done)}")
                 result.ok = False
                 return result
+            for run in added:
+                if run.returncode:
+                    result.said.append(f"committed in {repo.name}, but git {_command(run)} failed beside it: {_reason(run)}")
             result.said.append(f"committed in {repo.name}: {_head(repo, '%h %s')} ({len(mine)} files)")
             # How much it changed, for weighing a session's cost against its work. `tracker` is
             # the script's mark on its tracker's repository, whose lines are notes: no repository
