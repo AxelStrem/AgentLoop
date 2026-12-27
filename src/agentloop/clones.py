@@ -58,7 +58,7 @@ def without_credentials(url: str) -> str:
     return re.sub(r"(://)[^/@]*@", r"\1", url)
 
 
-def _comparable(url: str) -> str:
+def comparable(url: str) -> str:
     """An address as two that mean the same repository both read: no credentials, no trailing `/`
     or `.git`; for a remote one its host in lower case and its path, whether it is written as a URL
     or as ssh's `user@host:path`, so that an https clone and an ssh one of a repository are the
@@ -84,7 +84,7 @@ def _comparable(url: str) -> str:
 
 
 def same_address(a: str, b: str) -> bool:
-    return _comparable(a) == _comparable(b)
+    return comparable(a) == comparable(b)
 
 
 def _remotes(folder: Path) -> list[str]:

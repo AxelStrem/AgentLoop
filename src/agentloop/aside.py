@@ -87,7 +87,8 @@ class Asked:
             return "the loop was killed"
         for _, subject in found.commits:
             ticket = self.ticket(subject)
-            if ticket is None or (self.session and ticket[0] == self.item["handle"]):
+            # One this loop has claimed itself: the session's item, or one an earlier run could not push.
+            if ticket is None or ticket[0] in self.run.claimed:
                 continue
             if str(ticket[1].get("working")).lower() == "true":
                 return f"another loop is working on {ticket[0]}, which one of them is of"
@@ -181,13 +182,9 @@ class Asked:
         else:
             begun = f"After a session on <#{self.item['handle']}>, {_count(n, 'commit')} in {repo} could not be pushed"
         if found.checked:
-            clash = f"Git can combine the two, but both sides changed {files}, and the result "
-            clash += (f"did not pass its check: {found.why}" if found.why
-                      else "has to be checked first. No agent has done that yet, and no tests were run")
+            clash = f"Git can combine the two, but both sides changed {files}, and the result did not pass its check: {found.why}"
         elif files:
-            clash = f"Putting {_code(found.commit)} on top of that conflicts in {files}"
-            clash += (f", and the session did not resolve it: {found.why}" if found.why
-                      else ". No agent has tried to resolve it, and no tests were run")
+            clash = f"Putting {_code(found.commit)} on top of that conflicts in {files}, and the session did not resolve it: {found.why}"
         else:
             clash = f"Putting {them} on top of that failed: {found.why}"
         rows = []

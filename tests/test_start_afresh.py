@@ -32,7 +32,7 @@ with loop.file_lock(loop.lock_path("p", "l")):
     loop.write_json(folder / "status.json", {"state": "running", "pid": os.getpid()})
     while not (sys.argv[2] == "ends" and (folder / "kill").exists()):
         time.sleep(0.05)
-    record = loop.read_interrupted(loop.interrupted_path(folder))
+    record = loop.read_record(loop.interrupted_path(folder))
     if record:
         loop.write_json(loop.interrupted_path(folder), dict(record, ended="killed"))
     (folder / "kill").unlink()

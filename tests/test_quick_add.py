@@ -350,6 +350,7 @@ def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
     run.inbox_failed = {}
     run.inbox_left = set()
     run.claimed = set()
+    run.kept = set()
     run.requests_claimed = set()
     run.claims_file = loop.claims_path(folder)
     run.run_cost = 0.0

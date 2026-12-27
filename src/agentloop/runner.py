@@ -160,6 +160,8 @@ class LoopStatus:
     awaiting: list | None = None
     unheard: int = 0
     voiceProblem: str | None = None
+    # Why a push or a pull waits, with no item begun until it works (item unpushed-finished).
+    pushProblem: str | None = None
     # Files left uncommitted, changed before a session and again (item leftfiles), as {repo, path,
     # sessions, since}; and what a held loop waits for: "left" for those, none for a definition.
     leftFiles: list | None = None
@@ -277,7 +279,7 @@ def _begun_before(files: _Files, asked: dict | None) -> bool:
 
 def cut_off(files: _Files) -> dict | None:
     """The session a loop that is not running left cut off, as the page is told of it."""
-    record = loop_mod.read_interrupted(loop_mod.interrupted_path(files.dir))
+    record = loop_mod.read_record(loop_mod.interrupted_path(files.dir))
     if record is None or not record.get("item"):
         return None
     resumes = record.get("resumes")

@@ -1,19 +1,22 @@
 """A loop's clones kept in step with their upstream (items git-sync, merge-conflicts,
 clean-replay-unchecked, triage-before-dirty-tree-repair): the pull before a session fast-forwards a
-clone that is only behind, leaves the owner's changes alone, and replays and pushes the commits an
-earlier push left local; the push after one has the session settle a conflict; and what neither can
-push goes to a branch of its own and is asked about, the clone going on without it. Driven in real
+clone that is only behind, and pushes the commits an earlier run left local; both have a session
+settle a conflict; what it cannot settle goes to a branch of its own and is asked about, the clone
+going on without it; and neither is given up while a commit is still local, or the owner's changes
+are in the way (item unpushed-finished). Driven in real
 git repositories, an upstream and two clones of it, all on this machine; and on a bare Run, as
 test_resume drives its, for what the loop asks, and on which item."""
 import json
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from agentloop import commits, loop, sync
+from agentloop import commits, config, loop, sync
 from agentloop.aside import Asked
 
 from test_commits import git, make_repo
@@ -67,19 +70,24 @@ class Owner:
         return sync.Aside(lambda found: self.keeps, lambda found: self.asked.append(found) or self.writes)
 
 
-def _pull(mine, tmp_path: Path, owner=None):
+def _pull(mine, tmp_path: Path, owner=None, resolve=None, check=None, **more):
     said = []
     repos = mine if isinstance(mine, list) else [mine]
     owner = owner or Owner()
-    stopped = sync.pull(repos, tmp_path / "sync", owner.aside(), lambda text, colour=None: said.append(text))
+    stopped = sync.pull(repos, tmp_path / "sync", resolve or _never, check or _never, owner.aside(),
+                        lambda text, colour=None: said.append(text), lock=tmp_path / "state" / "commit.lock", **more)
     return stopped, said
 
 
 def _push(mine: Path, tmp_path: Path, resolve, check=None, owner=None):
     said = []
     stopped = sync.push([mine], tmp_path / "sync", resolve, check or _never, (owner or Owner()).aside(),
-                        lambda text, colour=None: said.append(text))
+                        lambda text, colour=None: said.append(text), lock=tmp_path / "state" / "commit.lock")
     return stopped, said
+
+
+def _unable(conflict):
+    return "not plain"
 
 
 def _never(conflict):
@@ -95,16 +103,148 @@ def test_a_clone_only_behind_is_fast_forwarded(world, tmp_path):
     assert any("pulled in mine" in line for line in said)
 
 
-def test_the_owners_changes_in_a_file_the_pull_changes_are_left_alone(world, tmp_path):
+def test_the_owners_changes_in_a_file_the_pull_changes_stop_it_and_are_left_alone(world, tmp_path):
     upstream, mine, theirs = world
     _commit(theirs, "owner.txt", "theirs\n", "theirs", send=True)
     (mine / "owner.txt").write_text("the owner's work\n", encoding="utf-8", newline="\n")
     was = _head(mine)
-    stopped, said = _pull(mine, tmp_path)
-    assert stopped is None
+    stopped, _ = _pull(mine, tmp_path)
+    assert stopped.blocked == ("owner.txt",) and "owner.txt" in stopped.why and not stopped.waits
     assert _head(mine) == was
     assert (mine / "owner.txt").read_text(encoding="utf-8") == "the owner's work\n"
-    assert any("not pulled" in line for line in said)
+    # A cut-off session's own changes do not keep it from going on.
+    stopped, said = _pull(mine, tmp_path, own_changes=True)
+    assert stopped is None and _head(mine) == was and any("not pulled" in line for line in said)
+
+
+def test_changes_the_pull_brings_itself_are_no_obstacle(world, tmp_path):
+    """Files copied from a clone whose session pushed them after: they are the upstream's own."""
+    upstream, mine, theirs = world
+    git(theirs, "rm", "-q", "README.md")
+    (theirs / "new.txt").write_text("new\n", encoding="utf-8", newline="\n")
+    _commit(theirs, "owner.txt", "theirs\n", "theirs", send=True)
+    (mine / "new.txt").write_text("new\n", encoding="utf-8", newline="\n")
+    (mine / "owner.txt").write_text("theirs\n", encoding="utf-8", newline="\n")
+    git(mine, "add", "owner.txt")
+    (mine / "README.md").unlink()
+    (mine / "own.txt").write_text("the owner's work\n", encoding="utf-8", newline="\n")
+    stopped, said = _pull(mine, tmp_path)
+    assert stopped is None and _head(mine) == _head(upstream, "main"), said
+    assert git(mine, "status", "--porcelain").split() == ["??", "own.txt"]
+    assert any("new.txt" in line for line in said)
+
+
+def test_one_change_of_the_owners_own_keeps_all_of_them(world, tmp_path):
+    upstream, mine, theirs = world
+    (theirs / "new.txt").write_text("new\n", encoding="utf-8", newline="\n")
+    _commit(theirs, "owner.txt", "theirs\n", "theirs", send=True)
+    (mine / "new.txt").write_text("new\n", encoding="utf-8", newline="\n")
+    (mine / "owner.txt").write_text("the owner's work\n", encoding="utf-8", newline="\n")
+    stopped, _ = _pull(mine, tmp_path)
+    assert stopped.blocked == ("owner.txt",)
+    assert (mine / "new.txt").read_text(encoding="utf-8") == "new\n"
+
+
+def test_a_change_staged_on_the_way_to_the_same_file_is_kept(world, tmp_path):
+    upstream, mine, theirs = world
+    _commit(theirs, "owner.txt", "theirs\n", "theirs", send=True)
+    (mine / "owner.txt").write_text("staged\n", encoding="utf-8", newline="\n")
+    git(mine, "add", "owner.txt")
+    (mine / "owner.txt").write_text("theirs\n", encoding="utf-8", newline="\n")
+    stopped, _ = _pull(mine, tmp_path)
+    assert stopped.blocked == ("owner.txt",) and git(mine, "show", ":owner.txt") == "staged\n"
+
+
+def test_a_remote_out_of_reach_is_waited_for(world, tmp_path):
+    upstream, mine, theirs = world
+    git(mine, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+    stopped, _ = _pull(mine, tmp_path)
+    assert stopped.waits
+    _commit(mine, "mine.txt", "mine\n", "mine")
+    stopped, _ = _push(mine, tmp_path, _never)
+    assert stopped.waits and "origin" in stopped.why
+
+
+def test_commits_nothing_has_overtaken_are_pushed_before_the_session(world, tmp_path):
+    upstream, mine, theirs = world
+    _commit(mine, "mine.txt", "mine\n", "mine")
+    stopped, _ = _pull(mine, tmp_path)
+    assert stopped is None and _head(mine) == _head(upstream, "main")
+
+
+# Whose turn it is to push
+
+def test_a_loop_that_lost_a_race_goes_first_the_next_time(coded, tmp_path):
+    """Yesterday's loss: each check took minutes, and another loop pushed in every one."""
+    upstream, mine, theirs = coded
+    third = _clone(upstream, tmp_path / "third")
+    _widened(mine)
+    _called(theirs)
+    waited, given = [], []
+
+    def push_from(repo, name):
+        # Another loop of this machine, as its own push goes.
+        _commit(repo, name, "x\n", name)
+        stopped = sync.push([repo], tmp_path / f"sync-{name}", _never, _never, Owner().aside(),
+                            lambda text, colour=None: waited.append(text), lock=tmp_path / "state" / "commit.lock")
+        waited.append(stopped)
+
+    other = threading.Thread(target=push_from, args=(third, "late.txt"))
+
+    def check(combined):
+        given.append(combined.head)
+        if len(given) == 1:
+            _commit(theirs, "code.py", CODE + "more = count('b')\n# again\n", "again", send=True)
+        elif len(given) == 2:
+            other.start()
+            time.sleep(1.5)
+            # Kept out for as long as the check takes.
+            assert not _has(upstream, "main:late.txt") and any("waiting" in str(line) for line in waited)
+        return None
+
+    stopped, said = _push(mine, tmp_path, _never, check)
+    other.join(60)
+    assert stopped is None and len(given) == 2, said
+    assert waited[-1] is None and _has(upstream, "main:late.txt")
+    # Mine first, and the other's on top of it.
+    assert git(upstream, "log", "-2", "--format=%s", "main").splitlines() == ["late.txt", "widens count"]
+
+
+def test_a_turn_that_is_never_given_up_is_not_waited_for_for_good(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    monkeypatch.setattr(sync, "TURN_WAIT", 0.0)
+    held = sync.Turn(tmp_path / "state" / "turns", theirs, sync.upstream(theirs), print, lambda: False)
+    held.take()
+    try:
+        _commit(mine, "mine.txt", "mine\n", "mine")
+        stopped, said = _push(mine, tmp_path, _never)
+    finally:
+        held.end()
+    assert stopped is None and _head(mine) == _head(upstream, "main") and any("without waiting" in line for line in said)
+
+
+@pytest.mark.parametrize("said,raced,reason", [
+    ("!\tHEAD:refs/heads/main\t[rejected] (fetch first)", True, ""),
+    ("!\tHEAD:refs/heads/main\t[remote rejected] (cannot lock ref 'refs/heads/main': is at 1 but expected 2)", True, None),
+    ("!\tHEAD:refs/heads/main\t[remote rejected] (failed to update ref)", True, None),
+    ("!\tHEAD:refs/heads/main\t[remote rejected] (protected branch hook declined)", False, "protected branch hook declined"),
+    ("", False, ""),
+])
+def test_what_a_remote_says_of_a_refused_push(said, raced, reason):
+    done = subprocess.CompletedProcess([], 1, f"To somewhere\n{said}\nDone\n".encode(), b"")
+    assert sync._refused(done) is raced
+    assert reason is None or sync._reason(done) == reason
+
+
+def test_a_push_the_remote_will_never_take_is_not_tried_again(world, tmp_path):
+    upstream, mine, theirs = world
+    hook = upstream / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    _commit(mine, "mine.txt", "mine\n", "mine")
+    stopped, _ = _push(mine, tmp_path, _never)
+    assert not stopped.waits and "pre-receive hook declined" in stopped.why
 
 
 def test_commits_left_local_are_replayed_and_pushed_before_the_session(world, tmp_path):
@@ -176,16 +316,30 @@ def test_markers_left_in_a_resolution_are_set_aside(world, tmp_path):
     assert stopped is None and "conflict markers" in owner.asked[0].why
 
 
-def test_before_a_session_a_conflict_is_set_aside_untried(world, tmp_path):
+def test_before_a_session_a_conflict_is_resolved_too(world, tmp_path):
+    upstream, mine, theirs = world
+    _diverged(mine, theirs)
+
+    def resolve(conflict):
+        assert conflict.onto == _head(upstream, "main")
+        _write(conflict.worktree / "README.md", "one\ntheirs\nmine\nthree\n")
+
+    owner = Owner()
+    stopped, _ = _pull(mine, tmp_path, owner, resolve)
+    assert stopped is None and not owner.asked
+    assert _head(mine) == _head(upstream, "main") and _upstream_file(upstream, "README.md") == "one\ntheirs\nmine\nthree\n"
+
+
+def test_before_a_session_an_unresolved_conflict_is_set_aside(world, tmp_path):
     upstream, mine, theirs = world
     _diverged(mine, theirs)
     (mine / "owner.txt").write_text("the owner's work\n", encoding="utf-8", newline="\n")
     was = _head(mine)
     owner = Owner()
-    stopped, said = _pull(mine, tmp_path, owner)
+    stopped, said = _pull(mine, tmp_path, owner, _unable)
     assert stopped is None
     [found] = owner.asked
-    assert found.why == "" and found.files == ("README.md",) and "mine" in found.commit
+    assert found.why == "not plain" and found.files == ("README.md",) and "mine" in found.commit
     assert found.branch == _branch(mine, was) and _head(upstream, found.branch) == was
     assert _head(mine) == _head(upstream, "main")
     assert (mine / "README.md").read_text(encoding="utf-8") == "one\ntheirs\nthree\n"
@@ -200,11 +354,9 @@ def test_changes_in_the_way_keep_the_commits_where_they_are(world, tmp_path):
     (mine / "README.md").write_text("the owner's work\n", encoding="utf-8", newline="\n")
     was = _head(mine)
     owner = Owner()
-    stopped, said = _pull(mine, tmp_path, owner)
-    # Before a session it starts from what the clone has; after one the loop stops.
-    assert stopped is None and any("changes here are in files" in line for line in said)
-    stopped, _ = _push(mine, tmp_path, lambda conflict: "not plain", owner=owner)
-    assert isinstance(stopped, sync.Stopped) and stopped.why == "not plain"
+    # Found before a session is spent on the conflict: the clone could not be moved to the result.
+    for stopped in (_pull(mine, tmp_path, owner)[0], _push(mine, tmp_path, _never, owner=owner)[0]):
+        assert stopped.blocked == ("README.md",)
     assert _head(mine) == was and not owner.asked and not _has(mine, _branch(mine, was))
     assert (mine / "README.md").read_text(encoding="utf-8") == "the owner's work\n"
 
@@ -225,12 +377,12 @@ def test_a_question_that_cannot_be_written_stops_with_the_clone_as_it_was(world,
     upstream, mine, theirs = world
     _diverged(mine, theirs)
     was = _head(mine)
-    stopped, _ = _pull(mine, tmp_path, Owner(writes=False))
+    stopped, _ = _pull(mine, tmp_path, Owner(writes=False), _unable)
     assert isinstance(stopped, sync.Stopped) and "could not be written" in stopped.why
     assert _head(mine) == was
     # The next start finds the branch it made, and goes on from there.
     owner = Owner()
-    stopped, _ = _pull(mine, tmp_path, owner)
+    stopped, _ = _pull(mine, tmp_path, owner, _unable)
     assert stopped is None and len(owner.asked) == 1 and _head(mine) == _head(upstream, "main")
 
 
@@ -240,7 +392,7 @@ def test_a_branch_that_cannot_be_pushed_is_kept_here_and_said_so(world, tmp_path
     was = _head(mine)
     git(mine, "remote", "set-url", "--push", "origin", str(tmp_path / "nowhere.git"))
     owner = Owner()
-    stopped, said = _pull(mine, tmp_path, owner)
+    stopped, said = _pull(mine, tmp_path, owner, _unable)
     assert stopped is None and not owner.asked[0].pushed
     assert any("on this machine only" in line for line in said)
     assert _head(mine, _branch(mine, was)) == was and _head(mine) == _head(upstream, "main")
@@ -251,9 +403,8 @@ def test_a_commit_made_meanwhile_keeps_the_clone_where_it_is(world, tmp_path):
     _diverged(mine, theirs)
     owner = Owner()
     aside = sync.Aside(lambda found: _commit(mine, "meanwhile.txt", "x\n", "meanwhile"), owner.aside().ask)
-    said = []
-    stopped = sync.pull([mine], tmp_path / "sync", aside, lambda text, colour=None: said.append(text))
-    assert stopped is None and not owner.asked
+    stopped = sync.push([mine], tmp_path / "sync", _unable, _never, aside, lambda text, colour=None: None, lock=tmp_path / "commit.lock")
+    assert stopped.waits and not owner.asked
     assert git(mine, "log", "-1", "--format=%s").strip() == "meanwhile"
 
 
@@ -263,7 +414,7 @@ def test_the_next_clone_is_pulled_after_one_is_set_aside(world, tmp_path):
     other = _clone(upstream, tmp_path / "other")
     git(other, "reset", "-q", "--hard", "HEAD~1")
     owner = Owner()
-    stopped, _ = _pull([mine, other], tmp_path, owner)
+    stopped, _ = _pull([mine, other], tmp_path, owner, _unable)
     assert stopped is None and len(owner.asked) == 1
     assert _head(mine) == _head(other) == _head(upstream, "main")
 
@@ -277,7 +428,6 @@ def _loop_run(tmp_path, monkeypatch, mine, sessions):
     (tmp_path / "run").mkdir()
     run = bare_run(tmp_path / "run", monkeypatch, mine, sessions, {"item": dict(ITEM, stage="testing")}, push=True)
     run.worktrees = run.loop_dir / "sync"
-    run.conflict = run.combined = None
     picks = [ITEM]
     run.read_next = lambda *args: dict(picks.pop(0)) if picks else {"signal": "Nothing to work."}
     return run
@@ -315,6 +465,11 @@ class Tracker:
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
 
+def _no(spec):
+    """A session asked to settle a replay, which it cannot."""
+    return done("UNMERGED: both rewrote the same line")
+
+
 def _work(mine):
     def work(spec):
         (mine / "new.py").write_text("y = 1\n")
@@ -335,18 +490,36 @@ def _of(mine, theirs, *subjects):
     _commit(theirs, "README.md", "one\ntheirs\nthree\n", "theirs", send=True)
 
 
+def test_commits_found_before_an_item_are_settled_by_a_session_of_their_own(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    _of(mine, theirs, "other: did a thing [opus high]")
+
+    def settle(spec):
+        _write(tmp_path / "run" / "loop" / "sync" / "mine" / "README.md", "one\ntheirs\nmine\nthree\n")
+        return done("MERGED: kept both")
+
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [settle, _work(mine)], {"other": {"handle": "other", "stage": "ready"}})
+    assert run._loop() == 0
+    first, second = run.specs
+    assert not first.resume and "do not work on item" in first.prompt and "never pushed" in first.prompt and "MERGED:" in first.prompt
+    assert _head(upstream, "main~1")[:12] in first.prompt or "git archive" in first.prompt
+    assert not second.resume and second.session_id != first.session_id and "Build it as its plan says" in second.prompt
+    assert not tracker.wrote and not run.kept
+    assert _upstream_file(upstream, "README.md") == "one\ntheirs\nmine\nthree\n"
+    assert "new.py" in git(upstream, "ls-tree", "--name-only", "main")
+
+
 def test_commits_of_an_open_item_are_asked_about_on_it_and_the_work_begins(world, tmp_path, monkeypatch):
     upstream, mine, theirs = world
     _of(mine, theirs, "other: did a thing [opus high]")
     was = _head(mine)
-    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], {"other": {"handle": "other", "stage": "ready"}})
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_no, _work(mine)], {"other": {"handle": "other", "stage": "ready"}})
     assert run._loop() == 0
-    # One session, the item's own: nobody was asked to resolve anything.
-    [spec] = run.specs
+    [_, spec] = run.specs
     assert "Build it as its plan says" in spec.prompt
     [(command, handle, _, text)] = tracker.wrote
     assert (command, handle) == ("ask-unpushed", "other")
-    assert _branch(mine, was) in text and "of this item" in text and "`README.md`" in text and "no tests were run" in text
+    assert _branch(mine, was) in text and "of this item" in text and "`README.md`" in text and "both rewrote the same line" in text
     assert was[:12] in text and "tracker.py ask" not in text
     assert "new.py" in git(upstream, "ls-tree", "--name-only", "main")
     assert _upstream_file(upstream, "README.md") == "one\ntheirs\nthree\n"
@@ -365,9 +538,9 @@ def test_other_commits_are_asked_about_on_an_item_of_their_own(world, tmp_path, 
     upstream, mine, theirs = world
     _of(mine, theirs, *subjects)
     was = _head(mine)
-    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], items)
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_no, _work(mine)], items)
     run.beside = lambda: ["side"]
-    assert run._loop() == 0 and len(run.specs) == 1
+    assert run._loop() == 0 and len(run.specs) == 2
     if says is None:
         # At testing it takes the loop's question, as an agent's would be refused.
         assert [w[:2] for w in tracker.wrote] == [("ask-unpushed", "other")]
@@ -382,9 +555,9 @@ def test_other_commits_are_asked_about_on_an_item_of_their_own(world, tmp_path, 
 def test_an_item_whose_own_commits_are_asked_about_is_not_begun(world, tmp_path, monkeypatch):
     upstream, mine, theirs = world
     _of(mine, theirs, "item: planned it")
-    run, tracker = _ready(tmp_path, monkeypatch, mine, [])
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_no])
     assert run._loop() == 0
-    assert not run.specs and not run.claimed
+    assert len(run.specs) == 1 and not run.claimed
     assert [w[:2] for w in tracker.wrote] == [("ask-unpushed", "item")]
     assert "item waits for the answer, and is not begun" in "\n".join(run.lines)
     assert _head(mine) == _head(upstream, "main")
@@ -408,16 +581,16 @@ def test_a_question_asked_by_a_start_that_was_cut_off_is_not_asked_again(world, 
     _of(mine, theirs, "other: did it")
     was = _head(mine)
     asked = {"stage": "planning", "flags": "asked", "comments": [{"body": f"on {_branch(mine, was)}"}]}
-    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], {"other": asked})
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_no, _work(mine)], {"other": asked})
     assert run._loop() == 0
-    assert not tracker.wrote and len(run.specs) == 1 and _head(mine) == _head(upstream, "main")
+    assert not tracker.wrote and len(run.specs) == 2 and _head(mine) == _head(upstream, "main")
 
 
 def test_the_loop_stops_before_the_item_when_the_question_cannot_be_written(world, tmp_path, monkeypatch):
     upstream, mine, theirs = world
     _of(mine, theirs, "other: did it")
     was = _head(mine)
-    run, tracker = _ready(tmp_path, monkeypatch, mine, [], {"other": {"stage": "ready"}}, fails=("ask-unpushed",))
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_no], {"other": {"stage": "ready"}}, fails=("ask-unpushed",))
     assert run._loop() == 1
     text = "\n".join(run.lines)
     assert "could not be written to the tracker" in text and "item is not begun" in text and "no server" in text
@@ -467,7 +640,7 @@ def test_a_finish_as_the_question_says_is_committed_by_the_loop(world, tmp_path,
     upstream, mine, theirs = world
     _commit(mine, "added.bin", "\0\1\n", "other: adds a file")
     _of(mine, theirs, "other: did it")
-    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)], {"other": {"stage": "ready"}})
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [_no, _work(mine)], {"other": {"stage": "ready"}})
     assert run._loop() == 0
     git(theirs, "pull", "-q", "--ff-only")
     [(_, _, _, text)] = tracker.wrote
@@ -499,7 +672,7 @@ def test_the_question_is_written_on_a_server_and_answered_by_a_click(world, tmp_
     run.tags = loop.Run.tags.__get__(run)
     run._tags = None
     asked = Asked(run, {"handle": "alpha"})
-    assert sync.pull([mine], tmp_path / "sync", asked.aside(), run.say) is None, run.lines
+    assert sync.pull([mine], tmp_path / "sync", _unable, _never, asked.aside(), run.say) is None, run.lines
     handle = f"unpushed-{was[:10]}"
     item = shown(served, handle)
     assert item["stage"] == "planning" and set(item["flags"].split(", ")) == {"auto", "asked"}
@@ -580,7 +753,7 @@ def test_an_item_whose_push_stops_the_loop_stays_claimed(world, tmp_path, monkey
     assert not [what for what, _ in seen if what == "release"]
     assert ("finish", True) not in seen
     text = "\n".join(run.lines)
-    assert "item stays claimed until this loop starts again" in text and "both rewrote the same line" in text
+    assert "item stays claimed until its commit is pushed" in text and "both rewrote the same line" in text
 
 
 # Item clean-replay-unchecked: a replay git finishes can still be broken, when the two sides
@@ -681,10 +854,9 @@ def test_no_check_is_run_when_the_owners_changes_keep_the_clone_where_it_is(code
     _called(theirs)
     _write(mine / "owner.txt", "the owner's work\n")
     was = _head(mine)
-    stopped, said = _pull(mine, tmp_path)
-    assert stopped is None and _head(mine) == was
+    stopped, _ = _pull(mine, tmp_path)
+    assert stopped.blocked == ("owner.txt",) and _head(mine) == was
     assert (mine / "owner.txt").read_text(encoding="utf-8") == "the owner's work\n"
-    assert any("not pushed" in line for line in said)
 
 
 def test_a_commit_made_in_the_clone_during_a_check_is_kept(coded, tmp_path):
@@ -746,12 +918,129 @@ def test_the_loop_has_the_session_check_its_own_commits_replay(coded, tmp_path, 
     assert _upstream_file(upstream, "code.py") == MENDED and _head(mine) == _head(upstream, "main")
 
 
-def test_before_an_item_a_file_both_sides_changed_is_asked_about_unchecked(coded, tmp_path, monkeypatch):
+def test_before_an_item_a_file_both_sides_changed_is_checked(coded, tmp_path, monkeypatch):
     upstream, mine, theirs = coded
     _widened(mine)
     _called(theirs)
-    run, tracker = _ready(tmp_path, monkeypatch, mine, [_work(mine)])
+
+    def check(spec):
+        assert "do not work on item" in spec.prompt and "nobody has run the two together" in spec.prompt
+        _write(tmp_path / "run" / "loop" / "sync" / "mine" / "code.py", MENDED)
+        return done("MERGED: gave the new call its gap")
+
+    run, tracker = _ready(tmp_path, monkeypatch, mine, [check, _work(mine)])
+    assert run._loop() == 0 and len(run.specs) == 2 and not tracker.wrote
+    assert _upstream_file(upstream, "code.py") == MENDED
+
+
+# Item unpushed-finished: an item is done with only once its commit is upstream.
+
+def test_a_push_that_cannot_be_made_is_made_again_before_anything_else(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    address = git(mine, "remote", "get-url", "origin").strip()
+
+    def work(spec):
+        (mine / "new.py").write_text("y = 1\n")
+        git(mine, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+        return done()
+
+    run = _loop_run(tmp_path, monkeypatch, mine, [work])
+    seen = _watched(run, upstream, mine)
+    waited = []
+
+    def sleep(seconds):
+        if run.status.get("pushProblem"):
+            waited.append(run.status["pushProblem"])
+            assert run.claimed == run.kept == {"item"} and not [what for what, _ in seen if what == "release"]
+            assert json.loads(run.claims_file.read_text(encoding="utf-8"))["unsent"] == ["item"]
+            if len(waited) == 40:
+                git(mine, "remote", "set-url", "origin", address)
+
+    run.clock = SimpleNamespace(now=lambda: 1_800_000_000.0, sleep=sleep)
+    assert run._loop() == 0
+    assert len(waited) >= 40 and "could not be fetched from" in waited[0]
+    assert run.status["pushProblem"] is None and not run.kept and ("release", True) in seen
+    assert "new.py" in git(upstream, "ls-tree", "--name-only", "main")
+
+
+def test_a_stop_ends_the_wait_and_the_next_start_pushes_first(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    address = git(mine, "remote", "get-url", "origin").strip()
+
+    def work(spec):
+        (mine / "new.py").write_text("y = 1\n")
+        git(mine, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+        return done()
+
+    run = _loop_run(tmp_path, monkeypatch, mine, [work])
+    run.clock = SimpleNamespace(now=lambda: 1_800_000_000.0,
+                                sleep=lambda seconds: run.status.get("pushProblem") and run.stop_file.write_text(""))
+    assert run._loop() == 0
+    assert run.claimed == run.kept == {"item"} and run.ended_by == "stop"
+    # What the next start reads: the item is not let go of, by it or by the runner.
+    released = []
+    monkeypatch.setattr(loop, "_run_tracker", lambda tracker, env, *args: released.append(args) or subprocess.CompletedProcess(args, 0, b"", b""))
+    held = json.loads(run.claims_file.read_text(encoding="utf-8"))
+    loop.write_json(run.claims_file, dict(held, handles=["item", "dead"]))
+    assert loop.release_left(run.loop_dir) == ["dead"] and released == [("release", "dead")]
+    assert loop.unsent_left(run.loop_dir) == {"item"}
+
+    git(mine, "remote", "set-url", "origin", address)
+    (tmp_path / "again").mkdir()
+    # Claimed, by this very loop: no reason to leave its commit to another.
+    again = bare_run(tmp_path / "again", monkeypatch, mine, [], {"item": dict(ITEM, stage="testing", working="true")}, push=True)
+    again.worktrees = again.loop_dir / "sync"
+    again.claimed, again.kept = {"item"}, {"item"}
+    seen = _watched(again, upstream, mine)
+    assert again._loop() == 0
+    assert seen[0] == ("release", True) and seen[1] == ("finish", False) and not again.kept
+    assert "new.py" in git(upstream, "ls-tree", "--name-only", "main")
+
+
+def test_the_owners_changes_in_the_way_stop_the_loop_with_what_to_do(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    _commit(theirs, "owner.txt", "theirs\n", "theirs", send=True)
+    (mine / "owner.txt").write_text("the owner's work\n", encoding="utf-8", newline="\n")
+    run = _loop_run(tmp_path, monkeypatch, mine, [])
+    run.at_work_in = lambda repo: None
+    assert run._loop() == 1 and not run.specs and not run.claimed
+    text = "\n".join(run.lines)
+    assert "owner.txt" in text and "item is not begun" in text and "git stash -u" in text
+
+
+def test_another_projects_session_in_the_way_is_waited_for(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    _commit(theirs, "owner.txt", "theirs\n", "theirs", send=True)
+    (mine / "owner.txt").write_text("another session's work\n", encoding="utf-8", newline="\n")
+    run = _loop_run(tmp_path, monkeypatch, mine, [_work(mine)])
+    run.at_work_in = lambda repo: "beside"
+    # It is done meanwhile.
+    run.clock = SimpleNamespace(now=lambda: 1_800_000_000.0, sleep=lambda seconds: git(mine, "checkout", "-q", "--", "owner.txt"))
     assert run._loop() == 0 and len(run.specs) == 1
-    text = tracker.wrote[0][3]
-    assert "both sides changed `code.py`" in text and "has to be checked first" in text
-    assert _upstream_file(upstream, "code.py") == CODE + "more = count('b')\n"
+    assert "beside is at work there" in "\n".join(run.lines)
+
+
+def test_which_loop_is_at_work_in_a_repository(world, tmp_path, monkeypatch):
+    upstream, mine, theirs = world
+    run = _loop_run(tmp_path, monkeypatch, mine, [])
+    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(data=tmp_path / "data"))
+    loops = [SimpleNamespace(name=name, project=project, repos={"r": str(repo)})
+             for name, project, repo in (("proj", "proj", mine), ("far", "far", theirs), ("beside", "side", mine))]
+    run.loop, run.machine = loops[0], SimpleNamespace(settings=SimpleNamespace(loops=loops))
+    loop.write_json(loop.loop_dir("side", "beside") / "status.json", {"item": "x"})
+    assert run.at_work_in(mine) is None
+    with loop.file_lock(loop.lock_path("side", "beside")):
+        assert run.at_work_in(mine) == "beside" and run.at_work_in(theirs) is None
+        loop.write_json(loop.loop_dir("side", "beside") / "status.json", {"item": None})
+        assert run.at_work_in(mine) is None
+
+
+@pytest.mark.parametrize("fails,ends", [(2, 0), (9, 1)])
+def test_a_claim_that_fails_is_asked_for_again(world, tmp_path, monkeypatch, fails, ends):
+    upstream, mine, theirs = world
+    run = _loop_run(tmp_path, monkeypatch, mine, [_work(mine)])
+    claim, asked = run.claim, []
+    run.tracker_said = "the server cannot be reached"
+    run.claim = lambda *args: claim(*args) if len(asked) == fails else asked.append(args)
+    assert run._loop() == ends
+    assert len(run.specs) == (ends == 0) and "the server cannot be reached" in "\n".join(run.lines)

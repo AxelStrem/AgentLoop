@@ -99,6 +99,11 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     run.resuming = None
     run.claimed = set()
     run.kept = set()
+    run.requests_claimed = set()
+    run.conflict = run.combined = None
+    run.found = False
+    run.tracker_said = ""
+    run.overrides = {}
     run.taken = None
     run.refused = ""
     run.told_untouched = set()

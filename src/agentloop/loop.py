@@ -60,7 +60,7 @@ Differences from the script, each deliberate:
   with `tracker.py claim` once the session's snapshot is taken, as the session's own work begins.
   A claimed item another loop has is skipped. claims.json in the loop's folder names
   what the run holds, for the next start - or the runner, when it ends a loop by force - to let go
-  of what a run that died left claimed.
+  of what a run that died left claimed: all but the items whose commit is still to be pushed.
 - A worker may have a manager, an Overseer username: its loops then take that user's items first,
   before those flagged first, through `tracker.py next --owner` (item manager-first). The script
   has no manager.
@@ -73,12 +73,17 @@ Differences from the script, each deliberate:
   the session with a prompt of its own, `merge`, and one without a conflict whose two sides changed
   the same files has the session check it, `recheck` (item clean-replay-unchecked). Each such phase
   is a line of attempts.jsonl of kind `merge`, and no work record on the item. A commit's hash in
-  attempts.jsonl is the one it was made with, before any replay. A pull that finds commits an
-  earlier push left local replays and pushes them before the session (item merge-conflicts).
-  Commits the session could not settle, and before a session any that conflict or need a check, are
-  set aside on a branch and asked about in the tracker, and the loop goes on (item
-  triage-before-dirty-tree-repair, aside.py). Only a fault - of git's, or a question that could
-  not be written - stops it, saying which repository and what to do (item push-conflict).
+  attempts.jsonl is the one it was made with, before any replay. A pull that finds commits in the
+  clone that were never pushed pushes them before the session (item merge-conflicts), a session of
+  their own settling a replay that needs one, as there is none to resume.
+  Commits a session could not settle are set aside on a branch and asked about in the tracker, and
+  the loop goes on (item triage-before-dirty-tree-repair, aside.py).
+  An item is done with only once its commit is upstream or set aside (item unpushed-finished): a
+  push or a pull that cannot be made now is tried again until it is, with no other item taken
+  (`_until_through`), and one that needs somebody - uncommitted changes in the way, a fault of
+  git's, a question that could not be written - stops the loop, saying which repository and what to
+  do (item push-conflict). An item left so stays claimed, past the run too: the next one pushes its
+  commit before anything else (`_settle_unsent`).
 - A run has no limit on its items, and the queue none on the items flagged asked (item no-limits):
   it works until nothing on the tracker can be worked, or something else ends it. The script stops
   after `-MaxIterations` items, and on ten items flagged asked.
@@ -170,6 +175,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -188,6 +194,12 @@ COOLDOWN = 5
 # How many times a session is asked to put right a commit a hook refused before the loop stops
 # (item commit-refused), and how many of its files that prompt names.
 COMMIT_FIXES = 2
+
+# The pauses before tracker.py is asked again for what the loop cannot go on without, in seconds.
+TRACKER_PAUSES = (5, 15, 60)
+
+# The minutes between two goes at a push or a pull that waits on something, the last for all after.
+PUSH_PAUSES = (1, 2, 5, 10)
 FILES_NAMED = 40
 # How long a tracker that changed must stay still before an idle loop looks at it (item instant-auto).
 SETTLE_SECONDS = 10
@@ -368,8 +380,9 @@ def interrupted_path(folder: Path) -> Path:
     return folder / "interrupted.json"
 
 
-def read_interrupted(path: Path) -> dict | None:
-    """The record of a cut-off session, or None when there is none or it cannot be read."""
+def read_record(path: Path) -> dict | None:
+    """A record another process may be writing, as status.json or that of a cut-off session, or None
+    when there is none or it cannot be read."""
     # Windows refuses the read for the moment the record is replaced (write_json).
     for _ in range(50):
         try:
@@ -388,7 +401,7 @@ def mark_fresh(folder: Path, fresh: bool) -> bool:
     session in its place, or to carry it on (item start-afresh). Only while the loop is not
     running, which rewrites the record itself. Returns whether there is one to say it in."""
     path = interrupted_path(folder)
-    record = read_interrupted(path)
+    record = read_record(path)
     if record is None:
         return False
     if bool(record.get("fresh")) != fresh:
@@ -425,14 +438,19 @@ def _run_tracker(tracker: str, env: dict[str, str | None], *args: str) -> subpro
 def release_left(folder: Path) -> list[str]:
     """Lets go of every item claims.json in `folder` still names, and every quick-add request
     (`requests`, by their `added`), and says which were let go of - a request as "the quick-add
-    request of <added>". One that cannot be released now stays named, to be tried again."""
+    request of <added>". One that cannot be released now stays named, to be tried again. An item
+    whose commit is not upstream yet (`unsent`) stays claimed and named, so that no loop finishes it
+    before the next start of this one has pushed it (item unpushed-finished)."""
     path = claims_path(folder)
     try:
         held = json.loads(path.read_bytes().decode("utf-8"))
     except (OSError, ValueError):
         return []
-    left, left_requests, released = [], [], []
+    unsent = [handle for handle in held.get("unsent") or [] if handle in (held.get("handles") or [])]
+    left, left_requests, released = list(unsent), [], []
     for handle in held.get("handles") or []:
+        if handle in unsent:
+            continue
         if _run_tracker(held["tracker"], held.get("env") or {}, "release", handle).returncode == 0:
             released.append(handle)
         else:
@@ -449,29 +467,18 @@ def release_left(folder: Path) -> list[str]:
     return released
 
 
+def unsent_left(folder: Path) -> set[str]:
+    """The items the last run of the loop in `folder` left claimed, their commits still local."""
+    try:
+        return set(json.loads(claims_path(folder).read_bytes().decode("utf-8")).get("unsent") or [])
+    except (OSError, ValueError):
+        return set()
+
+
 # The locks: each loop's own, and the script's
 
 class Held(LoopError):
     """A lock another process - or another loop in this one - holds."""
-
-
-def _try_lock(handle) -> bool:
-    if sys.platform == "win32":
-        import msvcrt
-
-        handle.seek(0)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
-    import fcntl
-
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
 
 
 @contextlib.contextmanager
@@ -483,18 +490,14 @@ def file_lock(path: Path, wait: float = 0.0) -> Iterator[None]:
     deadline = time.monotonic() + wait
     handle = open(path, "a+b")
     try:
-        while not _try_lock(handle):
+        while not commits.try_lock(handle):
             if time.monotonic() >= deadline:
                 raise Held(f"{path.name} is held.")
             time.sleep(0.05)
         try:
             yield
         finally:
-            if sys.platform == "win32":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            commits.unlock(handle)
     finally:
         handle.close()
 
@@ -889,8 +892,8 @@ class Run:
         self.status: dict = {}
         # The items this run holds now, and the one a session could not have: another loop's.
         self.claimed: set[str] = set()
-        # Of those, the ones whose commit could not be pushed: kept past the run, for the next start
-        # to let go of, so that no loop finishes them while their work is local (item finish-after-push).
+        # Of those, the ones whose commit is not upstream yet: kept past the run, for the next start
+        # to push first, so that no loop finishes them while their work is local (item finish-after-push).
         self.kept: set[str] = set()
         # The quick-add requests it holds, by their `added`, while it files them.
         self.requests_claimed: set[str] = set()
@@ -899,6 +902,10 @@ class Run:
         self.refused = ""
         # The conflict a merge phase is asked to resolve.
         self.conflict: sync.Conflict | None = None
+        # Whether those are commits found in the clone before a session, which no session is left of.
+        self.found = False
+        # What tracker.py gave as the reason of its last failure.
+        self.tracker_said = ""
         # The finished replay one is asked to check.
         self.combined: sync.Combined | None = None
         # The commit a hook refused, which one is asked to put right.
@@ -1023,11 +1030,23 @@ class Run:
         done = self._tracker(*args)
         text = done.stdout.decode("utf-8", errors="replace").strip()
         if done.returncode != 0 or not text:
+            self.tracker_said = ((done.stderr or b"").decode("utf-8", errors="replace").strip().splitlines() or [""])[-1]
             return None
         try:
             return json.loads(text)
         except ValueError:
             return None
+
+    def patiently(self, ask: Callable[[], object], what: str):
+        """An answer of tracker.py's that the loop cannot go on without, asked for again when it
+        fails: a server that restarts, or a moment without a network, is no reason to stop. None
+        when it failed every time."""
+        for pause in (*TRACKER_PAUSES, None):
+            answer = ask()
+            if answer is not None or pause is None or self._killed():
+                return answer
+            self.say(f"tracker.py could not {what}{f': {self.tracker_said}' if self.tracker_said else ''}. Trying again in {pause} seconds.", "DarkYellow")
+            self.clock.sleep(pause)
 
     def read_next(self, *args: str) -> dict | None:
         """`tracker.py next`: the item to take, or the signal. A worker with a manager asks for that
@@ -1153,6 +1172,7 @@ class Run:
     def _write_claims(self) -> None:
         if self.claimed or self.requests_claimed:
             write_json(self.claims_file, {"tracker": self.tracker, "env": self.tracker_env, "handles": sorted(self.claimed),
+                                          **({"unsent": sorted(self.kept)} if self.kept else {}),
                                           **({"requests": sorted(self.requests_claimed)} if self.requests_claimed else {})})
         else:
             remove(self.claims_file)
@@ -1340,9 +1360,30 @@ class Run:
         """What a session is told when its commit conflicts with what was pushed since (item
         git-sync). The script has no such prompt: it never pushes."""
         c = self.conflict
+        if self.found:
+            return self.found_paragraph(h, c.repo, c.upstream) + "Replaying them onto it to push them conflicts. " + self.conflict_paragraph(c)
         return (
             f"Your work on {h} has been committed, but {c.upstream} has moved on since, and replaying the commit onto it to push it conflicts. "
             + self.conflict_paragraph(c)
+        )
+
+    @staticmethod
+    def found_paragraph(h: str, repo: Path, up: sync.Upstream) -> str:
+        """What a session is told that settles commits it did not make: whose they are, and that
+        this is all it is there for."""
+        return (
+            f"Before work on {h} begins, the loop found commits in {_slashes(repo)} that were never pushed: an earlier session's or the owner's. "
+            f"They have to be on {up}, which has moved on since, before anything is built on it. "
+            f"That is all this session is for: do not work on {h}. A commit's subject begins with the item it is of, which tracker.py show reads. "
+        )
+
+    @staticmethod
+    def not_ours(up: sync.Upstream, onto: str) -> str:
+        """What a session is told of a check that fails on the upstream itself: holding the work
+        back for it helps nobody."""
+        return (
+            f"A check that fails the same way on {up} alone is not this replay's to pass: `git archive {onto[:12]}` in the worktree, unpacked in your scratch folder, gives you that code to run it on. "
+            "If it does fail there, let it be, name it in the line below, and file it with tracker.py file unless an item covers it already. "
         )
 
     @staticmethod
@@ -1353,7 +1394,8 @@ class Run:
             f"The replay is stopped in a worktree of its own, {_slashes(c.worktree)}, of the repository {_slashes(c.repo)}, at the commit {c.commit}; "
             f"the files left conflicted there are: {files}. "
             "Resolve them in that worktree: edit each so that it keeps what both sides meant, with no conflict markers left, and check the result as the brief says if it can be checked there. "
-            "If a check fails after your resolution, leave it as it is and answer UNMERGED, saying which check failed: the loop does not push what fails. "
+            "If a check fails because of your resolution or of what the two sides do together, mend that; if you cannot, leave it as it is and answer UNMERGED, saying which check failed. "
+            + Run.not_ours(c.upstream, c.onto) +
             f"Change nothing in {_slashes(c.repo)} itself, and run no git command that changes anything - no add, commit, rebase, cherry-pick, checkout or reset: "
             "the loop stages your resolution, goes on with the replay and pushes it once you are done. "
             "If the resolution is not plain from the two sides, leave the files as they are, and say why in the line below: "
@@ -1365,6 +1407,9 @@ class Run:
         """What a session is told when its commit was replayed without a conflict onto commits that
         changed the same files (item clean-replay-unchecked). The script never pushes."""
         c = self.combined
+        if self.found:
+            return (self.found_paragraph(h, c.repo, c.upstream) + "They were replayed onto it with no conflict, but both sides changed the same files, "
+                    "and nobody has run the two together. Check the result before the loop pushes it. " + self.combined_paragraph(c))
         return (
             f"Your work on {h} has been committed, but {c.upstream} has moved on since. The commit was replayed onto it with no conflict, "
             "but both sides changed the same files, and nobody has run the two together. Check the result before the loop pushes it. "
@@ -1384,6 +1429,7 @@ class Run:
             "Only changes to files git already tracks are kept: undo by editing whatever a check changed in them, and if the repair needs a new file, answer UNMERGED. "
             f"Change nothing in {_slashes(c.repo)} itself, and run no git command that changes anything - no add, commit, rebase, cherry-pick, checkout or reset: "
             "the loop commits your repair and pushes once you are done. "
+            + Run.not_ours(c.upstream, c.onto) +
             "If the repair is not plain, or a check still fails because of the combination, say why in the line below: "
             "the loop then sets the commits aside on a branch, and asks the owner about them with your reason. "
             "End your reply with a line 'MERGED: <what you checked, and repaired if anything>' when the result can be pushed, or 'UNMERGED: <why>' when it cannot."
@@ -1546,12 +1592,15 @@ class Run:
             plan = Plan("build", route)
         else:
             plan = Plan("triage", self.routes["triage"])
+        plan.route = self._one_model(plan.route)
+        return plan
+
+    def _one_model(self, route: dict) -> dict:
+        """A route, or the one model the run is set to in its place."""
         # The settings' one model is a Claude one, as their routes' are; one given for this run alone
         # (`run --model`) is for the worker it is on.
         model = self._s("model") if self.engine.project_models else self.overrides.get("model")
-        if model:
-            plan.route = {"model": model, "effort": ""}
-        return plan
+        return {"model": model, "effort": ""} if model else route
 
     def say(self, line: str, colour: str | None = None) -> None:
         """A line out, in the colour the script writes it in (colours.py)."""
@@ -1709,16 +1758,12 @@ class Run:
         author = signature(called(route), route)
         # The session's variables: that author, and where an item it files into another project
         # came from.
-        self.variables = session.session_variables(
-            author=author, scratch=self.scratch, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
-            overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
-        )
+        self._set_variables(item, author)
         # Pulled before the snapshot, so that what the pull brings is not taken for the session's,
         # and before the claim, so that a pull that stops the loop leaves nothing claimed.
         if self._s("push"):
             asked = Asked(self, item, own=resumed is None)
-            if not self.pull(item, asked):
+            if not self.pull(item, asked, own_changes=resumed is not None):
                 return False
             if asked.on_item:
                 # The commits set aside were this item's, and the question about them holds it.
@@ -1728,9 +1773,9 @@ class Run:
         before = resumed.before if resumed is not None else commits.snapshot(self.repos)
         # Claimed once the snapshot is taken, and let go of once the session's work is committed
         # and pushed (`settle_session`).
-        held = self.claim(item["handle"], author)
+        held = self.patiently(lambda: self.claim(item["handle"], author), f"claim {item['handle']}")
         if held is None:
-            self.say(f"tracker.py could not claim {item['handle']}. Stopping.", "Red")
+            self.say(f"tracker.py could not claim {item['handle']}{f': {self.tracker_said}' if self.tracker_said else ''}. Stopping.", "Red")
             return False
         if not held:
             self.taken = item["handle"]
@@ -1760,6 +1805,13 @@ class Run:
             # Committed and pushed: the item is free to finish, and the ones after it to start.
             self.finish_tested(self.last_shown)
         return went_on
+
+    def _set_variables(self, item: dict, author: str) -> None:
+        self.variables = session.session_variables(
+            author=author, scratch=self.scratch, tracker=self.tracker,
+            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
+            overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
+        )
 
     def settle_session(self, item: dict, kind: str, route: dict, session_id: str,
                        before: commits.Snapshot, final: dict | None) -> bool:
@@ -1822,6 +1874,11 @@ class Run:
         self.add_work_record(before, item, kind, route, now)
         done = self.commit(before, message, item, route, session_id)
         if done.ok:
+            if self._s("push"):
+                # Before the record of the session goes: a run cut off from here on leaves the
+                # commit to the next one to push, and the item claimed until it has.
+                self.kept.add(item["handle"])
+                self._write_claims()
             remove(self.interrupted_file)
         if now is not None and self.last_shown is None:
             # A session asked to put a refused commit right may have changed the item.
@@ -1898,36 +1955,140 @@ class Run:
         replay (item git-sync), or to check one that changed the same files as the upstream (item
         clean-replay-unchecked). What it could not settle is set aside, and asked about on the item
         (item triage-before-dirty-tree-repair): held by the question, the item is not finished,
-        and the ones after it wait. False when the loop has to stop."""
+        and the ones after it wait. A push that cannot be made now is made again until it is
+        (`_until_through`). False when the loop has to stop."""
         resolve = lambda conflict: self.resolve_conflict(conflict, item, route, session_id)  # noqa: E731
         check = lambda combined: self.check_combined(combined, item, route, session_id)  # noqa: E731
         asked = Asked(self, item, session=True)
-        stopped = sync.push(self.repos, self.worktrees, resolve, check, asked.aside(), self.say, tries=self._s("pushTries"))
+        stopped = self._until_through(lambda: sync.push(self.repos, self.worktrees, resolve, check, asked.aside(), self.say,
+                                                        tries=self._s("pushTries"), killed=self._killed))
         if stopped is None:
+            # Every commit of the clones is upstream, or set aside: this item's, and any before it.
+            self._let_go(but=item["handle"])
+            self.kept.discard(item["handle"])
             return True
         # The commit is local: the item stays claimed, so that no loop finishes it and frees the
-        # items after it before its work is upstream. The next start lets go of it (claims.json).
-        self.kept.add(item["handle"])
-        self.say(f"  {item['handle']} stays claimed until this loop starts again.", "Yellow")
+        # items after it before its work is upstream. The next start pushes it first (claims.json).
+        self.say(f"  {item['handle']} stays claimed until its commit is pushed, which the next start of this loop does first.", "Yellow")
         if self.killed:
             remove(self.kill_file)
-            self.say(f"Stopped at once, as asked, while {item['handle']}'s commit was replayed: it is left local. To carry the session on by hand:", "Yellow")
-        else:
+            self.say(f"Stopped at once, as asked, before {item['handle']}'s commit was pushed: it is left local. To carry the session on by hand:", "Yellow")
+        elif not self.limit_stopped:
             for line in self.stopped_lines(stopped, item["handle"]):
                 self.say(line, "Red")
         self.say(f"  {self.resume_command(session_id)}", "Yellow")
         return False
 
-    def pull(self, item: dict, asked: Asked) -> bool:
+    def pull(self, item: dict, asked: Asked, own_changes: bool = False) -> bool:
         """The clones brought up to their upstreams before a session on an item (item
-        merge-conflicts), unpushed commits that conflict or need a check set aside and asked about
-        by `asked`. False when the loop has to stop, before the item is claimed."""
-        stopped = sync.pull(self.repos, self.worktrees, asked.aside(), self.say, tries=self._s("pushTries"))
+        merge-conflicts), commits of theirs that were never pushed pushed first. A replay of those
+        that conflicts, or has to be checked, is settled by a session of its own on the route of an
+        item with no complexity, and set aside and asked about by `asked` when it could not.
+        `own_changes` when a cut-off session goes on, whose changes are in the clones. False when the
+        loop has to stop, before the item is claimed."""
+        session_id = str(uuid.uuid4())
+        route = self._one_model(self.routes["unassigned"])
+        context = self.session_context
+        runs: list[str] = []
+
+        def settle(work, given) -> str | None:
+            runs.append(session_id)
+            self.found = True
+            try:
+                return work(given, item, route, session_id, resume=len(runs) > 1)
+            finally:
+                self.found = False
+
+        stopped = self._until_through(lambda: sync.pull(
+            self.repos, self.worktrees, lambda conflict: settle(self.resolve_conflict, conflict), lambda combined: settle(self.check_combined, combined),
+            asked.aside(), self.say, tries=self._s("pushTries"), killed=self._killed, own_changes=own_changes))
+        # The item's own session starts with nothing of this one's.
+        self.session_context = context
         if stopped is None:
+            if runs:
+                self.engine.remove_transcript(self.engine_id(session_id), self.account)
             return True
-        for line in self.stopped_lines(stopped, item["handle"], before=True):
-            self.say(line, "Red")
+        if self.killed:
+            remove(self.kill_file)
+            self.say(f"Stopped at once, as asked, before {item['handle']} was begun.", "Yellow")
+        elif not self.limit_stopped:
+            for line in self.stopped_lines(stopped, item["handle"], before=True):
+                self.say(line, "Red")
         return False
+
+    def _until_through(self, go: Callable[[], sync.Stopped | None]) -> sync.Stopped | None:
+        """A push or a pull made again for as long as what keeps it may pass by itself - the remote
+        out of reach, say, or another project's loop at work in the same clone - with no item
+        begun meanwhile (item unpushed-finished). None once it went through; else why it did not:
+        it needs somebody, or a stop or a kill ended the wait."""
+        tries = 0
+        try:
+            while True:
+                stopped = go()
+                if self._killed():
+                    self.killed = True
+                if stopped is None or self.killed:
+                    return stopped
+                other = self.at_work_in(stopped.repo) if stopped.blocked else None
+                if not stopped.waits and other is None:
+                    return stopped
+                minutes = PUSH_PAUSES[min(tries, len(PUSH_PAUSES) - 1)]
+                tries += 1
+                why = f"{stopped.repo.name}: {stopped.why}" + (f" - {other} is at work there" if other else "")
+                self.say(f"  {why}. Trying again in {minutes} minute{'' if minutes == 1 else 's'}; no item is begun until it works.", "DarkYellow")
+                self._status(pushProblem=why)
+                for _ in range(int(minutes * 60 / usage.POLL_SECONDS)):
+                    if self._stop_asked("waiting to push or pull"):
+                        # Asked while it waited, as at a worker's limit: no fault of the loop's.
+                        self.limit_stopped = True
+                        return stopped
+                    self.clock.sleep(usage.POLL_SECONDS)
+        finally:
+            if self.status.get("pushProblem"):
+                self._status(pushProblem=None)
+
+    def at_work_in(self, repo: Path) -> str | None:
+        """The loop of another project that has an item in hand in this repository now: what is
+        uncommitted there may be its session's, which commits it."""
+        for other in self.machine.settings.loops:
+            folder = loop_dir(other.project, other.name)
+            if other.name == self.loop.name or repo not in [config.expand(path).resolve() for path in other.repos.values()]:
+                continue
+            if lock_held(lock_path(other.project, other.name)) and (read_record(folder / "status.json") or {}).get("item"):
+                return other.name
+        return None
+
+    def _let_go(self, but: str | None = None) -> None:
+        """The items kept claimed for their commits, let go of: those are upstream, or set aside."""
+        for handle in sorted(self.kept - {but}):
+            self.kept.discard(handle)
+            self.release(handle)
+
+    def _settle_unsent(self) -> int | None:
+        """Before anything else, the commits the last run could not push (item unpushed-finished):
+        pushed now, or set aside, and only then are their items let go of, and finished if nobody is
+        to check them first. None to go on; else the run's exit."""
+        if not self.kept:
+            return None
+        if self._s("push"):
+            handle = sorted(self.kept)[0]
+            self.say(f" {', '.join(sorted(self.kept))}: the last run of this loop left the commit unpushed. It is pushed first.", "Yellow")
+            item = self.read_tracker("show", handle, "--json") or {"handle": handle}
+            route = self._one_model(self.routes["unassigned"])
+            self.scratch = self.loop_dir / "scratch" / str(uuid.uuid4())
+            self.scratch.mkdir(parents=True, exist_ok=True)
+            self.went_on_from = None
+            self.commits = []
+            self._set_variables(item, signature(called(route), route))
+            if not self.pull(item, Asked(self, item)):
+                return 0 if self._stopped_cleanly() else 1
+            shutil.rmtree(self.scratch, ignore_errors=True)
+            if any(sync.ahead(repo) for repo in self.repos):
+                # Another project's loop is about to push them, with its own.
+                return None
+        self._let_go()
+        self.finish_tested()
+        return None
 
     @staticmethod
     def stopped_lines(stopped: sync.Stopped, handle: str, before: bool = False) -> list[str]:
@@ -1935,19 +2096,28 @@ class Run:
         before a session (`before`, item merge-conflicts): which repository, which files, why, and
         what to do. The script has no such message: it never pushes."""
         repo = _slashes(stopped.repo)
+        if stopped.blocked:
+            return [
+                f"Stopping: {stopped.repo.name} could not be {'pulled' if before else 'pushed'} - {stopped.why}. "
+                f"Nothing was changed, and {f'{handle} is not begun' if before else 'the commit is left local'}.",
+                f"In {repo}, commit those changes, or put them away with git stash -u, then start the loop again.",
+            ]
+        if not stopped.files and not stopped.checked:
+            return [
+                f"Stopping: {stopped.repo.name} could not be {'pulled' if before else 'pushed'} - {stopped.why}. "
+                f"{f'{handle} is not begun' if before else 'The commit is left local'}.",
+                f"Put that right in {repo}, then start the loop again: it goes on from there.",
+            ]
         if stopped.checked:
             files = ", ".join(stopped.files)
-            what = f"its commits were replayed onto {stopped.upstream} with no conflict left, but both sides changed {files}{': ' if before else ', and the result did not pass its check: '}{stopped.why}."
-        elif stopped.files:
-            files = ", ".join(stopped.files)
-            what = f"replaying {stopped.commit} onto {stopped.upstream} conflicts in {files}{': ' if before else ', and it was not resolved: '}{stopped.why}."
-            fix = f"resolve {files}"
+            what = f"its commits were replayed onto {stopped.upstream} with no conflict left, but both sides changed {files}, and the result did not pass its check: {stopped.why}."
         else:
-            what = f"replaying its commits onto {stopped.upstream} could not be finished: {stopped.why}."
-            fix = "resolve what it stops at"
+            files = ", ".join(stopped.files)
+            what = f"replaying {stopped.commit} onto {stopped.upstream} conflicts in {files}, and it was not resolved: {stopped.why}."
+            fix = f"resolve {files}"
         if before:
             left = f"The commits are left local, and {handle} is not begun."
-            # No session has tried it, so there is none to carry on.
+            # The session that tried it had none of the work to do.
             carry = " Then start the loop again."
         else:
             left = f"The commit is left local, and {handle} where the session left it."
@@ -1964,36 +2134,36 @@ class Run:
             f"git add the files and git rebase --continue, then git push.{carry}",
         ]
 
-    def resolve_conflict(self, conflict: sync.Conflict, item: dict, route: dict, session_id: str) -> str | None:
-        """The session that made a commit, resumed to resolve the conflict replaying it: None once
-        it did, or why not."""
+    def resolve_conflict(self, conflict: sync.Conflict, item: dict, route: dict, session_id: str, resume: bool = True) -> str | None:
+        """The session that made a commit, resumed to resolve the conflict replaying it - or one
+        begun for it, without `resume`: None once it did, or why not."""
         self.say(f"  {conflict.repo.name}: replaying {conflict.commit} onto {conflict.upstream} conflicts in {', '.join(conflict.files)}; the session resolves it.", "Yellow")
         self.conflict = conflict
         try:
-            return self.merge_phase("merge", item, route, session_id, "merged", "unmerged")
+            return self.merge_phase("merge", item, route, session_id, "merged", "unmerged", resume)
         finally:
             self.conflict = None
 
-    def check_combined(self, combined: sync.Combined, item: dict, route: dict, session_id: str) -> str | None:
+    def check_combined(self, combined: sync.Combined, item: dict, route: dict, session_id: str, resume: bool = True) -> str | None:
         """The session that made a commit, resumed to check its replay, which git finished but both
-        sides of which changed the same files (item clean-replay-unchecked): None when it can be
-        pushed, or why not."""
+        sides of which changed the same files (item clean-replay-unchecked) - or one begun for it,
+        without `resume`: None when it can be pushed, or why not."""
         self.say(f"  {combined.repo.name}: replayed onto {combined.upstream} with no conflict left, but both sides changed {', '.join(combined.files)}; the session checks the result.", "Yellow")
         self.combined = combined
         try:
-            return self.merge_phase("recheck", item, route, session_id, "checked", "unchecked")
+            return self.merge_phase("recheck", item, route, session_id, "checked", "unchecked", resume)
         finally:
             self.combined = None
 
     def merge_phase(self, kind: str, item: dict, route: dict, session_id: str,
-                    passed: str, refused: str) -> str | None:
+                    passed: str, refused: str, resume: bool = True) -> str | None:
         """A session's turn on a replay, and its answer: None when it said MERGED and left the clones
         alone, or why not. `passed` and `refused` are what its line of attempts.jsonl says."""
         # The session may change the item: what complete_session read of it is stale.
         self.last_shown = None
         before = {repo: commits.changed(repo) for repo in self.repos}
         made = self.commits
-        final = self.run_phase(kind, item, route, session_id, True, None)
+        final = self.run_phase(kind, item, route, session_id, resume, None)
         killed = self.killed or self._killed()
         failed = not final or bool(final.get("is_error"))
         lines = session.parse_final(str(final.get("result") or "") if final else "")
@@ -2729,13 +2899,15 @@ class Run:
                          usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
                          transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
                          assignedOnly=self.assigned_only(), unassigned=0, tagged=0, awaiting=[], unheard=0, voiceProblem=None, quickAddProblem=None,
-                         leftFiles=None, heldFor=None)
+                         leftFiles=None, heldFor=None, pushProblem=None)
             code = 1
             error = None
             try:
                 # What a run that died, or was ended by force, still held: let go of first.
                 for handle in release_left(self.loop_dir):
                     self.say(f" Released {handle}, which the last run of this loop left claimed.", "DarkYellow")
+                self.kept = unsent_left(self.loop_dir)
+                self.claimed |= self.kept
                 self._prepare()
                 # A stop or a kill asked of a loop that has since ended is not one asked of this one.
                 for left in (self.stop_file, self.kill_file, self.state_file):
@@ -2831,6 +3003,8 @@ class Run:
                 ended = self._nameless()
             if ended is None:
                 ended = self._pause()
+            if ended is None and self.iteration == 0:
+                ended = self._settle_unsent()
             # A session the run before cut off is taken up before anything else: its files are
             # its own, not ones left too long (item smart-resume).
             resumed = self.take_interrupted() if ended is None else None
@@ -2852,10 +3026,10 @@ class Run:
                 # Items at testing are finished first, so that a parent they bring to testing
                 # is too; then voice messages are transcribed, so that the items they held can be taken.
                 self.finish_tested()
-                item = self.hear(self.spawn_due(self.read_next()))
+                item = self.hear(self.spawn_due(self.patiently(self.read_next, "say what comes next")))
                 self._clear_seat()
                 if not item:
-                    self.say("tracker.py could not say what comes next. Stopping.", "Red")
+                    self.say(f"tracker.py could not say what comes next{f': {self.tracker_said}' if self.tracker_said else ''}. Stopping.", "Red")
                     status = 1
                     break
                 if item.get("signal"):
@@ -3424,7 +3598,7 @@ class Run:
     # A session cut off before its commit (item smart-resume)
 
     def _read_interrupted(self) -> dict | None:
-        return read_interrupted(self.interrupted_file)
+        return read_record(self.interrupted_file)
 
     def _write_interrupted(self, record: dict) -> None:
         write_json(self.interrupted_file, record)

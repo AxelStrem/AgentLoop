@@ -524,6 +524,7 @@ function renderLoops() {
           text: `left uncommitted, changed before a session and again: ${names.join(", ")}` }));
       }
     }
+    if (s.pushProblem) stateCell.push(h("span", { class: "problem", text: `waiting to push or pull: ${s.pushProblem}` }));
     if (s.voiceProblem) stateCell.push(h("span", { class: "problem", text: `voice message not transcribed: ${s.voiceProblem}` }));
     if (s.quickAddProblem) stateCell.push(h("span", { class: "problem", text: `quick-add request not filed: ${s.quickAddProblem}` }));
     // The project's setup script (item project-setup): a failed run with the end of its output,
