@@ -77,6 +77,10 @@ def _parser() -> argparse.ArgumentParser:
     kill.add_argument("loop")
     kill.add_argument("--fresh", action="store_true", help="have the next start begin a new session on the item rather than carry this one on; "
                       "its uncommitted changes are kept")
+    give = sub.add_parser("hand-over", help="let go of the unfinished item of a loop that is stopped: the next loop on this machine to take it "
+                          "goes on from its changes, which are kept on a branch")
+    give.add_argument("loop")
+    give.add_argument("--discard", action="store_true", help="have the item begun again without them; the branch is kept")
     leave = sub.add_parser("quit", help="stop every loop once its item at work is done, and then the page; works with no page running")
     leave.add_argument("--kill", action="store_true", help="end the sessions at work now; the next start carries them on")
     leave.add_argument("--keep-page", action="store_true", help="stop the loops alone")
@@ -385,6 +389,15 @@ def _runner(args: argparse.Namespace) -> int:
         if args.command == "stop":
             r.stop(args.loop)
             print(f"The loop {args.loop} will stop once the item at work is done.")
+            return 0
+        if args.command == "hand-over":
+            given = r.give_back(args.loop, discard=args.discard)
+            print(f"{given.item} is " + ("free for any loop to take" if given.freed else f"let go of at the next start of {args.loop}, as the tracker could not be reached")
+                  + (", and its next session on this machine goes on from the changes." if given.handed_over else ", to be begun again."))
+            for branch in given.branches:
+                print(f"  The changes are on the branch {branch}")
+            if given.stuck:
+                print(f"  Still in the working tree too, as a program has them open: {', '.join(given.stuck)}")
             return 0
         killed = r.kill(args.loop, fresh=args.fresh)
         how = ", its session ended" if killed.ended_session else " - it was between sessions, or waiting"
@@ -804,7 +817,7 @@ def main(argv: list[str] | None = None) -> int:
         return _approve_limit(args)
     if args.command == "check-usage":
         return _check_usage(args)
-    if args.command in ("start", "stop", "kill", "quit", "status"):
+    if args.command in ("start", "stop", "kill", "hand-over", "quit", "status"):
         return _runner(args)
     print(f"agentloop {args.command}: not built yet (item {_STUBS[args.command]})", file=sys.stderr)
     return 2

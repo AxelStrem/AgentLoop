@@ -67,6 +67,7 @@ The same, from a terminal:
 agentloop start <loop>     # as the page's start
 agentloop stop <loop>
 agentloop quit             # stop every loop and then the page; --kill ends the sessions at work now
+agentloop hand-over <loop> # its unfinished item to any other loop here; with --discard, begun again
 agentloop kill <loop>      # with --fresh, on kill or start: a new session on the item, not the ended one
 agentloop status [<loop>]
 agentloop run <loop>       # one loop in this terminal, as run-agent-loop.ps1

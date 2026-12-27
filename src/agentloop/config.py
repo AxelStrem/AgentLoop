@@ -108,6 +108,13 @@ DEFAULTS: dict[str, Any] = {
     # a session cut off before its commit is taken up again as a run starts, before it is given
     # up and its changes left for the owner. 0 never takes one up.
     "resumeUpTo": 2,
+    # Not the script's (item held-items): no item is begun, and no session taken up, while a drive the
+    # loop writes to has fewer gigabytes free than this - or than a tenth of the drive, where that is
+    # less. 0 never waits. The machine's to say, as the next is.
+    "minFreeGB": 10,
+    # Where sessions' scratch folders go, for a drive with more room than the app's data has: a
+    # folder of its own for each loop is made in it. null is the loop's own folder.
+    "scratchDir": None,
 }
 
 # Settings the app had once and has no more: still accepted where they were written - a machine's
@@ -302,6 +309,9 @@ def check_run_settings(where: str, field: str, settings: Any) -> None:
         elif key == "model":
             if value is not None and not _text(value):
                 raise ConfigError(where, at, "null, or a model's name")
+        elif key == "scratchDir":
+            if value is not None and (not _text(value) or not expand(value).is_absolute()):
+                raise ConfigError(where, at, "null, or a folder's full path")
         elif key == "acceptDefinition":
             if value not in ACCEPT_DEFINITION:
                 raise ConfigError(where, at, " or ".join(f'"{v}"' for v in ACCEPT_DEFINITION))
@@ -470,7 +480,7 @@ def check_project(raw: dict, where: str) -> None:
     # loop to say, not for the project that changes it (item doc-change) - and so is whether a
     # loop only transcribes, which would leave a project with no loop to work it (item transcribe-only).
     if isinstance(raw.get("settings"), dict):
-        for key in ("acceptDefinition", "setup", "transcribeOnly", "autoWorkers"):
+        for key in ("acceptDefinition", "setup", "transcribeOnly", "autoWorkers", "minFreeGB", "scratchDir"):
             if key in raw["settings"]:
                 raise ConfigError(where, f"settings.{key}", "is for each machine to set, in its defaults or a loop's settings, not a project")
         if "workerTags" in raw["settings"]:

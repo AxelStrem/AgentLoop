@@ -16,7 +16,7 @@
                                                must not have, {"<worker>": {"require": [tags],
                                                "exclude": [tags]}}, only an item one of them may
                                                take, saying which in `takers`
-    python tracker.py claim <handle> [--worker <name>] [--hold-only] [--assigned-only]
+    python tracker.py claim <handle> [--worker <name>] [--loop <name>] [--again] [--hold-only] [--assigned-only]
                                                mark an item as an agent loop's to work - refused
                                                if another loop has it, or it is for another
                                                account - as JSON, with the name of the agent at
@@ -25,6 +25,7 @@
                                                it as being worked and nothing more, whoever it
                                                is for: what a loop transcribing it does.
                                                --assigned-only refuses an item for no one
+    python tracker.py halt <handle> --loop <name>  its session ended unfinished; still that loop's
     python tracker.py release <handle>         let go of it again
     python tracker.py finish [<handle>]        finish an item at testing nobody is to check
                                                first - not flagged review, manual or asked - or
@@ -138,13 +139,15 @@ OVERSEER_ITEM, which the loop sets to the item its session works.
 
 An item's owner is the person it belongs to. One filed - here or --into another project - is given
 the owner of OVERSEER_ITEM, the item the session works, if it has one. An item an agent loop is
-working on is marked working: the loop claims it once it has picked it, and releases it however the
-session ends. queue and next leave a claimed item to the loop that holds it; the other commands do
+working on is marked working: the loop claims it once it has picked it, and releases it once its
+work is upstream. queue and next leave a claimed item to the loop that holds it; the other commands do
 not refuse one, as the session working it is the one that holds it. On a server, the claim is the
 template's claim button pressed, which refuses an item already claimed: one write, so two loops
 claiming at once cannot both have it. The press also records the account whose key pressed it in
 `worker_by`, and the claim then writes the item's `worker` - --worker, else AGENT_AUTHOR. The row
 draws that account's chip beside the model while the item is worked; release takes both out.
+The claim's --loop names the loop on the item too. One whose session ended before its work was
+committed stays claimed, and halt marks it so, until its loop goes on with it (item held-items).
 An item for no one - its `for` column, `assignee`, empty - is then given that account, which
 release leaves: the item stays that bot's, and only its loops take it again.
 
@@ -2523,9 +2526,16 @@ def claim(t, args):
     item its account's (item voice-tweaks).
 
     With --assigned-only an item must be for this account, judged as `next` judges it, so that a
-    mention counts too: one for no one by now is refused (item assigned-only)."""
+    mention counts too: one for no one by now is refused (item assigned-only).
+
+    --loop names the loop on the item, for the page and for loops of other machines, which all may
+    sign in as one account; the answer's `loop` says whether the template has a field for it. With
+    --again an item claimed already is the loop's own, from a session that was cut off, unless the
+    field names another (item held-items)."""
     top, bottom, f = t.item(args.handle)
-    if claimed(f):
+    loop, again = getattr(args, 'loop', None), getattr(args, 'again', False)
+    held_already = claimed(f) and again and f.get('loop') in (None, '', loop)
+    if claimed(f) and not held_already:
         print(json.dumps({'handle': args.handle, 'claimed': False, 'refused': TAKEN}))
         return
     hold_only = getattr(args, 'hold_only', False)
@@ -2541,7 +2551,8 @@ def claim(t, args):
             print(json.dumps({'handle': args.handle, 'claimed': False, 'refused': refused}))
             return
     try:
-        t.server.event(t.name, f'{t.address_at(top)}/claim', 'click')
+        if not held_already:
+            t.server.event(t.name, f'{t.address_at(top)}/claim', 'click')
     except Refused as refused:
         # Only the button's own refusal says another loop has it. Any other - a template with no
         # claim button yet - is not an answer, and every item would read as taken.
@@ -2557,6 +2568,16 @@ def claim(t, args):
             t.set_field(args.handle, 'worker', worker)
         except SystemExit as e:
             print(f'{args.handle}: claimed, but its worker could not be written: {e}', file=sys.stderr)
+    named = False
+    if loop:
+        try:
+            t.set_field(args.handle, 'loop', quoted(loop))
+            named = True
+            if f.get('halted'):
+                t.set_field(args.handle, 'halted', None)
+        except SystemExit:
+            # A template from before the field: the claim stands without the loop's name.
+            pass
     if not hold_only and not f.get('assignee'):
         # Claimed already, by the press: a template without the column yet refuses the write, and
         # the claim stands all the same.
@@ -2564,7 +2585,27 @@ def claim(t, args):
             t.set_field(args.handle, 'assignee', quoted(me))
         except SystemExit as e:
             print(f'{args.handle}: claimed, but it could not be given to {me}: {e}', file=sys.stderr)
-    print(json.dumps({'handle': args.handle, 'claimed': True}))
+    print(json.dumps({'handle': args.handle, 'claimed': True, **({'loop': named} if loop else {})}))
+
+
+def halt(t, args):
+    """For a loop: the item it has claimed marked as halted, its session ended before its work was
+    committed - by a kill, a crash or a failure - and still the loop's, which goes on with it at its
+    next start (item held-items). When it halted is kept while it stays so. Quiet when there is
+    nothing to mark: the item is not claimed any more, or its template has no such field."""
+    f = next((f for _, _, f in t.items() if f.get('handle') == args.handle), None)
+    if f is None or not claimed(f) or f.get('loop') not in (None, '', args.loop):
+        print(f'{args.handle}: nothing to mark as halted')
+        return
+    try:
+        if args.loop and f.get('loop') != args.loop:
+            t.set_field(args.handle, 'loop', quoted(args.loop))
+        if not f.get('halted'):
+            t.set_field(args.handle, 'halted', quoted(now()))
+    except SystemExit:
+        print(f'{args.handle}: its template has no field for a halted item')
+        return
+    print(f'{args.handle}: halted')
 
 
 def release(t, args):
@@ -2575,6 +2616,9 @@ def release(t, args):
     if not hits or not any(claimed(f) for f in hits):
         print(f'{args.handle}: nothing to release')
         return
+    for name in ('halted', 'loop'):
+        if any(f.get(name) for f in hits):
+            t.set_field(args.handle, name, None)
     t.set_field(args.handle, 'working', None)
     # The template's own "" back, so the row shows no name once nobody works it.
     t.set_field(args.handle, 'worker', None)
@@ -2864,6 +2908,8 @@ def main():
     p.add_argument('--assigned-only', action='store_true'); p.add_argument('--takers', metavar='JSON')
     p = command('claim'); p.add_argument('handle'); p.add_argument('--worker')
     p.add_argument('--hold-only', action='store_true'); p.add_argument('--assigned-only', action='store_true')
+    p.add_argument('--loop'); p.add_argument('--again', action='store_true')
+    p = command('halt'); p.add_argument('handle'); p.add_argument('--loop')
     p = command('release'); p.add_argument('handle')
     p = command('finish'); p.add_argument('handle', nargs='?')
     p = command('show'); p.add_argument('handle'); p.add_argument('--json', action='store_true')
@@ -2910,7 +2956,7 @@ def main():
     p = command('append'); p.add_argument('list'); p.add_argument('record')
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
     args = parser.parse_args()
-    run = {'queue': queue, 'next': next_item, 'claim': claim, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
+    run = {'queue': queue, 'next': next_item, 'claim': claim, 'halt': halt, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
            'note': note, 'ask': ask, 'ask-unpushed': ask_unpushed, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
            'append': append, 'inbox': inbox, 'inbox-heard': inbox_heard, 'take': take, 'inbox-drop': inbox_drop,

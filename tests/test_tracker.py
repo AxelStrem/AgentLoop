@@ -111,6 +111,30 @@ def test_claim_refuses_an_item_for_another_account(server, capsys):
     assert server.events == [] and server.sets == []
 
 
+def _written(server):
+    return {address.rsplit("/", 1)[1]: value for _, address, value in server.sets}
+
+
+def test_a_claim_names_its_loop_and_says_whether_it_could(server, capsys):
+    args = Namespace(handle="alpha", worker=None, hold_only=False, loop="one", again=False)
+    tracker.claim(tracker.Tracker(DOC, server), args)
+    assert json.loads(capsys.readouterr().out)["loop"] is True and _written(server)["loop"] == {"String": "one"}
+
+
+def test_a_claim_again_is_not_pressed_twice(server, capsys):
+    # beta is claimed already, by this loop's last run.
+    tracker.claim(tracker.Tracker(DOC, server), Namespace(handle="beta", worker=None, hold_only=False, loop="one", again=True))
+    assert json.loads(capsys.readouterr().out)["claimed"] is True and server.events == []
+
+
+def test_halt_marks_only_a_claimed_item(server, capsys):
+    tracker.halt(tracker.Tracker(DOC, server), Namespace(handle="alpha", loop="one"))
+    tracker.halt(tracker.Tracker(DOC, server), Namespace(handle="nowhere", loop="one"))
+    assert server.sets == []
+    tracker.halt(tracker.Tracker(DOC, server), Namespace(handle="beta", loop="one"))
+    assert _written(server)["loop"] == {"String": "one"} and _written(server)["halted"]["String"]
+
+
 def test_release_lets_go_of_a_claimed_item(server, capsys):
     tracker.release(tracker.Tracker(DOC, server), Namespace(handle="beta"))
     written = {address.rsplit("/", 1)[1]: value for _, address, value in server.sets}

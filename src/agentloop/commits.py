@@ -551,6 +551,163 @@ def commit_session(before: Snapshot, message: str, repos: list[Path], *, lock: P
     return result
 
 
+# Setting unfinished work aside (item held-items)
+
+@dataclass(frozen=True)
+class Aside:
+    """A session's uncommitted changes, kept on a branch of its clone: `commit` holds the files that
+    are the session's own, on top of `base`, and the branch's tip also `mixed`, the owner's files it
+    changed again, as they stood. `stuck` names the files that could not be taken out of the working
+    tree, which are on the branch all the same."""
+
+    repo: Path
+    branch: str
+    base: str
+    commit: str
+    files: tuple[str, ...]
+    mixed: tuple[str, ...] = ()
+    stuck: tuple[str, ...] = ()
+
+
+class NotSetAside(Exception):
+    """Why the changes could not be put on a branch: the working tree is as it was."""
+
+
+def _done(run: subprocess.CompletedProcess) -> str:
+    if run.returncode:
+        raise NotSetAside(f"git {_command(run)} failed: {_reason(run)}")
+    return _text(run.stdout).strip()
+
+
+def _kept_tree(repo: Path, paths: list[str], now: dict[str, str], env: dict[str, str]) -> str:
+    """The tree of an index with `paths` as they are on disk. A file taken out of the repository but
+    left on disk is kept as it is there, unless it holds what HEAD does and only its removal is new."""
+    literal = {**env, **LITERAL}
+    there = [path for path in paths if (repo / path).exists() or (repo / path).is_symlink()]
+    gone = sorted(set(paths) - set(there))
+    if gone:
+        _done(_git(repo, "rm", "-q", "--cached", "--ignore-unmatch", paths=gone, env=literal))
+    if there:
+        _done(_git(repo, "add", "-f", paths=there, env=literal))
+    marked = [path for path in there if now[path].startswith(UNTRACKED)]
+    if marked:
+        run = _git(repo, "diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", env=env)
+        _done(run)
+        same = sorted(set(marked) - set(_text(run.stdout).split("\0")))
+        if same:
+            _done(_git(repo, "rm", "-q", "--cached", paths=same, env=literal))
+    return _done(_git(repo, "write-tree", env=env))
+
+
+def _free_branch(repo: Path, wanted: str) -> str:
+    name, n = wanted, 1
+    while _git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{name}").returncode == 0:
+        n += 1
+        name = f"{wanted}-{n}"
+    return name
+
+
+def _take_out(repo: Path, paths: list[str]) -> tuple[str, ...]:
+    """The files put back to what HEAD has, and those it has not taken away with the folders they
+    leave empty. The ones that could not be, for a program that holds them open."""
+    _unlocked(repo, "reset", "-q", paths=paths, env=LITERAL)
+    listed = _git(repo, "ls-tree", "-r", "-z", "--name-only", "HEAD")
+    if listed.returncode:
+        return tuple(paths)
+    known = set(_text(listed.stdout).split("\0"))
+    top = repo.resolve()
+    for path in paths:
+        full = repo / path
+        # A repository of its own inside this one is shown as a folder: never taken away.
+        if path in known or path.endswith("/"):
+            continue
+        for attempt in range(TAKE_OUT_TRIES):
+            try:
+                full.unlink(missing_ok=True)
+                break
+            except OSError:
+                time.sleep(0.2)
+        folder = full.parent
+        while folder != repo and folder.resolve() != top:
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+            folder = folder.parent
+    back = [path for path in paths if path in known]
+    if back:
+        _unlocked(repo, "checkout", "-q", "HEAD", paths=back, env=LITERAL)
+    return tuple(path for path in changed(repo) if path in set(paths) and not path.endswith("/"))
+
+
+# How often a file another program holds is tried again before it is left, a fifth of a second apart.
+TAKE_OUT_TRIES = 25
+
+
+def set_aside(before: Snapshot, repos: list[Path], branch: str, message: str, *, lock: Path | None = None,
+              own: Own | None = None) -> list[Aside]:
+    """What a session changed since `before` and never committed, put on a branch of each clone it
+    is in, and then taken out of the working tree, so that the next session begins on a clean one
+    (item held-items). The owner's files it changed again are kept on the branch too, and stay in
+    the tree, whose owner's they are. NotSetAside when a branch could not be made: nothing is taken
+    out of any clone before every one has its branch."""
+    made: list[tuple[Aside, bool]] = []
+    with commit_lock(lock):
+        for repo in repos:
+            now = changed(repo)
+            mine, mixed, _ = _split(before, repo, now, own)
+            if not mine and not mixed:
+                continue
+            base = _done(_git(repo, "rev-parse", "--verify", "HEAD"))
+            merging = _concluding(repo)
+            other = _git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+            parents = ["-p", base] + (["-p", _text(other.stdout).strip()] if other.returncode == 0 else [])
+            with _index_of_head(repo) as (env, read):
+                _done(read)
+                commit = base
+                if mine:
+                    commit = _done(_git(repo, "commit-tree", _kept_tree(repo, mine, now, env), *parents, "-m", message))
+                tip = commit
+                if mixed:
+                    tip = _done(_git(repo, "commit-tree", _kept_tree(repo, mixed, now, env), "-p", commit, "-m",
+                                     f"{message}\n\nFiles that held the owner's uncommitted work before the session, as it left them."))
+            name = _free_branch(repo, branch)
+            _done(_git(repo, "branch", name, tip))
+            made.append((Aside(repo, name, base, commit, tuple(mine), tuple(mixed)), merging))
+        found = []
+        for aside, merging in made:
+            if merging:
+                # Only the state of the merge the session had begun: its files are taken out below.
+                for command in ("merge", "cherry-pick"):
+                    _git(aside.repo, command, "--quit")
+            stuck = _take_out(aside.repo, list(aside.files)) if aside.files else ()
+            found.append(replace(aside, stuck=stuck))
+    return found
+
+
+def same_history(repo: Path, other: Path) -> bool:
+    """Whether two folders are clones of one repository: they begin from the same commit."""
+    roots = [set(_text(_git(each, "rev-list", "--max-parents=0", "HEAD").stdout).split()) for each in (repo, other)]
+    return bool(roots[0] & roots[1])
+
+
+def bring_back(repo: Path, source: Path, base: str, commit: str, *, lock: Path | None = None) -> str | None:
+    """The changes between two commits of the clone `source` put in this one's working tree, no
+    commit made and the index left alone: all of them, or none. None once they are; else why not."""
+    with commit_lock(lock):
+        patch = _git(source, "diff", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--full-index", base, commit)
+        if patch.returncode:
+            return f"git diff failed: {_reason(patch)}"
+        if not patch.stdout:
+            return None
+        names = _text(_git(source, "diff", "--name-only", "--no-renames", "-z", base, commit).stdout).split("\0")
+        theirs = sorted(set(names) & set(changed(repo)) - {""})
+        if theirs:
+            return f"{', '.join(theirs)} {'has' if len(theirs) == 1 else 'have'} uncommitted changes here"
+        run = subprocess.run(["git", "-C", str(repo), "apply", "--whitespace=nowarn", "-"], input=patch.stdout, capture_output=True)
+        return None if run.returncode == 0 else _reason(run)
+
+
 # Files left uncommitted, from one session to the next (item leftfiles)
 
 LeftRecord = dict[str, dict[str, dict]]

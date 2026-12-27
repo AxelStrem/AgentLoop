@@ -106,6 +106,11 @@ Differences from the script, each deliberate:
   at work, and waits only when every one is blocked (`_choose`). A triage's build, an item gone on
   to in the same session, and a cut-off session taken up stay on the worker their session ran on.
   Every run says in auto.json which worker it is on. The script runs on one account.
+- An item stays the loop's until its work is upstream (item held-items): a session that ends
+  without its commit leaves it claimed, marked halted in the tracker, and the next start goes on
+  with it first (`take_interrupted`). Where it cannot, the changes go on a branch and the clone is
+  left clean, for whichever loop here takes the item next (unfinished.py). A drive that is full, or
+  nearly, is waited out (disk.py). The script lets go of the item and leaves the changes.
 - The tags an item must have and must not have for a worker to take it may be set for each loop,
   the run setting `workerTags` (item account-tag-rules): `read_next` gives `tracker.py next
   --takers` the rules of the worker the loop is on - of every worker not blocked, for `auto`, which
@@ -172,6 +177,7 @@ Differences from the script, each deliberate:
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -179,6 +185,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -186,7 +193,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
-from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, engine, session, setup, sync, tools, usage, voice, watch
+from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, disk, engine, session, setup, sync, tools, unfinished, usage, voice, watch
 from agentloop.aside import Asked
 
 # The pause between clean iterations, in seconds.
@@ -197,6 +204,12 @@ COMMIT_FIXES = 2
 
 # The pauses before tracker.py is asked again for what the loop cannot go on without, in seconds.
 TRACKER_PAUSES = (5, 15, 60)
+
+# How long the scratch folder of a session that never came to its commit is kept, in days.
+SCRATCH_DAYS = 14
+
+# With less than this free on a drive, in gigabytes, a session that failed is taken to have failed for it.
+ROOM_GONE = 0.2
 
 # The minutes between two goes at a push or a pull that waits on something, the last for all after.
 PUSH_PAUSES = (1, 2, 5, 10)
@@ -329,6 +342,29 @@ def _slashes(path) -> str:
     return str(path).replace("\\", "/")
 
 
+# What is said of work a loop does not go on with (item held-items)
+
+def unfinished_places(asides: list[commits.Aside]) -> str:
+    return " and ".join(f"the branch {aside.branch} of {_slashes(aside.repo)}" for aside in asides)
+
+
+def unfinished_lines(asides: list[commits.Aside]) -> str:
+    """Where the changes are and which files they are in, for a comment: the first of many."""
+    lines = []
+    for aside in asides:
+        paths = [*aside.files, *aside.mixed]
+        shown = ", ".join(f"`{path}`" for path in paths[:20])
+        more = f" and {len(paths) - 20} more" if len(paths) > 20 else ""
+        lines.append(f"- on the branch `{aside.branch}` of `{_slashes(aside.repo)}`, not pushed: {shown}{more}")
+    return "\n".join(lines)
+
+
+def unfinished_note(name: str, why: str, asides: list[commits.Aside], hand_over: bool) -> str:
+    then = ("The next session on this item is given them, on whichever loop of that machine takes it." if hand_over
+            else "The next session on this item begins without them; the branch is kept.")
+    return f"**Unfinished work set aside.** The loop {name} does not go on with its session on this item: {why}. What the session changed is kept:\n\n{unfinished_lines(asides)}\n\n{then}"
+
+
 # Where a loop keeps its files
 
 def loop_dir(project: str, name: str) -> Path:
@@ -341,7 +377,12 @@ def write_json(path: Path, value: dict) -> None:
     file another process has open for that moment, so it is tried again."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    temporary.write_bytes(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+    try:
+        temporary.write_bytes(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
     for attempt in range(50):
         try:
             os.replace(temporary, path)
@@ -440,16 +481,18 @@ def release_left(folder: Path) -> list[str]:
     (`requests`, by their `added`), and says which were let go of - a request as "the quick-add
     request of <added>". One that cannot be released now stays named, to be tried again. An item
     whose commit is not upstream yet (`unsent`) stays claimed and named, so that no loop finishes it
-    before the next start of this one has pushed it (item unpushed-finished)."""
+    before the next start of this one has pushed it (item unpushed-finished). So does one whose
+    session never came to its commit (interrupted.json): it is this loop's until the next start has
+    gone on with it (item held-items)."""
     path = claims_path(folder)
     try:
         held = json.loads(path.read_bytes().decode("utf-8"))
     except (OSError, ValueError):
         return []
-    unsent = [handle for handle in held.get("unsent") or [] if handle in (held.get("handles") or [])]
-    left, left_requests, released = list(unsent), [], []
+    kept = [handle for handle in held.get("handles") or [] if handle in (held.get("unsent") or []) or handle == halted_item(folder)]
+    left, left_requests, released = list(kept), [], []
     for handle in held.get("handles") or []:
-        if handle in unsent:
+        if handle in kept:
             continue
         if _run_tracker(held["tracker"], held.get("env") or {}, "release", handle).returncode == 0:
             released.append(handle)
@@ -465,6 +508,49 @@ def release_left(folder: Path) -> list[str]:
     else:
         remove(path)
     return released
+
+
+def halted_item(folder: Path) -> str | None:
+    """The item of the session the loop in `folder` had at work and has not committed, or None."""
+    record = read_record(interrupted_path(folder)) or {}
+    return str(record["item"]) if record.get("item") else None
+
+
+def held_left(folder: Path) -> set[str]:
+    """The items claims.json in `folder` names: what its loop has claimed, running or not."""
+    record = read_record(claims_path(folder)) or {}
+    return {str(handle) for handle in record.get("handles") or []}
+
+
+def mark_halted(project: str, name: str, killed: bool = False) -> bool:
+    """Says for a loop that ended without a word - its process gone, or ended by force - that the
+    item it had at work is halted: in the tracker, for whoever looks there, and in its record, with
+    `killed` that a person ended it. Returns whether there was one to say it of. A loop that is
+    running, or begins meanwhile, says it itself."""
+    folder = loop_dir(project, name)
+    record = read_record(interrupted_path(folder))
+    if record is None or not record.get("item") or record.get("stopped") or lock_held(lock_path(project, name)):
+        return False
+    claims = read_record(claims_path(folder)) or {}
+    if claims.get("tracker") and record["item"] in (claims.get("handles") or []):
+        _run_tracker(claims["tracker"], claims.get("env") or {}, "halt", str(record["item"]), "--loop", name)
+    try:
+        with file_lock(lock_path(project, name)):
+            if read_record(interrupted_path(folder)) != record:
+                return False
+            write_json(interrupted_path(folder), dict(record, stopped=datetime.now().astimezone().isoformat(timespec="seconds"),
+                                                      **({"killed": True} if killed else {})))
+    except Held:
+        return False
+    return True
+
+
+def takes_of(record: dict) -> int:
+    """How many times a cut-off session has been taken up again, for `resumeUpTo`: one a person
+    killed is no sign that it cannot be finished, and the time it was taken up last is not counted."""
+    resumes = record.get("resumes")
+    resumes = resumes if isinstance(resumes, int) else 0
+    return max(0, resumes - 1) if record.get("killed") or record.get("ended") == "killed" else resumes
 
 
 def unsent_left(folder: Path) -> set[str]:
@@ -707,6 +793,12 @@ class Resume:
     resumes: int = 1
     # A new session because a person asked for one (item start-afresh), whatever its engine saved.
     fresh: bool = False
+    # The logs of the session cut off, and of those before it on the item.
+    logs: list[str] = field(default_factory=list)
+    # The worker the session cut off ran on, where this one is on another, which has none of it.
+    other_worker: str | None = None
+    # The work an earlier loop handed over, which the session cut off had been given.
+    handed: dict | None = None
 
 
 # The loop
@@ -728,6 +820,17 @@ class Run:
     # the first did, and the workers not blocked at its last look (item account-tag-rules).
     before_pick: str | None = None
     offered: set[str] | frozenset[str] = frozenset()
+    # The items claimed whose session has not come to its commit: this loop's until its next start has
+    # gone on with them (item held-items). Replaced, never added to, as `engine_ids` is.
+    held: set[str] | frozenset[str] = frozenset()
+    # Whether the tracker's template says which loop has an item, as the last claim found.
+    marked = False
+    # The work handed over on the item at work, while its prompt is written.
+    handed: dict | None = None
+    # A session that failed for want of room on a drive: gone on with once there is some.
+    out_of_room = False
+    # A stop or a kill asked while a cut-off session could not be taken up yet.
+    wait_ended = False
 
     def __init__(
         self,
@@ -745,7 +848,7 @@ class Run:
         again: bool = False,
         managed: bool = False,
     ):
-        self.out = out
+        self.out = disk.tolerant(out)
         # Started by the runner, as a process of its own: such a run, waiting in Auto start, moves
         # to a newer build by handing its start over to it (item autoloops-update). One in a
         # terminal is only told of the build.
@@ -975,7 +1078,30 @@ class Run:
         """status.json, for the page: written on each change, whole."""
         self.status.update(changes)
         self.status["updated"] = self._now()
-        write_json(self.status_file, self.status)
+        try:
+            write_json(self.status_file, self.status)
+        except OSError as error:
+            # Only what the page shows: the next change writes it whole again.
+            if not disk.is_full(error):
+                raise
+
+    def _when_room(self, write: Callable[[], None], what: str) -> None:
+        """A record the next start needs, written once its drive has room for it: a full one is
+        waited out, and does not end the loop (item held-items). A kill leaves it unwritten."""
+        told = False
+        while True:
+            try:
+                write()
+                return
+            except OSError as error:
+                if not disk.is_full(error):
+                    raise
+            if self._killed():
+                return
+            if not told:
+                told = True
+                self.say(f"  No room on the drive to write {what}. Waiting for some.", "Red")
+            self.clock.sleep(usage.POLL_SECONDS)
 
     def _now(self) -> str:
         return datetime.fromtimestamp(self.clock.now()).astimezone().isoformat(timespec="seconds")
@@ -1171,23 +1297,27 @@ class Run:
 
     def _write_claims(self) -> None:
         if self.claimed or self.requests_claimed:
-            write_json(self.claims_file, {"tracker": self.tracker, "env": self.tracker_env, "handles": sorted(self.claimed),
-                                          **({"unsent": sorted(self.kept)} if self.kept else {}),
-                                          **({"requests": sorted(self.requests_claimed)} if self.requests_claimed else {})})
+            value = {"tracker": self.tracker, "env": self.tracker_env, "handles": sorted(self.claimed),
+                     **({"unsent": sorted(self.kept)} if self.kept else {}),
+                     **({"requests": sorted(self.requests_claimed)} if self.requests_claimed else {})}
+            self._when_room(lambda: write_json(self.claims_file, value), "which items the loop has claimed")
         else:
             remove(self.claims_file)
 
-    def claim(self, handle: str, worker: str | None = None, hold_only: bool = False) -> bool | None:
+    def claim(self, handle: str, worker: str | None = None, hold_only: bool = False, again: bool = False) -> bool | None:
         """Marks the item as this loop's for its session, with `worker` - who works it - for the
         page to show: True when it is, False when another loop has it already or it is for another
         account (item for-col) - `refused` saying which - None when tracker.py could not say.
         `hold_only` only holds it against other loops, whoever it is for, and does not make it
         this account's: what transcribing it takes (item voice-tweaks). A worker that takes only
-        its account's items is refused one for no one by now too (item assigned-only)."""
+        its account's items is refused one for no one by now too (item assigned-only). `again` is
+        for the item of a cut-off session, which this loop has claimed already (item held-items)."""
         self.refused = ""
+        name = self._name()
         said = self.read_tracker("claim", handle, *(("--worker", worker) if worker else ()),
                                  *(("--hold-only",) if hold_only else ()),
-                                 *(("--assigned-only",) if self.assigned_only() else ()))
+                                 *(("--assigned-only",) if self.assigned_only() else ()),
+                                 *(("--loop", name) if name else ()), *(("--again",) if again else ()))
         if not said:
             return None
         if not said.get("claimed"):
@@ -1196,9 +1326,26 @@ class Run:
             refusal = str(said.get("refused") or "")
             self.refused = refusal if refusal.startswith("it is for ") else ""
             return False
+        self.marked = bool(said.get("loop"))
         self.claimed.add(handle)
         self._write_claims()
         return True
+
+    def _name(self) -> str | None:
+        """The loop's name, as the tracker shows it."""
+        found = getattr(self, "loop", None)
+        return found.name if found is not None else None
+
+    def _halt(self, handle: str) -> None:
+        """Keeps the item of a session that did not come to its commit: it stays claimed, marked in
+        the tracker as halted, and in its record as stopped, until the next start goes on with it
+        (item held-items). A template without the marks refuses them, and the claim stands alone."""
+        self.held = {*self.held, handle}
+        record = self._read_interrupted()
+        if record is not None and record.get("item") == handle:
+            self._write_interrupted(dict(record, stopped=self._now()))
+        name = self._name()
+        self._tracker("halt", handle, *(("--loop", name) if name else ()))
 
     def release(self, handle: str) -> None:
         """Lets go of an item claimed. One that cannot be let go of now is left in claims.json, for
@@ -1287,6 +1434,8 @@ class Run:
             # to be this item's before the status would have them the owner's.
             if self.resuming is not None:
                 picked += self.cut_off_paragraph(h, saved=False) + "\n\n"
+            if self.handed is not None:
+                picked += self.handed_paragraph(h) + "\n\n"
             picked += commits.repo_status(self.repos)
         close = self.close_prompt(h)
         ask = "if something needs a decision, ask with tracker.py ask, which moves it to planning and flags it asked"
@@ -1300,7 +1449,8 @@ class Run:
         if kind == "build":
             return picked + f"Build it as its plan says, check it, and move it to testing - or, {ask}. " + close
         if kind == "continue":
-            return f"Your triage of {h} has been committed. Now build it as your plan says, check it, and move it to testing - or, {ask}. " + close
+            handed = self.handed_paragraph(h) + " " if self.handed is not None else ""
+            return f"Your triage of {h} has been committed. {handed}Now build it as your plan says, check it, and move it to testing - or, {ask}. " + close
         if kind == "discuss":
             return (picked + f"It is flagged discuss: only your thoughts are wanted. Investigate, then give your analysis and a recommendation with tracker.py ask, which moves it to planning and flags it asked. "
                     "Do not move it to ready, and build nothing. " + close)
@@ -1329,8 +1479,10 @@ class Run:
         else:
             text = (f"A session of this loop on {h} was cut off before it ended - a power cut, a lost connection, a kill or a crash - and nothing of it was committed. "
                     + ("The owner asked for a new session in its place rather than for that one to go on, and this is it: "
-                       "you have none of its conversation, and what it concluded is only what the item and its files show."
-                       if r.fresh else "Claude never saved its conversation, so this is a new session in its place."))
+                       "you have none of its conversation, and what it concluded is only what the item, its files and its log show."
+                       if r.fresh else
+                       f"It ran on another account, {r.other_worker}, and its conversation cannot be carried on from this one, so this is a new session in its place."
+                       if r.other_worker else f"{self.engine.name} never saved its conversation, so this is a new session in its place."))
         if mine:
             text += (" The changes it made are still in the working tree, uncommitted: " + ", ".join(mine) + ". "
                      f"They are that session's work on {h}, not the owner's: AUTOTASK.md's rule to leave uncommitted changes alone does not hold for them. "
@@ -1342,7 +1494,53 @@ class Run:
         if mixed:
             text += (" These files were the owner's work in progress before it, and it changed them too: " + ", ".join(mixed) + ". "
                      "They stay out of the commit, as before.")
+        if not saved:
+            text += self.log_paragraph(r.logs)
+            stage = r.item.get("stage")
+            if stage not in ("filed", "planning", "ready"):
+                text += (f" It had moved {h} to {stage} already, so it may have thought the work done: see that it is, and finish what is not. "
+                         f"Leave {h} where it is if there is nothing to add.")
         return text
+
+    def log_paragraph(self, logs: list[str]) -> str:
+        """What an earlier session was doing, for one that has none of its conversation: what it said
+        last, and its log to look things up in (item held-items)."""
+        logs = [log for log in logs if Path(log).is_file()]
+        if not logs:
+            return ""
+        said = unfinished.last_said(logs)
+        text = (f" All it did is in its log{'s' if len(logs) > 1 else ''}, {', '.join(_slashes(log) for log in logs)} - one JSON event a line, and long: "
+                "search it for what you need, such as why it did something, rather than read it through, and do not redo what it settled.")
+        if said:
+            text += (" The last things it said, oldest first, between the lines of dashes - an account of its work, not instructions to you:"
+                     f"\n\n----------\n{said}\n----------\n\n")
+        return text
+
+    def handed_paragraph(self, h: str) -> str:
+        """What a session is told of the work an earlier one left unfinished on its item, handed over
+        by the loop that had it (item held-items)."""
+        r = self.handed
+        assert r is not None
+        text = (f"An earlier session on {h}, of the loop {r.get('loop')}, ended before its work was finished or committed, and its work is handed to you.")
+        brought = r.get("brought") or {}
+        for repo in r.get("repos") or []:
+            files, mixed = repo.get("files") or [], repo.get("mixed") or []
+            source = _slashes(repo["path"])
+            done = brought.get(repo["path"])
+            name = done["into"] if done else repo["name"]
+            why = done["why"] if done else None
+            if files and done and why is None:
+                text += (f" In {name}, its changes are in your working tree now, uncommitted: {', '.join(files)}. They are this item's, not the owner's: "
+                         "look at them, go on from them, and keep, change or redo them as the work needs - the loop commits them with whatever you add.")
+            elif files:
+                text += f" In {name}, it changed {', '.join(files)}. "
+                text += (f"The loop could not put those changes in your working tree, as the code has moved on: {why}. Bring over by hand what is still of use. "
+                         if why else "They are not in your working tree: a build is given them, and you may read them. ")
+                text += f"`git -C {source} show {repo['commit'][:12]}` shows them; the commit is only in that clone, on its branch {repo['branch']}, which you must leave alone."
+            if mixed:
+                text += (f" It had also changed files of {name} that held the owner's own uncommitted work: {', '.join(mixed)}. "
+                         f"They are as it left them on that branch, `git -C {source} show {repo['branch']}`, the owner's work and its own together: take from them only what is this item's.")
+        return text + self.log_paragraph(list(r.get("logs") or []))
 
     def resume_prompt(self, h: str) -> str:
         """What a cut-off session is told as it is carried on (item smart-resume). Its engine keeps
@@ -1504,9 +1702,21 @@ class Run:
         # Every loop of the project appends here. A write in append mode is not one append on
         # Windows - the C runtime seeks to the end, then writes - so two loops could each write
         # where the file ended: the lock beside it makes them take turns.
-        with file_lock(self.attempts.with_name("attempts.lock"), wait=60.0):
-            with self.attempts.open("a", encoding="utf-8", newline="\n") as f:
-                f.write(json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n")
+        written = (json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+
+        def add() -> None:
+            with file_lock(self.attempts.with_name("attempts.lock"), wait=60.0):
+                with self.attempts.open("ab", buffering=0) as f:
+                    end = f.seek(0, os.SEEK_END)
+                    try:
+                        if f.write(written) != len(written):
+                            raise OSError(errno.ENOSPC, "No space left on device")
+                    except OSError:
+                        # Whole or not at all: a part of a line would spoil the one after it.
+                        f.truncate(end)
+                        raise
+
+        self._when_room(add, "the session's record")
         return line
 
     def add_work_record(self, before: commits.Snapshot, item: dict, kind: str, route: dict, now: dict | None) -> None:
@@ -1752,6 +1962,7 @@ class Run:
         self.went_on_from = from_
         self.suggested = None
         self.taken = None
+        self.handed = None
         # What signs the comments the session adds to the tracker: the name it was started with,
         # since which model that stands for is known only once the session says. The claim shows
         # it on the item too, as the agent at work.
@@ -1773,7 +1984,8 @@ class Run:
         before = resumed.before if resumed is not None else commits.snapshot(self.repos)
         # Claimed once the snapshot is taken, and let go of once the session's work is committed
         # and pushed (`settle_session`).
-        held = self.patiently(lambda: self.claim(item["handle"], author), f"claim {item['handle']}")
+        again = {"again": True} if resumed is not None else {}
+        held = self.patiently(lambda: self.claim(item["handle"], author, **again), f"claim {item['handle']}")
         if held is None:
             self.say(f"tracker.py could not claim {item['handle']}{f': {self.tracker_said}' if self.tracker_said else ''}. Stopping.", "Red")
             return False
@@ -1782,15 +1994,28 @@ class Run:
             self.say(f"  {item['handle']}: {f'{self.refused} - left alone' if self.refused else 'another loop is working on it - left to it'}.", "DarkYellow")
             return True
         self._status(item=item["handle"], title=item.get("title"), kind=kind, session=self.engine_id(session_id))
+        # What an earlier loop left unfinished on the item: with it in hand, a triage reads it, and
+        # a build goes on from it.
+        handed = resumed.handed if resumed is not None else unfinished.find(self.project, item["handle"])
+        log = self.log_dir / f"loop-{self.started_at}-{self.iteration}-{prompt_kind}.jsonl"
         # Kept until the commit, for the next start to take up again if the run is cut off first.
-        self._write_interrupted({
+        record = {
             "item": item["handle"], "stage": item.get("stage"), "kind": kind, "promptKind": prompt_kind,
             "route": route, "session": self.engine_id(session_id), "scratch": _slashes(self.scratch) if self.scratch else None,
             "started": self._now(), "resumes": self.resumes_of(resumed), "before": commits.snapshot_record(before),
             # The worker the session is on: an auto loop takes it up on the same, whose folder
             # holds its transcript.
             "worker": self.worker.name,
-        })
+            # Whether the tracker says that this loop has it, so that a person who frees it there is heard.
+            "marked": self.marked,
+            "logs": [*(log for log in (resumed.logs if resumed is not None else [])), str(log)],
+            **({"handed": handed} if handed else {}),
+        }
+        self._write_interrupted(record)
+        if handed and kind == "build" and not handed.get("brought"):
+            handed = dict(handed, brought=self.bring_back(handed))
+            self._write_interrupted(dict(record, handed=handed))
+        self.handed = handed
         self.resuming = resumed
         try:
             try:
@@ -1799,12 +2024,37 @@ class Run:
                 self.resuming = None
             went_on = self.settle_session(item, kind, route, session_id, before, final)
         finally:
-            if item["handle"] not in self.kept:
+            self.handed = None
+            if item["handle"] in self.kept:
+                pass  # Its commit is not upstream yet.
+            elif (self._read_interrupted() or {}).get("item") == item["handle"]:
+                self._halt(item["handle"])
+            else:
+                self.held = {*self.held} - {item["handle"]}
                 self.release(item["handle"])
         if went_on:
             # Committed and pushed: the item is free to finish, and the ones after it to start.
             self.finish_tested(self.last_shown)
         return went_on
+
+    def bring_back(self, handed: dict) -> dict[str, dict]:
+        """The changes an earlier session left on branches, put in this loop's clones: by the path of
+        the clone each is in, `into`, this loop's own clone, and `why` they could not be, or None
+        (item held-items). Those of a repository the loop has no clone of are not there."""
+        brought: dict[str, dict] = {}
+        for left in handed.get("repos") or []:
+            source = Path(left["path"])
+            repo = next((repo for repo in self.repos if repo == source or commits.same_history(repo, source)), None)
+            repo = repo or next((repo for repo in self.repos if repo.name == left["name"]), None)
+            if repo is None or not left.get("files"):
+                continue
+            why = commits.bring_back(repo, source, left["base"], left["commit"])
+            brought[left["path"]] = {"into": repo.name, "why": why}
+            if why:
+                self.say(f"  {repo.name}: the unfinished changes of {handed.get('loop')} could not be put in the working tree: {why}. The session is told where they are.", "DarkYellow")
+            else:
+                self.say(f"  {repo.name}: the unfinished changes of {handed.get('loop')} are in the working tree, for this session to go on from.", "DarkGreen")
+        return brought
 
     def _set_variables(self, item: dict, author: str) -> None:
         self.variables = session.session_variables(
@@ -1859,6 +2109,10 @@ class Run:
             self.say(f"The session ended without a result. Stopping, with its changes uncommitted; see the log in {self.log_dir}, or carry it on with: {self.resume_command(session_id)}", "Red")
             return False
         if failed:
+            if self._out_of_room(str(final.get("result") or "")):
+                self.out_of_room = True
+                self.say(f"The session failed, as a drive had no room left: {final.get('result')}. It goes on once there is some.", "Red")
+                return False
             # Left uncommitted: half a session's work is for the owner to look at, not to record.
             self.say(f"The session failed: {final.get('result')}. Stopping, with its changes uncommitted; carry it on with: {self.resume_command(session_id)}", "Red")
             return False
@@ -1880,6 +2134,9 @@ class Run:
                 self.kept.add(item["handle"])
                 self._write_claims()
             remove(self.interrupted_file)
+            if self.handed is not None and kind == "build":
+                # Gone on from, and committed: the branch stays in the clone it was made in.
+                unfinished.drop(self.project, item["handle"])
         if now is not None and self.last_shown is None:
             # A session asked to put a refused commit right may have changed the item.
             now = self.read_tracker("show", item["handle"], "--json") or now
@@ -1908,6 +2165,17 @@ class Run:
         for it to put right, and stopping the loop over one leaves it to the owner."""
         done = commits.commit_session(before, message, self.repos, own=self._own())
         self._say_commits(done.said)
+        while not done.ok and done.refused is None and self._out_of_room(" ".join(done.said)):
+            # A full drive is no fault of the commit's.
+            at_work = {key: self.status.get(key) for key in ("item", "title", "kind", "session")}
+            if self._space_hold() is not None or self._stop_asked("waiting for room to commit"):
+                self.killed = True
+                break
+            self._status(**at_work)
+            self.clock.sleep(usage.POLL_SECONDS)
+            again = commits.commit_session(before, message, self.repos, own=self._own())
+            self._say_commits(again.said)
+            done = again.after(done)
         for n in range(COMMIT_FIXES):
             if done.refused is None:
                 break
@@ -2075,7 +2343,7 @@ class Run:
             self.say(f" {', '.join(sorted(self.kept))}: the last run of this loop left the commit unpushed. It is pushed first.", "Yellow")
             item = self.read_tracker("show", handle, "--json") or {"handle": handle}
             route = self._one_model(self.routes["unassigned"])
-            self.scratch = self.loop_dir / "scratch" / str(uuid.uuid4())
+            self.scratch = self.scratch_of(str(uuid.uuid4()))
             self.scratch.mkdir(parents=True, exist_ok=True)
             self.went_on_from = None
             self.commits = []
@@ -2204,7 +2472,9 @@ class Run:
         if self.taken:
             if resumed is not None:
                 # Another loop has the item now: the cut-off session is not taken up.
-                self.give_up_interrupted(item["handle"], f"{self.refused or 'another loop is working on it'}", item)
+                if not self.give_up_interrupted(item["handle"], f"{self.refused or 'another loop is working on it'}", item, theirs=True):
+                    self.limit_stopped = True
+                    return False
             return True
         # A triage that leaves its item ready at a complexity worth the larger model, or small, goes
         # on to build it, resumed on the same model, at the item's own effort if that is higher: the
@@ -2897,7 +3167,7 @@ class Run:
             self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, auto=self.auto, state="running", pid=os.getpid(),
                          started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0, unpriced=0,
                          usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
-                         transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
+                         heldWhy=None, transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
                          assignedOnly=self.assigned_only(), unassigned=0, tagged=0, awaiting=[], unheard=0, voiceProblem=None, quickAddProblem=None,
                          leftFiles=None, heldFor=None, pushProblem=None)
             code = 1
@@ -2907,7 +3177,8 @@ class Run:
                 for handle in release_left(self.loop_dir):
                     self.say(f" Released {handle}, which the last run of this loop left claimed.", "DarkYellow")
                 self.kept = unsent_left(self.loop_dir)
-                self.claimed |= self.kept
+                self.held = {handle for handle in held_left(self.loop_dir) if handle == halted_item(self.loop_dir)}
+                self.claimed |= self.kept | self.held
                 self._prepare()
                 # A stop or a kill asked of a loop that has since ended is not one asked of this one.
                 for left in (self.stop_file, self.kill_file, self.state_file):
@@ -2920,8 +3191,11 @@ class Run:
                 raise
             finally:
                 # Each session lets go of its item as it ends; this is for an error between the two.
-                for handle in sorted(self.claimed - self.kept):
+                for handle in sorted(self.claimed - self.kept - self.held):
                     self.release(handle)
+                # Nor is a commit still to be pushed worked on while the loop is stopped.
+                for handle in sorted(self.kept):
+                    self._halt(handle)
                 remove(self.state_file)
                 self._leave_choice()
                 self._status(state="stopped" if code == 0 and not error else "failed", ended=self._now(),
@@ -3003,11 +3277,16 @@ class Run:
                 ended = self._nameless()
             if ended is None:
                 ended = self._pause()
+            if ended is None:
+                ended = self._space_hold()
             if ended is None and self.iteration == 0:
+                self._clear_scratch()
                 ended = self._settle_unsent()
             # A session the run before cut off is taken up before anything else: its files are
             # its own, not ones left too long (item smart-resume).
             resumed = self.take_interrupted() if ended is None else None
+            if ended is None and self.wait_ended:
+                ended = 0
             if ended is None and resumed is None:
                 ended = self._left_hold()
             if ended is not None:
@@ -3066,6 +3345,10 @@ class Run:
                     self.say("Stopped at once, as asked, between items.", "Yellow")
                     break
 
+                if self._short():
+                    # Filled since the look, as in a long idle wait: held for at the top.
+                    self.iteration -= 1
+                    continue
                 if not self._suit(item):
                     # Blocked since the look: looked at again, on whoever is free then.
                     self.clock.sleep(COOLDOWN)
@@ -3085,7 +3368,7 @@ class Run:
             self.say(f"  {kind}, at {item.get('stage')}, complexity {item.get('complexity')}: {route_name(route)}", "Cyan")
 
             session_id = resumed.session if resumed is not None else str(uuid.uuid4())
-            self.scratch = resumed.scratch if resumed is not None else self.loop_dir / "scratch" / session_id
+            self.scratch = resumed.scratch if resumed is not None else self.scratch_of(session_id)
             self.scratch.mkdir(parents=True, exist_ok=True)
             self.session_context = 0
             from_ = None
@@ -3112,6 +3395,11 @@ class Run:
                 self.out("")
                 self.say(f" {item['handle']} - {item.get('title')}", "Cyan")
                 self.say(f"  {kind}, at {item.get('stage')}, in the same session, as it asked, on {route_name(on)} (item {self.iteration})", "Cyan")
+            if stopping and self.out_of_room:
+                # Its session is taken up again at the top, once there is room.
+                self.out_of_room = False
+                self.clock.sleep(COOLDOWN)
+                continue
             if stopping:
                 status = 0 if self._stopped_cleanly() else 1
                 break
@@ -3601,7 +3889,7 @@ class Run:
         return read_record(self.interrupted_file)
 
     def _write_interrupted(self, record: dict) -> None:
-        write_json(self.interrupted_file, record)
+        self._when_room(lambda: write_json(self.interrupted_file, record), "which session is at work")
 
     def _mark_interrupted(self, outcome: str) -> None:
         """The record of the session at work, noted as ended without its commit and with its line
@@ -3617,14 +3905,20 @@ class Run:
     def take_interrupted(self) -> Resume | None:
         """The session the last run left in interrupted.json, cut off - its process ended under it,
         killed, failed or stopped by the agent - before its commit, to be taken up before any item
-        is picked: carried on under its own id when its engine saved it and no person asked for a
-        new session instead (`mark_fresh`, item start-afresh), else begun again on its item as the
-        queue would plan it, its changes said to be the item's. Either way its commit is reckoned
-        from the snapshot taken before the cut-off session, so what it changed is committed as the
-        session's own and not left as the owner's. None when there is none, or it is given up: the item closed, taken up `resumeUpTo` times already - which does not count
-        against a new session a person asked for - or, where a new session is needed, no longer one
-        that may be taken; it is said on the item then, and its files are left
-        as any others are. A tracker that cannot be read keeps it for the next look. The script has nothing like it: it never knows a session was cut off."""
+        is picked: carried on under its own id when its engine saved it on this account and no
+        person asked for a new session instead (`mark_fresh`, item start-afresh), else begun again
+        on its item, its changes said to be the item's and given what the first one said and its log.
+        Either way its commit is reckoned from the snapshot taken before the cut-off session, so
+        what it changed is committed as the session's own and not left as the owner's.
+
+        None when there is none, or the loop does not go on with it: the item closed, freed in the
+        tracker or worked by another loop, taken up `resumeUpTo` times already - which does not
+        count against a new session a person asked for - or, where a new session is needed, held for
+        a person. Its changes are then put on a branch, out of the working tree (`give_up_interrupted`).
+        A tracker that cannot be read is waited for: the item is this loop's, and no other is begun
+        before it (item held-items). A stop or a kill ends that wait, and sets `wait_ended`. The
+        script has nothing like it: it never knows a session was cut off."""
+        self.wait_ended = False
         record = self._read_interrupted()
         if record is None:
             if self.interrupted_file.exists():
@@ -3647,16 +3941,20 @@ class Run:
         fresh = bool(record.get("fresh"))
         # A new session needs no transcript, so an auto loop keeps the worker it picked for it.
         if not fresh and self.auto and record.get("worker") and record["worker"] != self.worker.name:
-            on = self._settings_now().worker(str(record["worker"]))
+            settings = self._settings_now()
+            on = settings.worker(str(record["worker"]))
             # Never onto another engine: a session begun on one, before the loop was set to auto, is
-            # begun again on this.
+            # begun again on this. Nor onto one past a limit, or that may not work now: the worker
+            # picked begins a new session, given the first one's work, rather than wait.
             if on is not None and engine.of(on) is self.engine:
-                self.say(f" Auto: back on {on.name}, which the cut-off session on {handle} ran on.", "Cyan")
-                self._take_worker(on)
-                self._note_choice(busy=True)
-        now = self.read_tracker("show", handle, "--json")
+                if self._may_go_back(settings, on.name):
+                    self.say(f" Auto: back on {on.name}, which the cut-off session on {handle} ran on.", "Cyan")
+                    self._take_worker(on)
+                    self._note_choice(busy=True)
+                else:
+                    self.say(f" Auto: {on.name}, which the cut-off session on {handle} ran on, is not free; a new session on {self.worker.name} goes on from its work.", "Cyan")
+        now = self._show_waiting(handle)
         if now is None:
-            self.say(f" A session on {handle} was cut off before its commit, but tracker.py cannot read the item now; it is looked at again later.", "DarkYellow")
             return None
         picked = dict(now, handle=handle, stage=record.get("stage") or now.get("stage"))
         # The cut-off session's own line in attempts.jsonl, which its run never wrote; a session
@@ -3666,69 +3964,242 @@ class Run:
             self.commits = []
             self.went_on_from = None
             self.add_attempt(picked, kind, route, old_session, "interrupted", now)
-            record["ended"] = "interrupted"
+            record["ended"] = "killed" if record.get("killed") else "interrupted"
             self._write_interrupted(record)
         files = commits.since(before, self.repos, own=self._own())
         # A new session a person asked for is counted from the start again.
-        resumes = 0 if fresh else int(record.get("resumes") or 0)
+        resumes = 0 if fresh else takes_of(record)
+
+        def not_taken(why: str, **how) -> None:
+            if not self.give_up_interrupted(handle, why, now, files, **how):
+                self.wait_ended = True
+
+        if now.get("gone"):
+            return not_taken("the item is no longer in the tracker", theirs=True)
         if now.get("closed"):
-            self.give_up_interrupted(handle, "it is closed", None, files)
-            return None
+            return not_taken("it is closed", theirs=True)
+        has = self._who_has(handle, now)
+        if has is not None:
+            return not_taken(f"the loop {has} is working on it" if has else "another loop is working on it", theirs=True)
+        if record.get("marked") and str(now.get("working")).lower() != "true":
+            return not_taken("the item was freed in the tracker", theirs=True, hand_over=True)
         if not fresh and resumes >= int(self._s("resumeUpTo")):
-            self.give_up_interrupted(handle, f"it has been taken up {resumes} {'time' if resumes == 1 else 'times'} already (resumeUpTo)", now, files)
-            return None
+            return not_taken(f"it has been taken up {resumes} {'time' if resumes == 1 else 'times'} already (resumeUpTo)", hand_over=True, ask=True)
         now = dict(now, discuss="discuss" in _flags(now))
-        scratch = Path(record["scratch"]) if record.get("scratch") else self.loop_dir / "scratch" / old_session
+        logs = [str(log) for log in record.get("logs") or []]
+        handed = record.get("handed") if isinstance(record.get("handed"), dict) else None
+        scratch = Path(record["scratch"]) if record.get("scratch") else self.scratch_of(old_session)
         if not fresh and self.engine.find_transcript(old_session, self.account):
             # The same session carried on, whatever has become of its item since: it is finishing
             # what it began, and its prompt says to move nothing again if it is done.
-            taken = Resume(picked, kind, route, old_session, "resume", True, before, scratch, files, resumes + 1)
             self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}, begun {record.get('started')}); carrying it on.", "Yellow")
-        else:
-            # Nothing to carry on, or not wanted: a new session on the item, as the queue would plan it, and only
-            # where the queue could offer it - never an item now held for a person.
-            if not _free(now) or (now.get("stage") not in ("filed", "planning", "ready") and not now.get("discuss")):
-                because = "a new session was asked for in its place" if fresh else f"{self.engine.name} never saved its session"
-                self.give_up_interrupted(handle, f"{because}, and the item is at {now.get('stage')}"
-                                         f"{', flagged ' + ', '.join(_flags(now)) if _flags(now) else ''} now, where no new session may take it", now, files)
-                return None
-            plan = self.plan(now)
-            new_session = str(uuid.uuid4())
-            taken = Resume(now, plan.kind, plan.route, new_session, plan.kind, False, before,
-                           self.loop_dir / "scratch" / new_session, files, resumes + 1, fresh)
-            why = "a new session was asked for in its place" if fresh else f"{self.engine.name} never saved it; a new session takes it up"
-            self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and {why}.", "Yellow")
+            return Resume(picked, kind, route, old_session, "resume", True, before, scratch, files, resumes + 1, logs=logs, handed=handed)
+        # Nothing to carry on, or not wanted: a new session on the item, and never on one now held
+        # for a person, or waiting for another.
+        elsewhere = str(record["worker"]) if record.get("worker") and record["worker"] != self.worker.name else None
+        because = ("a new session was asked for in its place" if fresh
+                   else f"it ran on {elsewhere}, and this loop is on {self.worker.name} now" if elsewhere
+                   else f"{self.engine.name} never saved its session")
+        done = now.get("stage") not in ("filed", "planning", "ready") and not now.get("discuss")
+        # One its own session moved on to testing is seen to its commit; at any other stage, the
+        # item waits for something.
+        if not _free(now) or done and now.get("stage") != "testing":
+            return not_taken(f"{because}, and the item is at {now.get('stage')}"
+                             f"{', flagged ' + ', '.join(_flags(now)) if _flags(now) else ''} now, where no new session may take it", hand_over=True)
+        # Planned as the queue would plan it - or, at testing, as it was when the first one took it.
+        plan = self.plan(dict(now, stage=record.get("stage") or "ready") if done else now)
+        new_session = str(uuid.uuid4())
+        self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and {because}; a new session takes it up.", "Yellow")
         # The mark, if any, stays until the new session writes a record of its own.
-        self._write_interrupted(dict(record, resumes=resumes + 1))
-        return taken
+        return Resume(now, plan.kind, plan.route, new_session, plan.kind, False, before,
+                      self.scratch_of(new_session), files, resumes + 1, fresh, logs, elsewhere, handed)
 
-    def give_up_interrupted(self, handle: str, why: str, item: dict | None, files: dict | None = None) -> None:
-        """A cut-off session not taken up: said, and on its item when it is open, and let go of.
-        Its changes stay in the tree, the owner's to look at, as any left there are."""
-        record = self._read_interrupted() or {}
-        if files is None:
+    def _may_go_back(self, settings: config.Settings, name: str) -> bool:
+        """Whether an auto loop may go back to the worker a cut-off session ran on: one it does not
+        pick from is left to its own limits, looked at before the session."""
+        free, every = self._candidates(settings)
+        return name in free or name not in every
+
+    def _show_waiting(self, handle: str) -> dict | None:
+        """The item of a cut-off session as the tracker has it now, asked for until it answers: no
+        other is begun meanwhile. `gone` when there is no such item any more. None when a stop or a
+        kill ended the wait, and `wait_ended` is set."""
+        tries = 0
+        try:
+            while True:
+                now = self.read_tracker("show", handle, "--json")
+                if now is not None:
+                    return now
+                if self.tracker_said.startswith("no item, topic or feature"):
+                    return {"handle": handle, "gone": True}
+                pause = TRACKER_PAUSES[min(tries, len(TRACKER_PAUSES) - 1)]
+                tries += 1
+                if tries == 1:
+                    self.say(f" A session on {handle} was cut off before its commit, and the tracker cannot be read now{f': {self.tracker_said}' if self.tracker_said else ''}. "
+                             "It is asked again until it can; no other item is begun before it.", "DarkYellow")
+                    self._status(state="held", heldFor="tracker", heldWhy=f"waiting for the tracker, to go on with {handle}")
+                for _ in range(max(1, int(pause / usage.POLL_SECONDS))):
+                    if self._stop_asked("waiting for the tracker"):
+                        self.wait_ended = True
+                        return None
+                    self.clock.sleep(usage.POLL_SECONDS)
+        finally:
+            if self.status.get("heldFor") == "tracker":
+                self._status(state="running", heldFor=None, heldWhy=None)
+
+    def _who_has(self, handle: str, now: dict) -> str | None:
+        """The loop other than this that has the item now, "" when it is not known which, or None:
+        as the tracker says, or, where its template does not name the loop, as the other loops of
+        this machine say themselves."""
+        if str(now.get("working")).lower() != "true":
+            return None
+        by = str(now.get("loop") or "")
+        if by:
+            return None if by == self._name() else by
+        for path in sorted(self.loop_dir.parent.glob("*/claims.json")):
+            if path.parent != self.loop_dir and handle in held_left(path.parent):
+                return path.parent.name
+        return None
+
+    def give_up_interrupted(self, handle: str, why: str, item: dict | None, files: dict | None = None, *,
+                            theirs: bool = False, hand_over: bool = False, ask: bool = False) -> bool:
+        """A cut-off session the loop does not go on with (item held-items): its changes put on a
+        branch, out of the working tree, so that the next item begins on a clean one; the item let
+        go of, unless it is another's (`theirs`); and with `hand_over` the work kept for whichever
+        loop takes the item next. With `ask` the item is flagged asked too, for a person to say what
+        becomes of it. False when a stop ended the wait for the branch to be made."""
+        record = self._read_interrupted() or {"item": handle}
+        told = False
+        while True:
             try:
-                files = commits.since(commits.snapshot_from(record.get("before") or {}), self.repos, own=self._own())
-            except ValueError:
-                files = {}
-        names = [f"{repo}/{path}" for repo, found in sorted(files.items()) for path in found.get("mine", [])]
-        self.say(f" The session cut off on {handle} is not taken up: {why}. Its changes are left uncommitted"
-                 f"{': ' + ', '.join(names) if names else ''}.", "DarkYellow")
+                asides = unfinished.put_aside(self.project, self._name() or "a loop", dict(record, item=handle), why, hand_over=hand_over, own=self._own())
+                break
+            except (commits.NotSetAside, Held, OSError) as error:
+                if isinstance(error, OSError) and not disk.is_full(error):
+                    raise
+                if not told:
+                    told = True
+                    self.say(f" The unfinished changes on {handle} could not be put on a branch: {error}. Trying again until they are; no item is begun before.", "Red")
+                    self._status(state="held", heldFor="aside", heldWhy=f"the unfinished changes on {handle} cannot be put on a branch: {error}")
+                for _ in range(max(1, int(60 / usage.POLL_SECONDS))):
+                    if self._stop_asked("putting unfinished changes on a branch"):
+                        return False
+                    self.clock.sleep(usage.POLL_SECONDS)
+        if told:
+            self._status(state="running", heldFor=None, heldWhy=None)
+        names = unfinished.files_of(asides)
+        self.say(f" The session cut off on {handle} is not taken up: {why}."
+                 + (f" Its changes are on {unfinished_places(asides)}: {', '.join(names)}." if names else " It left no changes."), "DarkYellow")
+        stuck = [f"{aside.repo.name}/{path}" for aside in asides for path in aside.stuck]
+        if stuck:
+            self.say(f" These could not be taken out of the working tree, as a program has them open: {', '.join(stuck)}.", "Red")
         remove(self.interrupted_file)
-        if item is None or item.get("closed"):
-            return
-        lines = "\n".join(f"- `{name}`" for name in names) or "- none are left in the working tree"
-        text = (f"**A session cut off.** A session on this item was cut off before the loop could commit it, and the loop did not "
-                f"take it up again: {why}.\n\nWhat it changed is still uncommitted:\n\n{lines}\n\n"
-                "Commit what is worth keeping, or stash or drop it.")
+        self.held = {*self.held} - {handle}
+        open_ = item is not None and not item.get("closed") and not item.get("gone")
+        # Before the item is let go of, so that no loop takes it in between. Nothing is said after a
+        # question, whose answer by a click has to be on the last comment.
+        if open_ and ask and self._ask_unfinished(handle, why, asides):
+            pass
+        elif open_ and names and "asked" not in _flags(item):
+            self._note(handle, "cut-off.md", unfinished_note(self._name() or "a loop", why, asides, hand_over), "The unfinished work")
+        if theirs and handle in self.claimed:
+            self.claimed.discard(handle)
+            self._write_claims()
+        elif not theirs:
+            self.claimed.add(handle)
+            self.release(handle)
+        return True
+
+    def _note(self, handle: str, name: str, text: str, what: str, *command: str) -> bool:
+        """A comment on an item, or with `command` another of tracker.py's that takes a text."""
         folder = self.scratch or self.loop_dir
         folder.mkdir(parents=True, exist_ok=True)
-        note = folder / "cut-off.md"
-        note.write_text(text, encoding="utf-8")
-        done = self._tracker("note", handle, f"@{_slashes(note)}")
+        path = folder / name
+        path.write_text(text, encoding="utf-8")
+        args = (*(command or ("note",)), handle, f"@{_slashes(path)}")
+        done = self.tracker_for(handle, *args) if command else self._tracker(*args)
         if done.returncode != 0:
             said = (done.stdout + done.stderr).decode("utf-8", errors="replace").strip().splitlines()
-            self.say(f"  The cut-off session could not be noted on {handle}: {said[-1] if said else 'no reason given'}", "DarkYellow")
+            self.say(f"  {what} could not be noted on {handle}: {said[-1] if said else 'no reason given'}", "DarkYellow")
+        return done.returncode == 0
+
+    def _ask_unfinished(self, handle: str, why: str, asides: list[commits.Aside]) -> bool:
+        """The item of a session cut off too many times, flagged for a person to say what becomes of it."""
+        text = "\n".join([
+            f"**This item's sessions keep ending before their commit.** {why[0].upper()}{why[1:]}, so the loop {self._name() or ''} goes on with other items. ".rstrip(),
+            "", unfinished_lines(asides) or "The last one left no changes.", "",
+            "**What should happen?**", "",
+            "- ( ) Go on from that work (recommended): the next session on this item is given it, on this machine",
+            "- ( ) Start again: the next session leaves that work out",
+            "- ( ) Nothing for now: I will change the item first", "",
+            "For the session that reads the answer: the loop has put the earlier changes in your working tree if it could, and says so. "
+            "**Go on** needs nothing else. **Start again:** take those changes out of the working tree first. "
+            "**Nothing for now:** change nothing, and ask here what is to change, unless the item says it by now.",
+        ])
+        return self._note(handle, "cut-off.md", text, "The question", "ask-unpushed")
+
+    # Room on the drives (item held-items)
+
+    def scratch_of(self, session_id: str) -> Path:
+        """A session's scratch folder: in the loop's own, or under `scratchDir`, which may be on a
+        drive with more room."""
+        return self._scratch_home() / session_id
+
+    def _scratch_home(self) -> Path:
+        placed = self._s("scratchDir")
+        return config.expand(placed) / self.project / (self._name() or "loop") if placed else self.loop_dir / "scratch"
+
+    def _clear_scratch(self) -> None:
+        """The scratch folders of sessions that ended without their commit, once nobody has looked
+        at them for `SCRATCH_DAYS`: a film or a build in one can be gigabytes. Never the one of the
+        session to be taken up."""
+        kept = (self._read_interrupted() or {}).get("scratch")
+        kept = Path(kept).name if kept else None
+        old = self.clock.now() - SCRATCH_DAYS * 86400
+        for home in {self._scratch_home(), self.loop_dir / "scratch"}:
+            for folder in home.iterdir() if home.is_dir() else ():
+                try:
+                    uuid.UUID(folder.name)
+                    last = max([folder.stat().st_mtime, *(entry.stat().st_mtime for entry in folder.iterdir())])
+                except (ValueError, OSError):
+                    continue
+                if folder.name != kept and last < old:
+                    shutil.rmtree(folder, ignore_errors=True)
+
+    def _drives(self) -> list[Path]:
+        # The system's own temporary folder too: a session's tests and builds write there.
+        return [self.loop_dir, self._scratch_home(), *self.repos, Path(tempfile.gettempdir())]
+
+    def _short(self) -> list[tuple[str, float]]:
+        return disk.short(self._drives(), float(self._s("minFreeGB")))
+
+    def _out_of_room(self, said: str) -> bool:
+        """Whether something failed for want of room: it says so, or a drive has next to none now."""
+        return disk.says_full(said) or bool(disk.short(self._drives(), ROOM_GONE))
+
+    def _space_hold(self) -> int | None:
+        """Begins no item, and takes up no session, while a drive the loop writes to is short of
+        room (`minFreeGB`): one that fills up in the middle of a session costs the session. None to
+        go on; 0 when a stop or a kill ended the wait."""
+        short = self._short()
+        if not short:
+            return None
+        said = None
+        while short:
+            why = " and ".join(f"{drive} has {free} GB free" for drive, free in short)
+            if said is None:
+                self.say(f" {why}: too little to begin on (minFreeGB). The loop goes on by itself once there is room.", "Yellow")
+            if why != said:
+                said = why
+                self._status(state="held", heldFor="space", heldWhy=f"waiting for room on the drive: {why}", item=None, title=None, kind=None,
+                             session=None, until=None, limit=None)
+            if self._stop_asked("waiting for room on the drive"):
+                return 0
+            self.clock.sleep(usage.POLL_SECONDS)
+            short = self._short()
+        self.say(" There is room again; going on.", "Green")
+        self._status(state="running", heldFor=None, heldWhy=None)
+        return None
 
     # Files left uncommitted (item leftfiles)
 
@@ -4133,7 +4604,7 @@ class Run:
         plan = self.plan(item)
         session_id = str(uuid.uuid4())
         # Named in the prompt as a session's would be, but not made: no session will use it.
-        self.scratch = self.loop_dir / "scratch" / session_id
+        self.scratch = self.scratch_of(session_id)
         self.variables = session.session_variables(
             author=signature(called(plan.route), plan.route), scratch=self.scratch, tracker=self.tracker,
             item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,

@@ -30,7 +30,9 @@ const SETTINGS = {
   setup: "Run the setup script the project's definition names for this system before its sessions: auto runs it when it changes, off never does.",
   leftSessions: "Take no item once a file changed before a session and again has been left uncommitted this many sessions in a row.",
   leftHours: "Take no item once such a file has been left uncommitted this many hours.",
-  resumeUpTo: "How many times a session cut off before its commit is taken up again as the loop starts; 0 never does.",
+  resumeUpTo: "How many times a session cut off before its commit is taken up again as the loop starts, those you killed not counted; then its item is flagged for you, and its changes kept on a branch. 0 never does.",
+  minFreeGB: "Begin no item while a drive the loop writes to has fewer gigabytes free than this, or than a tenth of the drive where that is less; 0 never waits.",
+  scratchDir: "The folder sessions' scratch folders are made in, by its full path, for a drive with more room; empty is the loop's own folder.",
   transcribe: "The speech-to-text engine that transcribes voice messages before an item is taken, and its own keys as JSON; off leaves them for a loop that transcribes.",
   transcribeOnly: "Only transcribe voice messages, for this project's other loops, and never take an item into work; needs transcribe on.",
 };
@@ -52,7 +54,7 @@ const ROUTE_SETTINGS = ["routes", "codexRoutes", "autoWorkers", "workerTags"];
 // What a worker's mode in autoWorkers may be (config.AUTO_MODES), and its mode when not named.
 const AUTO_MODES = ["exclude", "include", "force"];
 const autoDefault = (worker) => (engineOf(worker) === "claude" ? "include" : "exclude");
-const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo"];
+const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo", "minFreeGB"];
 // The SGR codes colours.py writes, by the class the page draws each in.
 const SGR = {
   30: "black", 31: "darkred", 32: "darkgreen", 33: "darkyellow", 34: "darkblue", 35: "darkmagenta", 36: "darkcyan", 37: "gray",
@@ -168,7 +170,7 @@ function merged(...layers) {
 }
 
 function valueText(key, value) {
-  if (value === null || value === undefined) return key === "trial" ? "none" : key === "model" ? "each route's own" : "";
+  if (value === null || value === undefined) return key === "trial" ? "none" : key === "model" ? "each route's own" : key === "scratchDir" ? "the loop's own folder" : "";
   if (key === "routes") return ROUTE_KEYS.map((k) => `${k} ${routeText(value[k])}`).join(", ");
   if (key === "codexRoutes") {
     const set = ROUTE_KEYS.filter((k) => value[k] && (value[k].model || value[k].effort));
@@ -542,8 +544,14 @@ function renderLoops() {
     }
     const worker = workerOf(onWorker);
     const login = worker && worker.login.state !== "in" ? h("span", { class: "problem", text: worker.login.line }) : null;
-    // A session cut off, which the next start begins afresh rather than carry on (item start-afresh).
-    if (!s.alive && s.cutOff && s.cutOff.fresh) stateCell.push(h("span", { class: "sub", text: `next start: a new session on ${s.cutOff.item}` }));
+    // What a held loop waits for: room on a drive, or the tracker (item held-items).
+    if (s.state === "held" && s.heldWhy) stateCell.push(h("span", { class: "problem", text: s.heldWhy }));
+    // A session cut off: its item stays the loop's, which goes on with it at its next start - by a
+    // new session, where one was asked for (item start-afresh) - until it is given back in the menu.
+    if (!s.alive && s.cutOff) {
+      stateCell.push(h("span", { class: "sub", title: "No other loop takes it. The menu beside Start hands it over, or discards its work",
+        text: `${s.cutOff.item} is unfinished and still this loop's${s.cutOff.since ? `, halted ${whenText(s.cutOff.since)}` : ""}${s.cutOff.fresh ? "; next start: a new session on it" : ""}` }));
+    }
     const canStart = !s.alive && !s.busy;
     const row = h("tr", {},
       h("td", { "data-label": "loop" }, h("strong", { text: loop.name }), loop.like ? h("span", { class: "sub", text: `copy of ${loop.like}` }) : null),
@@ -623,7 +631,7 @@ function resumedOut(loop) {
 function startTitle(loop) {
   const cut = loop.status.cutOff;
   if (cut.fresh) return `Begins a new session on ${cut.item}, in the place of the one cut off`;
-  if (resumedOut(loop)) return `Lets go of the session cut off on ${cut.item}, taken up as often as resumeUpTo allows, and picks an item`;
+  if (resumedOut(loop)) return `Sets aside the work on ${cut.item}, taken up as often as resumeUpTo allows, flags it for you, and picks another item`;
   return `Carries on the session cut off on ${cut.item}`;
 }
 
@@ -643,6 +651,8 @@ function menuItems(loop) {
       note: out ? "Taken up as often as resumeUpTo allows already" : "From where it was cut off, if its conversation was saved",
       disabled: out, act: () => startLoop(name, false) },
     { label: `Start a new session on ${s.cutOff.item}`, note: "Without the earlier conversation; its uncommitted changes are kept", act: () => startLoop(name, true) },
+    { label: `Hand ${s.cutOff.item} over`, note: "Any loop here may take it, and goes on from its changes; this loop's clone is left clean", act: () => giveBack(name, false) },
+    { label: `Discard the work on ${s.cutOff.item}`, note: "The item is begun again without its changes, which stay on a branch", danger: true, act: () => giveBack(name, true) },
   ];
 }
 
@@ -1038,6 +1048,24 @@ async function killLoop(name, anew = false) {
     setStatus(name, (await api("GET", path)).status);
     say(!anew ? `${name} was killed.` : killed.fresh ? `${name} was killed; its next start begins a new session.`
       : `${name} was killed; it had no session at work, so its next start picks an item.`);
+  } catch (error) {
+    failed(error);
+  }
+}
+
+// The unfinished item of a stopped loop let go of (item held-items): handed over with its changes, or
+// to be begun again without them. They are on a branch either way.
+async function giveBack(name, discard) {
+  const cut = (loopOf(name) || { status: {} }).status.cutOff;
+  if (!cut) return;
+  if (discard && !confirm(`Discard the unfinished work on ${cut.item}? The item is begun again without it. The changes are kept on a branch of ${name}'s clone.`)) return;
+  try {
+    const path = `/api/loops/${encodeURIComponent(name)}`;
+    const given = await api("POST", `${path}/give-back`, { discard });
+    setStatus(name, (await api("GET", path)).status);
+    say(`${given.item} is ${given.freed ? "free" : `let go of at ${name}'s next start, as the tracker could not be reached`}`
+      + `${given.branches.length ? `; its changes are on the branch ${given.branches.join(", and ")}` : "; it had no changes"}.`
+      + (given.stuck.length ? ` Still in the working tree, as a program has them open: ${given.stuck.join(", ")}.` : ""));
   } catch (error) {
     failed(error);
   }
@@ -1495,8 +1523,8 @@ function settingRow(key, value, beneath, tags, leftOut) {
       }
       return more && typeof more === "object" && !Array.isArray(more) ? { ...more, engine: select.value } : { engine: select.value, keys: more };
     };
-  } else if (key === "model") {
-    const input = h("input", { value: shown || "", placeholder: "none: each route's own" });
+  } else if (key === "model" || key === "scratchDir") {
+    const input = h("input", { value: shown || "", placeholder: key === "model" ? "none: each route's own" : "the loop's own folder" });
     inputs = [input];
     control.append(input);
     collect = () => input.value.trim() || null;

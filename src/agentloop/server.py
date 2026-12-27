@@ -250,6 +250,16 @@ class Server(ThreadingHTTPServer):
                 self.shutdown()
                 return
 
+    def follow_halted(self, every: float = 60.0) -> None:
+        """Marks in the tracker the items of loops that died without a word (`Runner.mark_halted`),
+        in a thread of its own."""
+        while True:
+            time.sleep(every)
+            try:
+                self.runner.mark_halted()
+            except (config.ConfigError, OSError, ValueError):
+                pass  # Looked at again the next time.
+
     def close(self) -> None:
         """Ends the server. The loops go on: each is a process of its own."""
         self.shutdown()
@@ -270,6 +280,7 @@ ROUTES = [
     ("POST", r"/api/loops/([^/]+)/start", "start"),
     ("POST", r"/api/loops/([^/]+)/stop", "stop"),
     ("POST", r"/api/loops/([^/]+)/kill", "kill"),
+    ("POST", r"/api/loops/([^/]+)/give-back", "give_back"),
     ("POST", r"/api/loops/([^/]+)/auto-start", "auto_start"),
     ("POST", r"/api/loops/([^/]+)/accept-definition", "accept_definition"),
     ("POST", r"/api/loops/([^/]+)/read-definition", "read_loop_definition"),
@@ -753,8 +764,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(HTTPStatus.NOT_FOUND, f"No loop named {name}.")
             self._refuse_copied(name, "deleted")
             with self.server.loop_lock(name):
-                if self.server.runner.status(name).alive:
+                status = self.server.runner.status(name)
+                if status.alive:
                     raise Refused(HTTPStatus.CONFLICT, f"{name} is running; it is deleted once it has stopped.")
+                if status.cutOff:
+                    raise Refused(HTTPStatus.CONFLICT, f"{name} still has {status.cutOff['item']}, unfinished: hand it over or discard its work first, "
+                                  "in the menu beside Start.")
             raw["loops"] = [l for l in loops if not (isinstance(l, dict) and l.get("name") == name)]
 
         self._change_settings(change, body.get("version"))
@@ -812,6 +827,15 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.loop_lock(name):
             killed = self.server.runner.kill(name, fresh=fresh)
         self._json(dataclasses.asdict(killed))
+
+    def route_give_back(self, name: str) -> None:
+        """The page's Hand over, or Discard, of the unfinished item of a loop that is stopped (item held-items)."""
+        discard = self._body().get("discard", False)
+        if not isinstance(discard, bool):
+            raise Refused(HTTPStatus.BAD_REQUEST, "discard is true or false.")
+        with self.server.loop_lock(name):
+            given = self.server.runner.give_back(name, discard=discard)
+        self._json(dataclasses.asdict(given))
 
     def route_auto_start(self, name: str) -> None:
         """The page's toggle: one setting of one loop, read by the loop itself if it is running
@@ -1095,6 +1119,7 @@ def serve(port: int | None = None, open_browser: bool = False, host: str | None 
         webbrowser.open(server.url)
     previous = _end_on_sigterm()
     threading.Thread(target=server.follow_stop_all, daemon=True).start()
+    threading.Thread(target=server.follow_halted, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

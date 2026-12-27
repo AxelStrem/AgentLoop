@@ -777,6 +777,8 @@ One set of keys, wherever they are written:
 | `leftSessions` | `3` | none: see "Files left uncommitted" |
 | `leftHours` | `24` | none |
 | `resumeUpTo` | `2`; `0` never takes a cut-off session up | none: see "A session cut off" |
+| `minFreeGB` | `10` | none |
+| `scratchDir` | `null` | none |
 | `transcribe` | `{"engine": "off"}`; or `"whisper"` or `"openai"`, with that engine's own keys | none: see [voice.md](voice.md) |
 | `transcribeOnly` | `false`; `true` only transcribes, never taking an item into work. Needs `transcribe` on. Not in a project's settings | none: see [voice.md](voice.md) |
 
@@ -856,10 +858,55 @@ before items at `testing` are finished, before a pick:
 
 Either way its commit is reckoned from what was changed before the cut-off session, so everything
 it made or changed is committed with the rest, and a file that was the owner's before it is still
-left. It is given up - said in the output and in a comment on its item, and its changes left
-uncommitted for the owner - once its item is closed, another loop has it, or it has been taken up
-`resumeUpTo` times. The cut-off session gets a line `interrupted` in attempts.jsonl; what it used
-before it was cut off is not known, and is in no work record.
+left. The cut-off session gets a line `interrupted` in attempts.jsonl; what it used before it was
+cut off is not known, and is in no work record.
+
+### An item stays its loop's
+
+An item belongs to the loop that claimed it until its work is upstream, whatever becomes of the
+session (item held-items). A loop that is killed, crashes, fails or is stopped by its agent keeps
+the item claimed: no other loop takes it, and the loop's next start goes on with it before any
+other. With a project template that has the marks, the tracker shows it halted, with the loop's name
+and since when; a loop whose process died without a word is marked by `serve`, within a minute, or
+by its next start. Nothing lets go of it after a time: it waits for that start, or for you.
+
+A next start on another account cannot carry the conversation on, which only the first account has:
+a new session is begun, told which changes in the tree are the earlier one's, the last things that
+one said, and where its log is. An auto loop goes back to the account the session ran on if it is
+free, and otherwise begins a new session on the one it picked. A tracker that cannot be reached is
+waited for, and no other item is begun meanwhile.
+
+Where the loop does not go on with an item, its unfinished changes are put on a branch of the
+clone, `agentloop/unfinished/<handle>`, which is not pushed, and the clone is left clean for the
+next item. Files that held your own uncommitted work stay in the tree as well. That happens:
+
+- when you **hand the item over**: beside Start, or `agentloop hand-over <loop>`. The item is free,
+  and whichever loop on this machine takes it next - in whichever clone - is given the changes in
+  its working tree and told what they are, or, where they no longer apply, where to look at them;
+- when you **discard the work**: beside Start, or `agentloop hand-over <loop> --discard`. The item is
+  free and begun again without it. The branch stays;
+- when you free the item in the tracker, by its button: handed over at the loop's next start;
+- when the item was closed, or another loop has it: said in the output and, if it is open, on it;
+- when it has been taken up `resumeUpTo` times and never came to its commit: the item is flagged
+  `asked` with a question for you, and the loop goes on with other items. A session you killed does
+  not count;
+- when a new session is needed and the item is held for a person or waits for another item.
+
+What is handed over is kept in `unfinished.json`, beside the project's logs, until a build of the
+item is committed. Loops on other machines do not see it: they begin from the item alone. The
+branches are yours to delete, `git branch -D`.
+
+### Room on the drives
+
+No item is begun, and no session taken up, while a drive the loop writes to - its own folder, the
+scratch folders, the repositories, the system's temporary folder - has less than `minFreeGB` free, or
+less than a tenth of the drive where that is less (item held-items). The loop is `held` meanwhile,
+says so on the page, and goes on by itself. A session that fails because a drive filled up under it is taken up again once
+there is room, and a status that could not be written ends nothing.
+
+Sessions keep what is only theirs - films, builds, notes - in a scratch folder, cleared once the
+item is committed; one whose session never came to that is cleared after 14 days. `scratchDir` puts
+them on another drive. Tests and builds that write to the system's temporary folder are not moved by it.
 
 A person may ask for a new session although the first was saved (item start-afresh): on the page,
 **Kill now, new session next time** beside Stop, or **Start a new session** beside Start once the
@@ -868,7 +915,8 @@ loop is not running; in a terminal `agentloop kill <loop> --fresh` or `agentloop
 the session** beside Start takes it back. Only the conversation is dropped: the new session goes on
 the same item, is told which uncommitted files are the earlier one's, and may keep or redo them.
 It is planned as the queue would plan the item, an auto loop keeps the worker it has picked, and
-`resumeUpTo` does not count against it. An item held for a person is still not taken.
+`resumeUpTo` does not count against it. An item held for a person is still not taken, and its
+changes are put on a branch.
 
 An item is finished by the loop once it reaches `testing` (items trusted-item, autoaccept), unless
 a person is to check it first: it is flagged `review` - a flag a person sets, in the project

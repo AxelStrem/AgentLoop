@@ -133,7 +133,7 @@ def test_the_status_names_the_cut_off_session_only_while_it_is_not_running(folde
     r = runner.Runner()
     assert r.status("l").cutOff is None
     keep(folder, fresh=True)
-    assert r.status("l").cutOff == {"item": "it", "fresh": True, "resumes": 1}
+    assert r.status("l").cutOff == {"item": "it", "fresh": True, "resumes": 1, "since": None}
     working("stays")
     assert r.status("l").alive and r.status("l").cutOff is None
 

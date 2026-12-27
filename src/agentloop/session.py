@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from agentloop import brew, cliupdate, config, tools
+from agentloop import brew, cliupdate, config, disk, tools
 
 if TYPE_CHECKING:
     # engine.py imports this module: an engine is given to what needs one here.
@@ -412,11 +412,10 @@ def _run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None, on
         except (BrokenPipeError, OSError):
             # A program that ended before reading its prompt says why on its stream, or nowhere.
             pass
-        with spec.log.open("a", encoding="utf-8", newline="\n") as log:
+        with disk.Log(spec.log) as log:
             for raw in process.stdout:
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                log.write(line + "\n")
-                log.flush()
+                log.line(line)
                 was = reader.result.unguarded
                 reader.line(line)
                 if reader.result.unguarded and not was:
@@ -451,7 +450,12 @@ def write_state(path: Path, child: int | None, spec: SessionSpec) -> None:
         "resume": spec.engine.resume_command(spec.session_id, spec.workdir, spec.variables.get(spec.engine.home_variable)),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(json.dumps(state, separators=(",", ":")).encode("utf-8"))
+    try:
+        path.write_bytes(json.dumps(state, separators=(",", ":")).encode("utf-8"))
+    except OSError as error:
+        # With no room for it a kill ends the loop itself, whose child the session is.
+        if not disk.is_full(error):
+            raise
 
 
 def clear_session(engine: Engine, session_id: str, scratch: Path, account: str | None = None) -> None:

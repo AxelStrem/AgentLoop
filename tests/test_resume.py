@@ -5,13 +5,14 @@ commits what the cut-off session changed as the session's own. Driven on a bare 
 and tracker calls are stubbed, in real git repositories, as test_leftfiles and test_voice_limit
 drive theirs."""
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from agentloop import colours, commits, config, engine, loop, session
+from agentloop import colours, commits, config, engine, loop, session, unfinished
 
 from test_commits import git, make_repo
 
@@ -48,11 +49,15 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     does in turn - a callable given its spec, returning its result or raising Cut - and `items` the
     items as `tracker.py show --json` gives them. Each session's spec is kept in `run.specs`, and
     each tracker call in `run.calls`."""
+    # One for all the runs of a test, whose loops are of one machine.
+    if "AGENTLOOP_HOME" not in os.environ:
+        monkeypatch.setenv("AGENTLOOP_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(commits, "lock_file", lambda: tmp_path / "state" / "commit.lock")
     run = object.__new__(loop.Run)
     folder = tmp_path / "loop"
     folder.mkdir()
     run.project = "proj"
+    run.loop = SimpleNamespace(name="l")
     run.repos = [repo]
     run.workdir = repo
     run.loop_dir = folder
@@ -133,7 +138,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
             run.order.append("finish")
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
-    def claim(handle, worker=None, hold_only=False):
+    def claim(handle, worker=None, hold_only=False, again=False):
         if handle in run.others:
             run.refused = ""
             return False
@@ -317,12 +322,12 @@ def test_an_unsaved_session_on_an_item_held_for_a_person_is_given_up(tmp_path, m
     run = again(tmp_path, monkeypatch, repo, kept, [], items)
     assert run._loop() == 0
     assert run.specs == [] and record(run) is None
-    notes = [c for c in run.calls if c[0] == "note"]
-    assert notes and notes[0][1] == "item"
-    text = Path(notes[0][2][1:]).read_text(encoding="utf-8")
-    assert "`repo/new.py`" in text and "flagged asked" in text
-    # Its changes are left as they were.
-    assert "?? new.py" in git(repo, "status", "--porcelain")
+    # Its changes are on a branch, for the session that takes it once the question is answered,
+    # and nothing is said after the question, whose answer by a click must be to the last comment.
+    assert not [c for c in run.calls if c[0] == "note"] and any("flagged asked" in line for line in run.lines)
+    assert git(repo, "status", "--porcelain") == " M owner.txt\n"
+    handed = unfinished.find("proj", "item")
+    assert handed["repos"][0]["files"] == ["code.py", "new.py"] and git(repo, "show", f"{handed['repos'][0]['branch']}:new.py") == "y = 1\n"
 
 
 def test_a_closed_item_is_given_up_without_a_note(tmp_path, monkeypatch, repo):
@@ -404,7 +409,7 @@ def test_a_marked_one_stays_marked_until_the_new_session_begins(tmp_path, monkey
 
 def test_a_marked_one_on_an_item_held_for_a_person_is_given_up(tmp_path, monkeypatch, repo):
     kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
-    items = {"item": {"handle": "item", "stage": "planning", "flags": "asked", "title": "T"}}
+    items = {"item": {"handle": "item", "stage": "planning", "flags": "manual", "title": "T"}}
     run = again(tmp_path, monkeypatch, repo, dict(kept, fresh=True), [], items, transcripts={sid})
     assert run._loop() == 0
     assert run.specs == [] and record(run) is None
@@ -425,6 +430,7 @@ def test_an_auto_loop_goes_back_to_the_worker_only_to_carry_the_session_on(tmp_p
     took = []
     run._take_worker = took.append
     run._note_choice = lambda busy: None
+    run._candidates = lambda settings: (["other"], ["other", "acct"])
     assert run.take_interrupted().resume is not fresh
     assert took == ([] if fresh else [other])
 
@@ -470,7 +476,9 @@ def test_a_brewfile_a_given_up_session_left_is_committed_by_the_next(tmp_path, m
     run = again(tmp_path, monkeypatch, repo, dict(kept, resumes=1), [], items, transcripts={sid}, resumeUpTo=1)
     assert run._loop() == 0
     assert any("not taken up" in line and "repo/Brewfile" in line for line in run.lines)
-    assert "?? Brewfile" in git(repo, "status", "--porcelain")
+    # Put on a branch with the rest; one left changed in the clone some other way is still the loop's.
+    assert "Brewfile" not in git(repo, "status", "--porcelain")
+    (repo / "Brewfile").write_text('brew "pytest"\n')
 
     # Each later session adds a tool of its own: each is committed, and nothing is left or held.
     for n, tool in enumerate(("actionlint", "jq")):

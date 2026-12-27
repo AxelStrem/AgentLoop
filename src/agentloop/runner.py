@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from agentloop import build, config, definition, loop as loop_mod
+from agentloop import build, config, definition, loop as loop_mod, unfinished
 
 # How long a killed loop is given to end of its own - it looks at the kill file every few seconds
 # while it waits out a limit - before it is ended too.
@@ -166,13 +166,16 @@ class LoopStatus:
     # sessions, since}; and what a held loop waits for: "left" for those, none for a definition.
     leftFiles: list | None = None
     heldFor: str | None = None
+    # What it waits for in words, where the page has none of its own: room on a drive, the tracker.
+    heldWhy: str | None = None
     # How its last run ended (Run._ended_by): stop, kill, autoOff, empty, update, error or done.
     endedBy: str | None = None
     # Not running, and `serve` would start it again: why (item autoloops-start).
     comesBack: str | None = None
     # Not running, and a session of its last run cut off before its commit, which the next start
-    # takes up (item start-afresh): its item, whether by a new session in its place, and how many
-    # times it has been taken up already.
+    # takes up (item start-afresh): its item, whether by a new session in its place, how many times
+    # it has been taken up already, and since when it is halted. The item is this loop's until then,
+    # or until a person has it given back (item held-items).
     cutOff: dict | None = None
     # Started again by `serve` at its start, as {at, why}, or not started then, with {error} too.
     restarted: dict | None = None
@@ -282,8 +285,8 @@ def cut_off(files: _Files) -> dict | None:
     record = loop_mod.read_record(loop_mod.interrupted_path(files.dir))
     if record is None or not record.get("item"):
         return None
-    resumes = record.get("resumes")
-    return {"item": str(record["item"]), "fresh": bool(record.get("fresh")), "resumes": resumes if isinstance(resumes, int) else 0}
+    return {"item": str(record["item"]), "fresh": bool(record.get("fresh")), "resumes": loop_mod.takes_of(record),
+            "since": record.get("stopped")}
 
 
 def _now() -> str:
@@ -707,12 +710,34 @@ class Runner:
             said = _read_json(files.status) or {}
             loop_mod.write_json(files.status, {**said, "state": "failed", "killed": True,
                                                "error": "ended by force after the kill", "item": None})
-            # Nor did it let go of the item it was working: let go of here, as the loop would have.
+            # Its lock is let go of by the OS, a moment after it is gone.
+            deadline = time.monotonic() + LET_GO
+            while held(found) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            # Nor did it say that the item it was working is halted, and still its own (item
+            # held-items), or let go of any other it had claimed: done here, as the loop would have.
+            loop_mod.mark_halted(found.project, name, killed=True)
             loop_mod.release_left(files.dir)
         self._reap(name)
         # Only now: the loop writes the record itself as it ends.
         marked = fresh and loop_mod.mark_fresh(files.dir, True)
         return Killed(ended_session, ended_loop, running.get("item"), running.get("session"), running.get("resume"), marked)
+
+    def give_back(self, name: str, discard: bool = False) -> unfinished.GivenBack:
+        """Lets go of the item a loop that is not running still has (item held-items): handed over,
+        with its unfinished changes, to whichever loop takes it next, or with `discard` to be begun
+        again without them. The changes are kept on a branch either way."""
+        found = self._loop(name)
+        self._reap(name)
+        try:
+            return unfinished.give_back(found.project, found.name, hand_over=not discard)
+        except unfinished.CannotGiveBack as error:
+            raise RunnerError(str(error)) from None
+
+    def mark_halted(self) -> list[str]:
+        """Says of each loop whose process is gone without a word - a crash, the PC restarted - that
+        its item is halted, in the tracker. Which it said it of."""
+        return [found.name for found in config.load_settings().loops if loop_mod.mark_halted(found.project, found.name)]
 
     def stop_all(self, asked: dict) -> list[str]:
         """Asks every loop begun before `asked` (`ask_stop_all`) to stop once its item is done, or
