@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -333,6 +334,9 @@ class SessionResult:
     exit_code: int | None = None
     # A call went through without the guard, and the session was ended for it (item codex-engine).
     unguarded: bool = False
+    # Why its account has to be signed in to again, the session having been ended for it (item
+    # signed-out).
+    signed_out: str | None = None
 
 
 @dataclass
@@ -374,6 +378,48 @@ def _popen_options() -> dict:
     return {"start_new_session": True}
 
 
+# What differs from one saying of an error to the next: when, and the request's names.
+_WHEN = re.compile(r"^\d{4}-\d\d-\d\dT\S+\s+")
+_REQUEST = re.compile(r",? *(cf-ray|request id): [^,]*")
+
+
+class Aside:
+    """What a program says on stderr, passed on to where the app's own goes, a line it says again and
+    again only once (item signed-out): how many times is said at the end. `heard` is given each."""
+
+    def __init__(self, stream: Any, heard: Callable[[str], None]):
+        self._stream, self._heard = stream, heard
+        self._times: dict[str, int] = {}
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self) -> None:
+        with self._stream:
+            for raw in self._stream:
+                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                said = _REQUEST.sub("", _WHEN.sub("", line))
+                self._times[said] = self._times.get(said, 0) + 1
+                if self._times[said] == 1 or not said.strip():
+                    self._out(line)
+                self._heard(line)
+
+    @staticmethod
+    def _out(line: str) -> None:
+        # A drive with no room for it, or an app with no stderr, is no reason to end the session.
+        try:
+            print(line.encode("ascii", errors="backslashreplace").decode("ascii") if sys.stderr.encoding is None
+                  else line.encode(sys.stderr.encoding, errors="replace").decode(sys.stderr.encoding), file=sys.stderr, flush=True)
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def end(self) -> None:
+        """Once the program has ended. What it started may hold its stderr open: not waited for."""
+        self._thread.join(5)
+        for said, times in list(self._times.items()):
+            if times > 1 and said.strip():
+                self._out(f"  (said {times} times: {said[:160]})")
+
+
 def run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None = None, on_start: Callable[[subprocess.Popen], None] | None = None) -> SessionResult:
     """Runs one session to its end, passing what it does to on_event as it goes, and keeping
     every line of its stream in spec.log (`Invoke-Session`). on_start is given the process once
@@ -399,8 +445,20 @@ def _run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None, on
     env = build_env(spec.variables)
     argv = spec.engine.command_line(spec)
     spec.log.parent.mkdir(parents=True, exist_ok=True)
-    # stderr is left alone: it goes where the app's own goes.
-    process = subprocess.Popen(argv, cwd=spec.workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **_popen_options())
+    # stderr is left alone, and goes where the app's own goes, but for an engine that reads it.
+    process = subprocess.Popen(argv, cwd=spec.workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE if spec.engine.reads_stderr else None, **_popen_options())
+
+    def aside(line: str) -> None:
+        why = reader.aside(line)
+        if why and not reader.result.signed_out:
+            reader.result.signed_out = why
+            if process.poll() is None:
+                from agentloop import runner
+
+                runner.end_tree(process.pid)
+
+    said = Aside(process.stderr, aside) if spec.engine.reads_stderr else None
     try:
         if spec.state_file:
             write_state(spec.state_file, process.pid, spec)
@@ -424,6 +482,8 @@ def _run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None, on
 
                     runner.end_tree(process.pid)
         reader.result.exit_code = process.wait()
+        if said:
+            said.end()
         reader.finish()
     finally:
         if process.poll() is None:

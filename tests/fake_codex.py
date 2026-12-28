@@ -6,6 +6,7 @@ stream codex-cli 0.178.0 wrote when it was tried.
 A run is a list of steps: ["shell", command], ["mcp", server, tool, arguments], ["say", text],
 ["fail", message], ["unhooked", command], a command whose hook Codex did not run, ["run", argv], a
 command that is really run, in the session's folder, where the others are only said to be, or
+["aside", text], a line on stderr, ["wait", seconds], or
 ["limits", rate_limits], what the rollout says of the account's limits from there on. One that ends in no
 failure ends with its turn completed. Its rollout holds the lines of a real one that are read (item
 codex-usage), its model the one named with `-m`, else `made-up`.
@@ -17,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import tomllib
 import uuid
 from pathlib import Path
@@ -97,6 +99,10 @@ def main() -> int:
         item = {"id": f"item_{n}"}
         if kind == "say":
             say(type="item.completed", item={**item, "type": "agent_message", "text": rest[0]})
+        elif kind == "aside":
+            print(rest[0], file=sys.stderr, flush=True)
+        elif kind == "wait":
+            time.sleep(rest[0])
         elif kind == "fail":
             failed = rest[0]
         elif kind == "limits":

@@ -60,7 +60,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from agentloop import config, session, tools, usage
+from agentloop import config, fileowner, session, tools, usage
 from agentloop.session import Event, SessionError, SessionResult, SessionSpec, Spent
 
 # How long `claude auth status` may take, in seconds, before the answer counts as unknown.
@@ -91,6 +91,8 @@ class Login:
     method: str | None = None
     plan: str | None = None
     detail: str | None = None
+    # What is wrong with it all the same: found over by a session, or not to be renewed (signin.py).
+    trouble: str | None = None
 
     def line(self) -> str:
         if self.state == "in":
@@ -122,6 +124,13 @@ class Engine(ABC):
     # Whether the models a project's routes name are this program's: they are Claude's. One whose
     # they are not is told no model, unless its worker names one (item codex-worker).
     project_models: bool
+    # The file in an account's folder that signing in writes, and the variables of the app's own
+    # environment that sign every worker in instead.
+    login_file: str
+    sign_in_names: tuple[str, ...]
+    # Whether its reader is given what the program says on stderr (`aside`), rather than that going
+    # where the app's own goes.
+    reads_stderr = False
 
     # An account's folder
 
@@ -232,6 +241,15 @@ class Engine(ABC):
         which has no window to wait out: only a rate report refusing it counts then."""
 
     @abstractmethod
+    def signed_out(self, result: SessionResult) -> str | None:
+        """Why the session's account has to be signed in to again, when that is what stopped it (item
+        signed-out). Asked before `limited`, which goes by words such an error may have too."""
+
+    def login_trouble(self, account: str | None) -> str | None:
+        """Why the account's login, though it works, will not last."""
+        return None
+
+    @abstractmethod
     def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
         """Whether the account can be used again, asked of the account itself."""
 
@@ -315,6 +333,10 @@ def session_settings() -> dict:
 
 PROBE_PROMPT = "Reply with the word ok."
 
+# How claude begins the error of a session whose login is over, or ends it.
+_CLAUDE_SIGNED_OUT = re.compile(r"^(failed to authenticate|not logged in|invalid api key|invalid authentication|oauth token (has expired|revoked))"
+                                r"|please run /login|claude auth login", re.I)
+
 _SIGN_IN_WHAT = {"token": "token (claude setup-token)", "apiKey": "API key"}
 _SIGNS_IN_WITH = {"token": "a token", "apiKey": "an API key, billed per use,"}
 
@@ -326,6 +348,8 @@ class Claude(Engine):
     home_variable = "CLAUDE_CONFIG_DIR"
     home_name = ".claude"
     project_models = True
+    login_file = ".credentials.json"
+    sign_in_names = tuple(config.SIGN_IN.values())
 
     def account(self, worker: config.Worker) -> str | None:
         return worker.claude
@@ -437,6 +461,11 @@ class Claude(Engine):
             return stopped and usage.blocked(result.rate)
         text = str((final or {}).get("result") or "")
         return stopped and (usage.blocked(result.rate) or re.search("limit", text, re.I) is not None)
+
+    def signed_out(self, result: SessionResult) -> str | None:
+        final = result.final
+        said = str(final.get("result") or "") if final and final.get("is_error") else ""
+        return _first_line(said).rstrip(".") if _CLAUDE_SIGNED_OUT.search(said) else None
 
     def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
         """`Test-UsageBack`: one line from the smallest model, outside any session, in the
@@ -724,6 +753,13 @@ GUARD_MARKS = "guard-ran"
 APP_SERVER_TIMEOUT = 60
 APP_SERVER_ENDS = 10
 
+# What Codex says of a login that is over, as a turn fails and on stderr before. That it could not
+# save a renewed one is only on stderr, and so is a token refused, which it may recover from.
+_CODEX_SIGNED_OUT = re.compile(r"access token could not be refreshed|log ?out and sign in again|please (try signing|sign) in again|not logged in", re.I)
+_CODEX_REFRESH = "failed to refresh token"
+_CODEX_REFUSED = re.compile(r"\b401\b|token_expired")
+_NOT_SAVED = "Codex could not save its renewed login, as Windows does not let it make a file with the owner of its auth.json: sign in from a terminal not run as administrator"
+
 
 class Codex(Engine):
     """Codex CLI, `codex` (item codex-engine). Its account is the folder CODEX_HOME names. Written
@@ -748,6 +784,9 @@ class Codex(Engine):
     home_variable = "CODEX_HOME"
     home_name = ".codex"
     project_models = False
+    login_file = "auth.json"
+    sign_in_names = ("CODEX_API_KEY",)
+    reads_stderr = True
 
     def account(self, worker: config.Worker) -> str | None:
         return worker.codex
@@ -898,6 +937,21 @@ class Codex(Engine):
             return True
         return not per_use and re.search(r"\busage limit\b", str((final or {}).get("result") or ""), re.I) is not None
 
+    def signed_out(self, result: SessionResult) -> str | None:
+        final = result.final
+        if final and not final.get("is_error"):
+            return None
+        said = str((final or {}).get("result") or "")
+        return result.signed_out or (_first_line(said).rstrip(".") if _CODEX_SIGNED_OUT.search(said) else None)
+
+    def login_trouble(self, account: str | None) -> str | None:
+        """One made by a `codex login` run as administrator belongs to Administrators, and cannot be
+        renewed from here."""
+        if fileowner.refused(self.home(account) / self.login_file):
+            return ("its auth.json belongs to another account, as after a codex login run as administrator, so it cannot be renewed "
+                    "once it expires. Sign in again, in a terminal that is not run as administrator")
+        return None
+
     def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
         """Asked of `codex app-server`, which reads the account's limits from OpenAI with no model
         call, so it costs nothing. One that does not answer - an older Codex, no login, a custom
@@ -1022,6 +1076,9 @@ class Codex(Engine):
     def login_command(self, account: str | None, windows: bool | None = None) -> str:
         windows = os.name == "nt" if windows is None else windows
         login = " ".join(["codex", *self._login_arguments()])
+        if self.login_trouble(account):
+            # The file goes first: one written over it would have its owner again.
+            login = f"codex logout; {login}"
         if account is None:
             if windows:
                 return f"Remove-Item Env:CODEX_HOME -ErrorAction SilentlyContinue; {login}"
@@ -1272,6 +1329,7 @@ class CodexReader:
         self._name = ""
         self._began = time.monotonic()
         self._answer = ""
+        self._refused = False
         self._shown: set[str] = set()
         # The calls of each kind the stream has shown, by the name the guard marks that kind with.
         self._calls: dict[str, set[str]] = {"command": set(), "call": set()}
@@ -1284,7 +1342,7 @@ class CodexReader:
         if not isinstance(e, dict):
             self._on_event(Event("raw", line))
             return
-        if self.result.unguarded:
+        if self.result.unguarded or self.result.signed_out:
             # What the session says while it is being ended does not change how it ended.
             return
         kind = e.get("type")
@@ -1318,6 +1376,17 @@ class CodexReader:
             self.result.turns += 1
             self._ended("error_during_execution", str(said or "the turn failed"), is_error=True)
 
+    def aside(self, line: str) -> str | None:
+        """A line of its stderr: why the session has to be ended for it, if it does. Codex goes on
+        asking for a minute with a login that is over."""
+        self._refused = self._refused or _CODEX_REFUSED.search(line) is not None
+        if _CODEX_REFRESH not in line.lower():
+            return None
+        if _CODEX_SIGNED_OUT.search(line):
+            return line[line.lower().index(_CODEX_REFRESH) + len(_CODEX_REFRESH):].strip(": .")
+        # A token still good goes on being used though the next could not be saved.
+        return _NOT_SAVED if self._refused and f"os error {fileowner.INVALID_OWNER}" in line else None
+
     def _limits(self) -> bool:
         """Reads on in the rollout; whether it says the limits have changed."""
         if self._rollout is None or not self._name or not self._rollout.read(self._name):
@@ -1328,6 +1397,8 @@ class CodexReader:
     def finish(self) -> None:
         """The rollout to its end, and what it adds up to. One stopped by a limit has used tokens
         too, of which its stream says nothing."""
+        if self.result.signed_out and self.result.final is None:
+            self._ended("signed_out", self.result.signed_out, is_error=True)
         self._limits()
         if self._rollout is None:
             return

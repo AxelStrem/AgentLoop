@@ -896,6 +896,24 @@ What is handed over is kept in `unfinished.json`, beside the project's logs, unt
 item is committed. Loops on other machines do not see it: they begin from the item alone. The
 branches are yours to delete, `git branch -D`.
 
+### An account to be signed in to again
+
+A session that is stopped because its account's login is over - expired, revoked, or not to be
+renewed - holds every loop on that account (item signed-out). The loop is `held`, its row gives the
+command that signs in, and it goes on by itself once the login is written anew. An `auto` loop goes
+on with another worker instead, if one is free. The item in hand stays the loop's, and the session
+does not count toward `resumeUpTo`. Where no file says that you have signed in - a token or key from
+a variable, a login in macOS's keychain - the account is tried again after an hour, or when you
+start a loop on it.
+
+A Codex session is ended at the first clear sign of it, as Codex itself goes on asking for a minute;
+and a line Codex repeats on stderr is printed once, with how many times it was said.
+
+On Windows, a `codex login` run as administrator writes an `auth.json` that belongs to
+Administrators. It works until it expires, some days later, and then cannot be renewed. The loop's
+row and the worker's card warn of it beforehand. The command they give signs out first: run it in a
+terminal that is not run as administrator.
+
 ### Room on the drives
 
 No item is begun, and no session taken up, while a drive the loop writes to - its own folder, the

@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from agentloop import accounts, commits, config, engine, session, usage
+from agentloop import accounts, commits, config, engine, session, signin, usage
 
 WEEK = 7 * 24 * 3600
 
@@ -326,13 +326,17 @@ def account_report(settings: config.Settings, worker: config.Worker) -> tuple[fl
 
 
 def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: dict, now: float,
-          running: int = 0, same_tracker: bool = False, was_last: bool = False, forced: bool = False) -> Judged:
-    """One worker judged: blocked - its 5-hour or weekly window used up, past a limit of its own and
+          running: int = 0, same_tracker: bool = False, was_last: bool = False, forced: bool = False,
+          signed_out: str | None = None) -> Judged:
+    """One worker judged: blocked - to be signed in to again (`signed_out`, why), its 5-hour or weekly window used up, past a limit of its own and
     not approved, or refused by its last report until a reset still ahead - or scored, higher the
     better (see the weights above). A `forced` one's weekly part of the score is WEEK_CAP, whatever
     is left of its week: its blocks and its 5-hour window count as any other's."""
     at, rate = report if report else (None, None)
     j = Judged(worker, running=running, same_tracker=same_tracker, reported=rate is not None, forced=forced)
+    if signed_out:
+        j.blocked = f"needs signing in again ({signed_out})"
+        return j
     over = usage.over_limit(rate, worker.enforced_limits, approved, now)
     if over is not None:
         j.blocked = (f"past its own {usage.window_name(over.window)} limit"
@@ -402,7 +406,8 @@ def pick(settings: config.Settings, loop: config.Loop, tracker: str, *, alive: C
             account = _account(settings, w)
             judged.append(judge(w, _newest_report(settings, account), accounts.approvals(w.name), now,
                                 running=at_work.get(account, 0), same_tracker=account in here,
-                                was_last=account == last_account, forced=mode(w, modes) == "force"))
+                                was_last=account == last_account, forced=mode(w, modes) == "force",
+                                signed_out=signin.lost(settings, w, now)))
         free = [j for j in judged if not j.blocked]
         # Another loop on this tracker with the account is left out, unless that leaves none.
         preferred = [j for j in free if not j.same_tracker] or free

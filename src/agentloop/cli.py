@@ -216,7 +216,7 @@ def _import_psd1(args: argparse.Namespace) -> int:
 
 
 def _accounts(args: argparse.Namespace) -> int:
-    from agentloop import accounts, config, engine, session
+    from agentloop import accounts, config, engine, session, signin
 
     try:
         settings = config.load_settings()
@@ -261,7 +261,10 @@ def _accounts(args: argparse.Namespace) -> int:
                 login = its.status(programs[its], account, sign_in=worker.sign_in)
             print(f"{mark} {worker.name:<16} {its.name:<7} {account or '(default account)':<28} {login.line()}")
             print(f"  {'':<16} {its.sign_in_line(account, worker.sign_in)}")
-            if login.state != "in":
+            wrong = signin.trouble(settings, worker)
+            if wrong:
+                print(f"  {'':<16} {wrong}")
+            if login.state != "in" or wrong:
                 how = its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(account)
                 print(f"  {'':<16} log in with: {how}")
         for its in engine.ENGINES.values():

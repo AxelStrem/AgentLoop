@@ -43,7 +43,11 @@ def run_login(program: str, worker: config.Worker) -> int:
         folder = its.home(account)
         folder.mkdir(parents=True, exist_ok=True)
         variables[its.home_variable] = str(folder)
-    return subprocess.run(argv, env=session.build_env(variables)).returncode
+    env = session.build_env(variables)
+    if not worker.sign_in and its.login_trouble(account):
+        # The file goes first: one written over it would have its owner again (item signed-out).
+        subprocess.run([program, "logout"], env=env)
+    return subprocess.run(argv, env=env).returncode
 
 
 # Adding one, and the default

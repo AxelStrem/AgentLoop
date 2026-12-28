@@ -15,6 +15,9 @@ npm i -g @openai/codex
 codex login                # a ChatGPT plan; or use an API key, below
 ```
 
+On Windows, run that in a terminal that is **not** run as administrator: a login made as administrator
+cannot be renewed when it expires ([settings.md](settings.md), "An account to be signed in to again").
+
 The login is kept in Codex's folder, `~/.codex`. A worker can have a folder of its own, with its own
 login, models and MCP servers: name the folder when you add the worker, then log in with the command
 that the worker's card, or `agentloop accounts login <worker>`, gives.

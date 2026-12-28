@@ -168,6 +168,10 @@ class LoopStatus:
     heldFor: str | None = None
     # What it waits for in words, where the page has none of its own: room on a drive, the tracker.
     heldWhy: str | None = None
+    # What a person runs or does to end that, where one has to (item signed-out).
+    heldDo: str | None = None
+    # What is wrong with its worker's login, though it works for now.
+    loginWarning: str | None = None
     # How its last run ended (Run._ended_by): stop, kill, autoOff, empty, update, error or done.
     endedBy: str | None = None
     # Not running, and `serve` would start it again: why (item autoloops-start).

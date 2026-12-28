@@ -546,6 +546,9 @@ function renderLoops() {
     const login = worker && worker.login.state !== "in" ? h("span", { class: "problem", text: worker.login.line }) : null;
     // What a held loop waits for: room on a drive, or the tracker (item held-items).
     if (s.state === "held" && s.heldWhy) stateCell.push(h("span", { class: "problem", text: s.heldWhy }));
+    // The account it runs on has to be signed in to again (item signed-out): how, for a terminal.
+    if (s.state === "held" && s.heldDo) stateCell.push(h("pre", { class: "mono", text: s.heldDo }));
+    if (s.alive && s.loginWarning) stateCell.push(h("span", { class: "problem", text: `${onWorker}: ${s.loginWarning}` }));
     // A session cut off: its item stays the loop's, which goes on with it at its next start - by a
     // new session, where one was asked for (item start-afresh) - until it is given back in the menu.
     if (!s.alive && s.cutOff) {
@@ -2190,7 +2193,8 @@ function drawWorkers() {
       h("div", { class: "mono", text: folderText(engine, worker[engine]) }),
       said && said.signIn ? h("div", { class: "sub", text: said.signIn }) : null,
       h("div", {}, h("span", { class: said && said.login.state === "in" ? "" : "problem", text: login })),
-      said && said.login.state !== "in" && said.loginCommand ? h("pre", { class: "mono", text: said.loginCommand }) : null,
+      said && said.login.trouble ? h("div", { class: "problem", text: said.login.trouble }) : null,
+      said && (said.login.state !== "in" || said.login.trouble) && said.loginCommand ? h("pre", { class: "mono", text: said.loginCommand }) : null,
       h("div", { class: "usage c-darkcyan mono", "data-worker": worker.name, text: usageText(said && said.usage) }),
       limitCard(worker, said && said.usage),
       routesText(worker) ? h("div", { class: "sub" }, "its own routes: ", h("span", { class: "mono", text: routesText(worker) })) : null,

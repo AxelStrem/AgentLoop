@@ -111,6 +111,9 @@ Differences from the script, each deliberate:
   with it first (`take_interrupted`). Where it cannot, the changes go on a branch and the clone is
   left clean, for whichever loop here takes the item next (unfinished.py). A drive that is full, or
   nearly, is waited out (disk.py). The script lets go of the item and leaves the changes.
+- An account whose login is over holds the loops on it until a person has signed in again (item
+  signed-out, signin.py, `_login_hold`); an auto loop picks another. The script stops on it, or
+  waits an hour for the word "limit" in what claude says.
 - The tags an item must have and must not have for a worker to take it may be set for each loop,
   the run setting `workerTags` (item account-tag-rules): `read_next` gives `tracker.py next
   --takers` the rules of the worker the loop is on - of every worker not blocked, for `auto`, which
@@ -193,7 +196,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
-from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, disk, engine, session, setup, sync, tools, unfinished, usage, voice, watch
+from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, disk, engine, session, setup, signin, sync, tools, unfinished, usage, voice, watch
 from agentloop.aside import Asked
 
 # The pause between clean iterations, in seconds.
@@ -545,12 +548,16 @@ def mark_halted(project: str, name: str, killed: bool = False) -> bool:
     return True
 
 
+# How a session stopped as its account has to be signed in to again ended, in its records.
+SIGNED_OUT = "signed out"
+
+
 def takes_of(record: dict) -> int:
     """How many times a cut-off session has been taken up again, for `resumeUpTo`: one a person
-    killed is no sign that it cannot be finished, and the time it was taken up last is not counted."""
+    killed, or that lost its login, is no sign that it cannot be finished, and the time it was taken up last is not counted."""
     resumes = record.get("resumes")
     resumes = resumes if isinstance(resumes, int) else 0
-    return max(0, resumes - 1) if record.get("killed") or record.get("ended") == "killed" else resumes
+    return max(0, resumes - 1) if record.get("killed") or record.get("ended") in ("killed", SIGNED_OUT) else resumes
 
 
 def unsent_left(folder: Path) -> set[str]:
@@ -829,6 +836,12 @@ class Run:
     handed: dict | None = None
     # A session that failed for want of room on a drive: gone on with once there is some.
     out_of_room = False
+    # Set by a session stopped as its account has to be signed in to again (item signed-out): why,
+    # and that the loop waits for it rather than end. `login_retried` is that a login found over had
+    # just been written anew, by another session on the account, and so was tried once more.
+    signed_out: str | None = None
+    wait_login = False
+    login_retried = False
     # A stop or a kill asked while a cut-off session could not be taken up yet.
     wait_ended = False
 
@@ -1263,7 +1276,7 @@ class Run:
                 waited = list(wider.get("takers") or [])
         if waited != (self.status.get("awaiting") or []):
             if waited:
-                self.say(f" {wider['handle']} is only for {', '.join(waited)}, by its tags, at a usage limit now. Waiting until one is free.", "Yellow")
+                self.say(f" {wider['handle']} is only for {', '.join(waited)}, by its tags, none of them free now. Waiting until one is.", "Yellow")
             self._status(awaiting=waited)
         return waited
 
@@ -1671,7 +1684,7 @@ class Run:
                 a = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(a, dict) and a.get("handle") == handle and a.get("kind") == "build" and a.get("model") == model:
+            if isinstance(a, dict) and a.get("handle") == handle and a.get("kind") == "build" and a.get("model") == model and a.get("outcome") != SIGNED_OUT:
                 return True
         return False
 
@@ -1828,6 +1841,7 @@ class Run:
         prompt = asked
         log = self.log_dir / f"loop-{self.started_at}-{self.iteration}-{kind}.jsonl"
         self.phase = Phase()
+        self.signed_out = None
         p = self.phase
 
         def show(event: session.Event) -> None:
@@ -1844,6 +1858,7 @@ class Run:
                 variables=dict(self.variables), state_file=self.state_file, item=item["handle"],
                 loop_dir=self.loop_dir, prices=self.worker.prices,
             )
+            login = signin.stamp(self.worker)
             guard = OverageGuard(self._extra_usage_allowed(), self.on_start)
             r = session.run_session(spec, on_event=guard.watch(show), on_start=guard.started)
             final = r.final
@@ -1882,6 +1897,8 @@ class Run:
                 self.say(usage.OVERAGE_CUT_LINE.format(worker=self.worker.name), "DarkYellow")
                 if not self.wait_limit(guard.rate or r.rate, probing=False):
                     return None
+            elif self._lost_login(self.engine.signed_out(r), login):
+                return final
             elif not self.engine.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
                 return final
             elif not self.wait_limit(r.rate):
@@ -1890,6 +1907,21 @@ class Run:
             if self.engine.find_transcript(known, self.account):
                 resume = True
                 prompt = usage.resume_prompt(asked)
+
+    def _lost_login(self, why: str | None, was: list[int] | None) -> bool:
+        """Whether a call on the worker's account was stopped as it has to be signed in to again
+        (`why`), kept for every loop on it (signin.py). `was` is the login's stamp before the call:
+        one written since, by another session that renewed it, is tried once more first."""
+        self.signed_out = why
+        if why is None:
+            self.login_retried = False
+            return False
+        now = signin.stamp(self.worker)
+        if now is not None and now != was and not self.login_retried:
+            self.login_retried = True
+            return True
+        signin.note(self.worker, why, self.clock.now())
+        return True
 
     def wait_limit(self, rate: dict | None, variables: dict[str, str | None] | None = None, probing: bool = True) -> bool:
         """Waits out the usage limit a call on this worker's account was stopped by, as `Invoke-Phase`
@@ -2084,7 +2116,7 @@ class Run:
         elif halt:
             outcome = f"stopped by the agent: {halt}"
         elif failed:
-            outcome = "failed"
+            outcome = SIGNED_OUT if self.signed_out else "failed"
         else:
             outcome = now.get("stage") if now else "gone"
         # Recorded here when nothing is to be committed, and after the commit otherwise, with it.
@@ -2109,6 +2141,10 @@ class Run:
             self.say(f"The session ended without a result. Stopping, with its changes uncommitted; see the log in {self.log_dir}, or carry it on with: {self.resume_command(session_id)}", "Red")
             return False
         if failed:
+            if self.signed_out:
+                self.wait_login = True
+                self.say(f"The session was stopped, as {self.worker.name} needs signing in again: {self.signed_out}. {item['handle']} stays this loop's, its changes uncommitted.", "Red")
+                return False
             if self._out_of_room(str(final.get("result") or "")):
                 self.out_of_room = True
                 self.say(f"The session failed, as a drive had no room left: {final.get('result')}. It goes on once there is some.", "Red")
@@ -2816,6 +2852,7 @@ class Run:
                 route=session.Route(route["model"], route.get("effort") or None), workdir=folder,
                 system_file=None, settings=None, log=self.log_dir / f"loop-{self.started_at}-voice.jsonl",
                 variables=variables, one_turn=True, loop_dir=self.loop_dir, prices=self.worker.prices)
+            login = signin.stamp(self.worker)
             try:
                 r = session.run_session(spec, on_start=self.on_start)
             except OSError as error:
@@ -2827,7 +2864,8 @@ class Run:
                     self.engine.remove_transcript(spec.session_id, self.account)
             if r.rate:
                 self._took_rate(r.rate)
-            if not self.engine.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
+            if (self._lost_login(self.engine.signed_out(r), login)
+                    or not self.engine.limited(r, per_use=self.worker.sign_in_kind == "apiKey")):
                 return r
             self.say(f"{waits} - {self.worker.name} is at a usage limit.", "DarkYellow")
             if not self.wait_limit(r.rate, variables):
@@ -3169,7 +3207,7 @@ class Run:
                          usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
                          heldWhy=None, transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
                          assignedOnly=self.assigned_only(), unassigned=0, tagged=0, awaiting=[], unheard=0, voiceProblem=None, quickAddProblem=None,
-                         leftFiles=None, heldFor=None, pushProblem=None)
+                         leftFiles=None, heldFor=None, heldDo=None, loginWarning=None, pushProblem=None)
             code = 1
             error = None
             try:
@@ -3278,6 +3316,8 @@ class Run:
             if ended is None:
                 ended = self._pause()
             if ended is None:
+                ended = self._login_hold()
+            if ended is None:
                 ended = self._space_hold()
             if ended is None and self.iteration == 0:
                 self._clear_scratch()
@@ -3345,7 +3385,7 @@ class Run:
                     self.say("Stopped at once, as asked, between items.", "Yellow")
                     break
 
-                if self._short():
+                if self._short() or self._login_lost():
                     # Filled since the look, as in a long idle wait: held for at the top.
                     self.iteration -= 1
                     continue
@@ -3398,6 +3438,11 @@ class Run:
             if stopping and self.out_of_room:
                 # Its session is taken up again at the top, once there is room.
                 self.out_of_room = False
+                self.clock.sleep(COOLDOWN)
+                continue
+            if stopping and self.wait_login:
+                # The same, on another worker or once a person has signed in.
+                self.wait_login = False
                 self.clock.sleep(COOLDOWN)
                 continue
             if stopping:
@@ -4199,6 +4244,39 @@ class Run:
             short = self._short()
         self.say(" There is room again; going on.", "Green")
         self._status(state="running", heldFor=None, heldWhy=None)
+        return None
+
+    # An account to be signed in to again (item signed-out)
+
+    def _login_lost(self) -> str | None:
+        return signin.lost(self._settings_now(), self._worker_now(), self.clock.now())
+
+    def _login_hold(self) -> int | None:
+        """Begins no session while the worker's account has to be signed in to again, and goes on by
+        itself once it is; an auto loop has picked another worker by now, or waits in `_choose`. None
+        to go on; 0 when a stop or a kill ended the wait. A login that works but cannot be renewed is
+        only told of."""
+        if self.iteration == 0:
+            signin.try_again(self.worker)
+        why = self._login_lost()
+        if why:
+            worker = self._worker_now()
+            how = signin.how(worker)
+            self.say(f" {worker.name} needs signing in again: {why}. No session runs until it is; the loop goes on by itself then. Sign in with:", "Red")
+            self.say(f"  {how}", "Yellow")
+            self._status(state="held", heldFor="login", heldWhy=f"{worker.name} needs signing in again: {why}", heldDo=how,
+                         item=None, title=None, kind=None, session=None, until=None, limit=None)
+            while self._login_lost():
+                if self._stop_asked("waiting for a sign-in"):
+                    return 0
+                self.clock.sleep(usage.POLL_SECONDS)
+            self.say(f" {worker.name} is signed in again; going on.", "Green")
+            self._status(state="running", heldFor=None, heldWhy=None, heldDo=None)
+        warning = signin.warning(self._worker_now())
+        if warning != self.status.get("loginWarning"):
+            if warning:
+                self.say(f" {self.worker.name}: {warning}, with: {signin.how(self._worker_now())}", "Yellow")
+            self._status(loginWarning=warning)
         return None
 
     # Files left uncommitted (item leftfiles)

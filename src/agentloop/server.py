@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, build, choose, cliupdate, clones, config, definition, engine, keys, loginstart, runner, session, setup, usage
+from agentloop import accounts, build, choose, cliupdate, clones, config, definition, engine, keys, loginstart, runner, session, setup, signin, usage
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -975,7 +975,8 @@ class Handler(BaseHTTPRequestHandler):
                 program = its.find_program(its.setting(settings))
             except session.SessionError:
                 return dataclasses.asdict(engine.Login("unknown", its.name, detail=f"{its.name} was not found"))
-            return dataclasses.asdict(its.status(program, its.account(worker), sign_in=worker.sign_in))
+            return dataclasses.asdict(dataclasses.replace(its.status(program, its.account(worker), sign_in=worker.sign_in),
+                                                          trouble=signin.trouble(settings, worker)))
 
         # Each program answers in a second or two for each account, so all are asked at once.
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(settings.workers))) as pool:
@@ -996,7 +997,7 @@ class Handler(BaseHTTPRequestHandler):
                 "login": {**said, "line": engine.Login(**said).line()},
                 # How it signs in, naming a secret's variable and never the secret.
                 "signIn": its.sign_in_line(its.account(worker), worker.sign_in),
-                "loginCommand": its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(its.account(worker)),
+                "loginCommand": signin.how(worker),
                 "usage": worker_usage(worker),
             })
         found = [{"name": f.name, "engine": its.name, its.name: f.account}
