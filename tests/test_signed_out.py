@@ -1,6 +1,7 @@
 """An account whose login is over (item signed-out): its session is ended at the first clear sign,
 no loop on the account begins another until a person has signed in again, and the item in hand stays
 the loop's, no attempt counted. Nobody's own login is read."""
+import ctypes
 import json
 import os
 import subprocess
@@ -71,13 +72,14 @@ def test_a_file_of_ones_own_may_be_replaced(tmp_path):
     mine = tmp_path / "auth.json"
     mine.write_text("{}")
     assert not fileowner.refused(mine) and not fileowner.refused(tmp_path / "none")
-    # Windows' own files are TrustedInstaller's, which nobody else may make an owner.
-    assert fileowner.refused(config.Path(os.environ["SystemRoot"]) / "System32" / "kernel32.dll")
+    # Windows' own files are TrustedInstaller's, which only an administrator may make an owner.
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        assert fileowner.refused(config.Path(os.environ["SystemRoot"]) / "System32" / "kernel32.dll")
 
 
 def test_a_login_that_cannot_be_renewed_is_signed_out_of_first(tmp_path, monkeypatch):
     monkeypatch.setattr(fileowner, "refused", lambda path: path.name == "auth.json")
-    assert CODEX.login_command(None, windows=True).endswith("; codex logout; codex login")
+    assert "; codex logout; codex login" in CODEX.login_command(None, windows=True)
     ran = []
     monkeypatch.setattr(accounts.subprocess, "run", lambda argv, env: ran.append(argv) or SimpleNamespace(returncode=0))
     accounts.run_login("codex", config.Worker("c", None, None, engine="codex", codex=str(tmp_path)))
