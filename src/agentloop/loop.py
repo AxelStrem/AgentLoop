@@ -1926,12 +1926,13 @@ class Run:
     def wait_limit(self, rate: dict | None, variables: dict[str, str | None] | None = None, probing: bool = True) -> bool:
         """Waits out the usage limit a call on this worker's account was stopped by, as `Invoke-Phase`
         does: marked waiting on the page until the limit resets, asking every `askEveryMinutes`
-        whether it has lifted sooner. False when a kill ended the wait. A session's wait and a
+        whether it has lifted sooner, and going by the reset the account then names (item ncmd): Codex
+        may refuse a call with a sentence and no report. False when a kill ended the wait. A session's wait and a
         transcript's clean-up call share it (item transcribe-wait). The account is asked in
         `variables`, the call's own, else the session's: a loop that only transcribes has no
         session's to ask in."""
         variables = self.variables if variables is None else variables
-        told = []
+        told: usage.Waiting | None = None
         # A worker that allows no extra usage asks no more once an asking was answered on extra
         # usage, nor at all after a session was ended for using it (item 83ys): each asking would
         # be billed past the plan. It waits for the reset instead.
@@ -1942,26 +1943,29 @@ class Run:
             if not asking[0]:
                 return usage.Probe(False)
             answer = self.engine.probe(self.program, variables, self.session_settings, self.log_dir)
+            if answer.rate:
+                # Kept as it comes, for the page and the account's other loops, not as the wait ends.
+                self._took_rate(answer.rate)
             if not allowed and usage.using_overage(answer.rate):
                 asking[0] = False
                 return usage.Probe(False, answer.rate)
             return answer
 
         def on_wait(waiting: usage.Waiting) -> None:
-            # Said once, as the wait begins.
-            if not told:
-                told.append(True)
+            # Said as the wait begins, and again when an asking moves it, but not for the seconds
+            # two reports of one reset may differ by.
+            nonlocal told
+            if told is None or told.limit != waiting.limit or abs((waiting.until - told.until).total_seconds()) >= 60:
+                told = waiting
                 self.say(waiting.line(), "DarkYellow")
-                self._status(state="waiting", until=waiting.until.astimezone().isoformat(timespec="seconds"), limit=waiting.limit)
+            self._status(state="waiting", until=waiting.until.astimezone().isoformat(timespec="seconds"), limit=waiting.limit)
 
         waited = usage.wait_out(
             rate, ask_every=float(self._s("askEveryMinutes")),
             probe=ask,
-            killed=self._killed, clock=self.clock, on_wait=on_wait,
+            killed=self._killed, clock=self.clock, on_wait=on_wait, ask_first=self.engine.probe_is_free,
         )
         self._status(state="running", until=None, limit=None)
-        if waited.rate:
-            self._took_rate(waited.rate)
         if waited.outcome == "killed":
             self.killed = True
             return False

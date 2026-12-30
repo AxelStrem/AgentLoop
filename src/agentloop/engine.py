@@ -249,6 +249,9 @@ class Engine(ABC):
         """Why the account's login, though it works, will not last."""
         return None
 
+    # Whether `probe` never costs anything, so that a wait may begin with one (item ncmd).
+    probe_is_free = False
+
     @abstractmethod
     def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
         """Whether the account can be used again, asked of the account itself."""
@@ -951,6 +954,8 @@ class Codex(Engine):
             return ("its auth.json belongs to another account, as after a codex login run as administrator, so it cannot be renewed "
                     "once it expires. Sign in again, in a terminal that is not run as administrator")
         return None
+
+    probe_is_free = True
 
     def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
         """Asked of `codex app-server`, which reads the account's limits from OpenAI with no model

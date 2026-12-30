@@ -11,8 +11,10 @@ callable, which this takes as it is.
 Differences from the script, each deliberate:
 - Times are Unix seconds (floats) through a `Clock` the caller may replace, so a test moves time
   instead of waiting; `Waiting` carries local datetimes for whoever shows them.
-- `wait_out` returns what the wait ended in and the last rate the asking reported, where the script
-  sets `$LastRate` and `$Killed` itself.
+- `wait_out` returns what the wait ended in, where the script sets `$Killed` itself; each report an
+  asking gives is its caller's to keep, in `probe`, as it comes.
+- A wait goes by the newest report that names a reset (item ncmd): the script waits to the time it
+  began with, an hour when the refusal named none.
 - `usage_line` returns the line (or None), where the script writes it to the host. It says
   nothing when no window is reported, where the script would print an empty list.
 - A worker on an API key (item claude-container) has no five-hour or weekly window: its usage line
@@ -139,11 +141,19 @@ class Waiting:
 
 @dataclass
 class Waited:
-    """How a wait ended - `reset` (the time came), `lifted` (an asking found the account usable) or
-    `killed` - and the last rate report an asking gave, if any, for the loop to keep as its last."""
+    """How a wait ended: `reset` (the time came), `lifted` (an asking found the account usable) or
+    `killed`."""
 
     outcome: str
-    rate: dict | None = None
+
+
+def _names_reset(asking: Probe, now: float) -> bool:
+    """Whether an asking found the account still held, and says until when. A report that allows the
+    account names a reset too, its window's, which is nothing to wait for."""
+    if asking.back or not (blocked(asking.rate) or using_overage(asking.rate)):
+        return False
+    reset = _number(asking.rate.get("resetsAt"))
+    return reset is not None and reset > now
 
 
 def wait_out(
@@ -154,17 +164,27 @@ def wait_out(
     killed: Callable[[], bool],
     clock: Clock | None = None,
     on_wait: Callable[[Waiting], None] | None = None,
+    ask_first: bool = False,
 ) -> Waited:
     """Waits out a usage limit (`Invoke-Phase`). A wait can last hours - days, for the weekly limit.
     A stop asked for meanwhile is not looked at: the item at work is finished once the limit lifts,
     and the loop stops after it. Only a kill ends the wait early, or an asking, every `ask_every`
     minutes, that finds the account usable again. `on_wait` is called as the wait begins and after
-    each asking."""
+    each asking.
+
+    An asking that finds the account still held and names its reset moves the wait to that (item
+    ncmd). With `ask_first`, for an account that is asked for nothing, a refusal that named no reset
+    is asked about at once. That answer gives only the time: a call refused just now by an account
+    said to be usable would be made, and refused, again and again without a pause."""
     clock = clock or Clock()
     started = clock.now()
     resume = resume_at(rate, started)
-    ask_at = started + ask_every * 60
-    last: dict | None = None
+    if ask_first and _number((rate or {}).get("resetsAt")) is None:
+        asking = probe()
+        if _names_reset(asking, clock.now()):
+            rate = asking.rate
+            resume = resume_at(rate, clock.now())
+    ask_at = clock.now() + ask_every * 60
 
     def tell() -> None:
         if on_wait:
@@ -173,17 +193,18 @@ def wait_out(
     tell()
     while clock.now() < resume:
         if killed():
-            return Waited("killed", last)
+            return Waited("killed")
         if clock.now() >= ask_at:
             asking = probe()
-            if asking.rate:
-                last = asking.rate
             if asking.back:
-                return Waited("lifted", last)
+                return Waited("lifted")
+            if _names_reset(asking, clock.now()):
+                rate = asking.rate
+                resume = resume_at(rate, clock.now())
             ask_at = clock.now() + ask_every * 60
             tell()
         clock.sleep(POLL_SECONDS)
-    return Waited("reset", last)
+    return Waited("reset")
 
 
 # What the account has used

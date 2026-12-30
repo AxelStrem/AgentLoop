@@ -7,6 +7,7 @@ import json
 import sys
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -238,6 +239,73 @@ def test_a_limit_is_waited_out_and_the_session_resumed(tmp_path, home, monkeypat
     assert run.phase.cost == pytest.approx(TURN) and run.run_cost == pytest.approx(2 * TURN)
     assert run.status["cost"] == round(2 * TURN, 4) and run.status["unpriced"] == 0 and run.session_context == 100
     assert accounts.last_usage("w")[1]["unifiedWindows"]["five_hour"]["utilization"] == (0.02 if answers else 1.0)
+
+
+def refused_with_no_report(tmp_path, home, monkeypatch, *answers: dict) -> tuple[loop.Run, list[dict]]:
+    """A one-turn call that Codex refuses with a sentence and no report, then answers: its run, 40
+    minutes before the reset, and what the status said at each sleep."""
+    script = plays(tmp_path, monkeypatch, [["fail", LIMIT]], [["say", "Filed."]])
+    script.write_text(json.dumps({**json.loads(script.read_text()), "asked": list(answers)}))
+    run = on_codex(tmp_path, home, monkeypatch, PRICES)
+    run.clock.at = RESET - 2400
+    seen, sleep = [], run.clock.sleep
+
+    def slept(seconds):
+        kept = accounts.last_usage("w")
+        seen.append({**run.status, "kept": kept and kept[1]})
+        sleep(seconds)
+
+    run.clock.sleep = slept
+    folder = tmp_path / "quick-add"
+    folder.mkdir()
+    assert run._one_turn("File it.", ROUTE, folder, "it", "It waits").final["result"] == "Filed."
+    return run, seen
+
+
+def moments(seen: list[dict]) -> list[float]:
+    """Each time the status said the wait would end, in order."""
+    return list(dict.fromkeys(datetime.fromisoformat(s["until"]).timestamp() for s in seen))
+
+
+def test_a_refusal_with_no_report_waits_to_the_reset_the_account_names(tmp_path, home, monkeypatch):
+    run, seen = refused_with_no_report(tmp_path, home, monkeypatch, asked(100))
+    # Two calls in all: the one refused, and the one made a minute after the reset.
+    assert RESET + 60 <= run.clock.now() <= RESET + 65
+    assert moments(seen) == [RESET + 60] and seen[0]["state"] == "waiting" and seen[0]["limit"] == "five_hour"
+    # The account's other loops have the report from the start of the wait.
+    assert seen[0]["kept"]["resetsAt"] == RESET
+    assert sum("Rate limited (five_hour)" in line for line in run.lines) == 1
+
+
+def test_a_later_asking_moves_the_wait(tmp_path, home, monkeypatch):
+    later = asked(100)
+    later["rateLimits"]["primary"]["resetsAt"] = RESET + 1200
+    run, seen = refused_with_no_report(tmp_path, home, monkeypatch, asked(100), later)
+    assert moments(seen) == [RESET + 60, RESET + 1260] and run.clock.now() >= RESET + 1260
+    assert sum("Rate limited" in line for line in run.lines) == 2
+
+
+def test_with_no_reset_named_the_wait_is_an_hour(tmp_path, home, monkeypatch):
+    run, seen = refused_with_no_report(tmp_path, home, monkeypatch)
+    assert moments(seen) == [RESET + 1200] and run.clock.now() >= RESET + 1200
+
+
+def test_an_account_said_to_be_usable_is_not_called_again_at_once(tmp_path, home, monkeypatch):
+    run, seen = refused_with_no_report(tmp_path, home, monkeypatch, asked(2))
+    # Until the next asking, half an hour on.
+    assert 1800 <= run.clock.now() - (RESET - 2400) < 1900 and any(usage.LIFTED_LINE in line for line in run.lines)
+
+
+def test_only_an_engine_asked_for_nothing_is_asked_as_a_wait_begins():
+    assert engine.CODEX.probe_is_free and not engine.CLAUDE.probe_is_free
+    clock, times = Moved(0), []
+    probe = lambda: times.append(clock.now()) or usage.Probe(False)  # noqa: E731
+    usage.wait_out(None, ask_every=30, probe=probe, killed=lambda: False, clock=clock)
+    assert times == [1800]
+    times.clear()
+    # Nor is one whose refusal named its reset.
+    usage.wait_out({"status": "rejected", "resetsAt": clock.now() + 60}, ask_every=30, probe=probe, killed=lambda: False, clock=clock, ask_first=True)
+    assert times == []
 
 
 def test_tokens_with_no_price_are_said_as_tokens(tmp_path, home, monkeypatch):
