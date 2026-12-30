@@ -940,6 +940,13 @@ less than a tenth of the drive where that is less (item held-items). The loop is
 says so on the page, and goes on by itself. A session that fails because a drive filled up under it is taken up again once
 there is room, and a status that could not be written ends nothing.
 
+What a session started and left running - a test, a game, a server - is ended with everything it
+started once the loop is done with the session, however it ended, and again as the loop starts, for
+what a crash left (item 9g45); the loop's output names each. It is known by the session's
+`AGENT_SCRATCH`, which a session's commands inherit. A process started without that variable is
+left alone. On Windows a kill ends the session's process tree, and one that has outlived its parent
+is not found.
+
 Sessions keep what is only theirs - films, builds, notes - in a scratch folder, cleared once the
 item is committed; one whose session never came to that is cleared after 14 days. `scratchDir` puts
 them on another drive. Tests and builds that write to the system's temporary folder are not moved by it.

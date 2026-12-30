@@ -3215,6 +3215,8 @@ class Run:
             code = 1
             error = None
             try:
+                # No session of this loop's is at work while it holds the lock and has begun none.
+                self._end_left("an earlier session", *self._scratch_homes())
                 # What a run that died, or was ended by force, still held: let go of first.
                 for handle in release_left(self.loop_dir):
                     self.say(f" Released {handle}, which the last run of this loop left claimed.", "DarkYellow")
@@ -3230,6 +3232,8 @@ class Run:
             except BaseException as raised:
                 # Its type only: the message is in the output, and may name paths.
                 error = type(raised).__name__
+                if self.scratch:
+                    self._end_left("the session", self.scratch)
                 raise
             finally:
                 # Each session lets go of its item as it ends; this is for an error between the two.
@@ -3439,6 +3443,8 @@ class Run:
                 self.out("")
                 self.say(f" {item['handle']} - {item.get('title')}", "Cyan")
                 self.say(f"  {kind}, at {item.get('stage')}, in the same session, as it asked, on {route_name(on)} (item {self.iteration})", "Cyan")
+            # Not between a triage and its build, which may share what the first one started.
+            self._end_left("the session", self.scratch)
             if stopping and self.out_of_room:
                 # Its session is taken up again at the top, once there is room.
                 self.out_of_room = False
@@ -4198,6 +4204,19 @@ class Run:
         placed = self._s("scratchDir")
         return config.expand(placed) / self.project / (self._name() or "loop") if placed else self.loop_dir / "scratch"
 
+    def _scratch_homes(self) -> set[Path]:
+        # Its own folder too: `scratchDir` may have been set since.
+        return {self._scratch_home(), self.loop_dir / "scratch"}
+
+    def _end_left(self, whose: str, *folders: Path) -> None:
+        """Ends what a session with one of these scratch folders left running (item 9g45)."""
+        # runner imports this module, so it is imported only here.
+        from agentloop import runner
+
+        ended = runner.end_left(*folders)
+        if ended:
+            self.say(f"  Ended what {whose} left running: {', '.join(f'{name} ({pid})' for name, pid in ended)}", "DarkYellow")
+
     def _clear_scratch(self) -> None:
         """The scratch folders of sessions that ended without their commit, once nobody has looked
         at them for `SCRATCH_DAYS`: a film or a build in one can be gigabytes. Never the one of the
@@ -4205,7 +4224,7 @@ class Run:
         kept = (self._read_interrupted() or {}).get("scratch")
         kept = Path(kept).name if kept else None
         old = self.clock.now() - SCRATCH_DAYS * 86400
-        for home in {self._scratch_home(), self.loop_dir / "scratch"}:
+        for home in self._scratch_homes():
             for folder in home.iterdir() if home.is_dir() else ():
                 try:
                     uuid.UUID(folder.name)

@@ -16,9 +16,12 @@ the run lock, status.json, running.json, the output - is in files, not in this p
 - A stop is the stop file, as `stop-agent-loop.ps1` makes it: the loop finishes the item at work,
   commits it and ends, and waits out a usage limit it is in first.
 - A kill is the kill file and the end of the session's claude with everything it started, as
-  `kill-agent-loop.ps1` ends it: the tree on Windows (`taskkill /T /F`), the process group on macOS
-  and Linux, claude being started in a group of its own (session._popen_options). A loop that has
-  not ended a while after is ended the same way.
+  `kill-agent-loop.ps1` ends it: the tree on Windows (`taskkill /T /F`); on macOS and Linux its
+  process group and every descendant, whatever group that is in, since claude starts each command
+  in a session of its own (item 9g45). A loop that has not ended a while after is ended the same way.
+- What a session started and has no parent any more, so that no tree holds it, is known by the
+  AGENT_SCRATCH it was given (`end_left`): the loop ends it once it is done with the session, and
+  as it starts, for what a crash left.
 - A loop comes back when `serve` starts (`Runner.come_back`, item autoloops-start): one cut off -
   its process gone mid-run, without being stopped or killed, as a container's are when it is
   stopped or a machine's when it restarts - which said it was working and holds no lock (item
@@ -44,8 +47,7 @@ Differences from the scripts, each deliberate:
 - Stopping or killing a loop that is not running says so and changes nothing; the scripts make
   the file even then (stop) or say so too (kill).
 
-Only Windows has been tried: this machine is Windows. The process group, `start_new_session` and
-`killpg` are untried on macOS and Linux (item other-os).
+Tried on Windows and Linux. On macOS the processes are read from `ps`, which is untried there.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -60,9 +63,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from agentloop import build, config, definition, loop as loop_mod, unfinished
+from agentloop import build, config, definition, loop as loop_mod, session, unfinished
 
 # How long a killed loop is given to end of its own - it looks at the kill file every few seconds
 # while it waits out a limit - before it is ended too.
@@ -427,15 +430,148 @@ def pid_alive(pid: int) -> bool:
 
 
 def end_tree(pid: int) -> None:
-    """Ends a process and everything it started: its tree on Windows, its process group - which
-    both a loop and a session's claude are started as the leader of - on macOS and Linux."""
+    """Ends a process and everything it started: its tree on Windows; on macOS and Linux its
+    process group - which both a loop and a session's claude are started as the leader of - and its
+    descendants in any other, as each command of claude's is (item 9g45)."""
     if os.name == "nt":
         _end_tree_windows(pid)
         return
+    family = _halt_family({pid})
     try:
         os.killpg(pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+    for each in family:
+        _signal(each, signal.SIGKILL)
+
+
+def end_left(*folders: Path) -> list[tuple[str, int]]:
+    """Ends what sessions left running, on macOS and Linux: every process of this user's whose
+    AGENT_SCRATCH is one of the folders or inside it, and what those started. Such a process may
+    have no parent any more, so that `end_tree` cannot find it. The name and pid of each it ended;
+    nothing else of an environment is ever said, since it holds secrets. On Windows it does
+    nothing: another process's environment is not to be had there without a debugger's means."""
+    if os.name == "nt":
+        return []
+    ended: dict[int, str] = {}
+    # Again until none is found: one may have been starting another as it was looked for.
+    for _ in range(100):
+        marked = _marked(folders) - set(ended)
+        family = _halt_family(marked) if marked else set()
+        if not family - set(ended):
+            break
+        for pid in family:
+            ended.setdefault(pid, _process_name(pid))
+            _signal(pid, signal.SIGKILL)
+        time.sleep(0.05)
+    return [(name, pid) for pid, name in sorted(ended.items())]
+
+
+def _signal(pid: int, what: int) -> None:
+    try:
+        os.kill(pid, what)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _halt_family(roots: set[int]) -> set[int]:
+    """The processes and all their descendants, each stopped (SIGSTOP) as it is found, so that none
+    starts another, or leaves its children without the parent they are found by, before all are
+    ended. Never this process or one it descends from."""
+    parents = _parents()
+    spared, above = set(), os.getpid()
+    while above and above not in spared:
+        spared.add(above)
+        above = parents.get(above, 0)
+    family: set[int] = set()
+    for _ in range(100):
+        found = {pid for pid in roots if pid in parents}
+        while True:
+            more = {pid for pid, parent in parents.items() if parent in found | family} - found - family
+            if not more:
+                break
+            found |= more
+        found -= family | spared
+        if not found:
+            break
+        for pid in found:
+            _signal(pid, signal.SIGSTOP)
+        family |= found
+        parents = _parents()
+    return family
+
+
+def _ps(*args: str) -> list[str]:
+    try:
+        done = subprocess.run(["ps", *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return done.stdout.decode("utf-8", errors="surrogateescape").splitlines()
+
+
+def _proc_pids() -> list[int]:
+    return [int(name) for name in os.listdir("/proc") if name.isdigit()]
+
+
+def _parents() -> dict[int, int]:
+    """The parent of every process, by pid."""
+    found = {}
+    if sys.platform != "linux":
+        for line in _ps("-axo", "pid=,ppid="):
+            pid, parent = line.split()
+            found[int(pid)] = int(parent)
+        return found
+    for pid in _proc_pids():
+        try:
+            # The name, in brackets, may itself hold spaces and brackets.
+            found[pid] = int(Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[1])
+        except (OSError, IndexError):
+            continue  # It ended meanwhile.
+    return found
+
+
+def _process_name(pid: int) -> str:
+    if sys.platform != "linux":
+        return Path("".join(_ps("-o", "comm=", "-p", str(pid))).strip()).name or "a process"
+    try:
+        return Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "a process"
+
+
+def _marked(folders: tuple[Path, ...]) -> set[int]:
+    """This user's processes whose AGENT_SCRATCH is one of the folders, or inside it."""
+    if sys.platform != "linux":
+        return _marked_by_ps(_ps("-axwwE", "-o", "pid=,uid=,command="), folders, os.getuid())
+    # As the variable is written, whatever the paths go through.
+    homes = [PurePosixPath(folder.as_posix()) for folder in folders]
+    found = set()
+    for pid in _proc_pids():
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+                continue
+            variables = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        for each in variables:
+            if each.startswith(b"AGENT_SCRATCH="):
+                scratch = PurePosixPath(os.fsdecode(each.partition(b"=")[2]))
+                if any(scratch.is_relative_to(home) for home in homes):
+                    found.add(pid)
+    return found
+
+
+def _marked_by_ps(lines: list[str], folders: tuple[Path, ...], uid: int) -> set[int]:
+    # ps writes the variables after the command, a space between them, and a path may hold spaces
+    # too: the folder has ended where a slash, the next variable or the line's end comes.
+    ends = r"(?=/|\s*$| [A-Za-z_][A-Za-z0-9_]*=)"
+    marks = [re.compile(r"\sAGENT_SCRATCH=" + re.escape(folder.as_posix()) + ends) for folder in folders]
+    found = set()
+    for line in lines:
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[1] == str(uid) and any(mark.search(line) for mark in marks):
+            found.add(int(parts[0]))
+    return found
 
 
 def _end_tree_windows(root: int) -> None:
@@ -624,8 +760,9 @@ class Runner:
             process = None
             for options in _detached():
                 try:
-                    process = subprocess.Popen(argv, stdin=nothing, stdout=out, stderr=subprocess.STDOUT,
-                                               cwd=files.dir, close_fds=True, **options)
+                    # Started from within a session, it is no part of what that session leaves.
+                    process = subprocess.Popen(argv, stdin=nothing, stdout=out, stderr=subprocess.STDOUT, cwd=files.dir,
+                                               env=session.build_env({"AGENT_SCRATCH": None}), close_fds=True, **options)
                     break
                 except OSError:
                     # A job that does not allow breaking away refuses the start: the next way.
@@ -706,6 +843,9 @@ class Runner:
         if held(found) and state.pid and pid_alive(state.pid):
             end_tree(state.pid)
             ended_loop = True
+            # What its session left without a parent, which the loop would have ended.
+            at_work = (loop_mod.read_record(loop_mod.interrupted_path(files.dir)) or {}).get("scratch")
+            end_left(files.dir / "scratch", *([Path(at_work)] if at_work else []))
             # Ended without its say, so its kill file is left for nobody: cleared, as the loop
             # would have cleared it.
             files.kill.unlink(missing_ok=True)
