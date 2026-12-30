@@ -33,6 +33,8 @@ with loop.file_lock(loop.lock_path(name, name)):
             break
     loop.remove(folder / by)
     loop.write_json(folder / "status.json", {"state": "stopped", "pid": os.getpid(), "endedBy": by})
+# A process is a moment in exiting once its lock is let go of, longer on a busy machine.
+time.sleep(0.5)
 """
 
 
@@ -64,6 +66,17 @@ def begin(r, *names):
     until(lambda: all(r.status(n).state == "running" for n in names))
 
 
+def ended(r, *names) -> bool:
+    """Whether the loops have ended: their locks let go of by now, and their processes gone soon
+    after. `quit` goes by the lock, while the runner that started a loop counts it as alive until
+    its process has exited."""
+    settings = config.load_settings()
+    if any(runner.held(settings.loop(n)) for n in names):
+        return False
+    until(lambda: not any(r.status(n).alive for n in names))
+    return True
+
+
 def folder(name: str) -> Path:
     return loop.loop_dir(name, name)
 
@@ -85,21 +98,21 @@ def test_quit_ends_every_loop_with_no_page_running(machine, capsys):
     threading.Timer(1.0, (folder("slow") / "done").touch).start()
     assert cli.main(["quit"]) == 0
     assert "Waiting for 1 to finish: slow" in capsys.readouterr().out
-    assert not any(s.alive for s in machine.statuses())
+    assert ended(machine, "quick", "slow", "late")
     assert machine.come_back() == []
 
 
 def test_killed_at_once_whatever_is_at_work(machine):
     begin(machine, "quick", "slow")
     assert cli.main(["quit", "--kill"]) == 0
-    assert not any(s.alive for s in machine.statuses())
+    assert ended(machine, "quick", "slow", "late")
 
 
 def test_a_loop_only_just_started_ends_too(machine):
     # It clears the stop file it finds as it begins, so it has to be asked again.
     machine.start("late")
     assert cli.main(["quit"]) == 0
-    assert not machine.status("late").alive
+    assert ended(machine, "late")
 
 
 def test_a_loop_moving_to_a_newer_build_is_not_started_on_it(machine):
@@ -126,7 +139,7 @@ def test_the_page_stops_the_loops_and_then_ends(machine, page):
     # Not waited for after all.
     call(page, "POST", "/api/stop-all", {"quit": True, "kill": True})
     page.serving.join(20)
-    assert not page.serving.is_alive() and not machine.status("slow").alive
+    assert not page.serving.is_alive() and ended(machine, "quick", "slow")
 
 
 def test_the_page_may_be_kept_open(machine, page):
@@ -135,7 +148,7 @@ def test_the_page_may_be_kept_open(machine, page):
     assert call(page, "POST", "/api/stop-all/stay", {})[1]["stopAll"] == {"kill": False, "quit": False}
     (folder("slow") / "done").touch()
     until(lambda: page.stopping_all() is None)
-    assert page.serving.is_alive() and not machine.status("slow").alive
+    assert page.serving.is_alive() and ended(machine, "slow")
     (folder("slow") / "done").unlink()
     assert call(page, "POST", "/api/loops/slow/start", {})[0] == 200
     until(lambda: machine.status("slow").state == "running")
