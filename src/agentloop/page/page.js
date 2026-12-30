@@ -92,6 +92,12 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
+// Text on one line, cut where its place ends, and whole when pointed at: what changes on the page
+// must not move the rest of it (item steady-page).
+function cut(text, attrs = {}) {
+  return h("span", { title: text, ...attrs, class: `cut ${attrs.class || ""}`.trim(), text });
+}
+
 const $ = (id) => document.getElementById(id);
 const copy = (value) => JSON.parse(JSON.stringify(value ?? null));
 
@@ -119,7 +125,7 @@ async function api(method, path, body) {
 let messageTimer = null;
 function say(text, error) {
   const el = $("message");
-  el.textContent = text;
+  $("message-text").textContent = text;
   el.classList.toggle("error", !!error);
   el.hidden = !text;
   clearTimeout(messageTimer);
@@ -205,6 +211,8 @@ function showView() {
   }
   for (const a of document.querySelectorAll(".top nav a")) a.classList.toggle("active", a.dataset.view === view);
   if (view === "machine") renderMachine();
+  // Nothing hidden can be measured, so what is cut is looked for again once it shows.
+  else fitMore();
 }
 
 // Reading what the server holds
@@ -364,37 +372,47 @@ async function stayOpen() {
   }
 }
 
-function drawStopAll() {
+// The one line under the loops, there also when it says nothing, so that the output under it stays in
+// place (item steady-page): that everything is stopping, or else which loops wait to come back.
+let standing = "";
+function drawStanding() {
   const now = state.stopAll;
-  const el = $("stopping-all");
   $("stop-all").disabled = !!now;
-  el.hidden = !now;
-  if (!now) return;
   const left = state.loops.filter((l) => l.status.alive).map((l) => l.name);
-  el.replaceChildren(
-    h("span", { text: (left.length ? `${now.kill ? "Killing" : "Stopping, once their items are done"}: ${left.join(", ")}.` : "Every loop has ended.") +
-      (now.quit ? " AgentLoop then closes." : "") }),
-    now.kill || !left.length ? null : h("button", { type: "button", class: "danger", onclick: () => {
+  const text = now ? stoppingText(now, left) : comingBackText();
+  // Drawn only when it says something else, so that its buttons keep the keyboard.
+  const drawn = JSON.stringify([text, now, left.length]);
+  if (drawn === standing) return;
+  standing = drawn;
+  moreOf.delete("standing");
+  $("standing").replaceChildren(...(!text ? [] : [
+    h("span", { class: "with-more" }, cut(text, { class: now ? "" : "note" }), moreButton("standing", "The whole of it", [{ text }])),
+    now && !now.kill && left.length ? h("button", { type: "button", class: "danger", onclick: () => {
       if (confirm("Kill the loops still running? Their changes are left uncommitted, and the next start carries them on.")) stopAll(true, now.quit);
-    } }, "Kill them now"),
-    now.quit ? h("button", { type: "button", onclick: stayOpen }, "Keep it open") : null);
+    } }, "Kill them now") : null,
+    now && now.quit ? h("button", { type: "button", onclick: stayOpen }, "Keep it open") : null,
+  ].filter(Boolean)));
+}
+
+function stoppingText(now, left) {
+  return (left.length ? `${now.kill ? "Killing" : "Stopping, once their items are done"}: ${left.join(", ")}.` : "Every loop has ended.") +
+    (now.quit ? " AgentLoop then closes." : "");
 }
 
 // The server is gone, as it was asked to be: said instead of an error at each look.
 function closed(error) {
   if (error instanceof ApiError || !state.stopAll || !state.stopAll.quit) return false;
   say("AgentLoop has closed, and no loop is running. Start it again with: agentloop serve --open", true);
-  $("stopping-all").hidden = true;
+  $("standing").replaceChildren();
+  standing = "";
   return true;
 }
 
-function drawComingBack() {
+function comingBackText() {
   const back = state.loops.filter((l) => !l.status.alive && l.status.comesBack);
-  const note = $("coming-back");
-  note.hidden = !back.length;
-  if (!back.length) return;
+  if (!back.length) return "";
   const names = back.map((l) => l.name).join(", ");
-  note.textContent = `${back.length === 1 ? `${names} is` : `${names} are`} waiting to come back: nobody stopped ${back.length === 1 ? "it" : "them"}, ` +
+  return `${back.length === 1 ? `${names} is` : `${names} are`} waiting to come back: nobody stopped ${back.length === 1 ? "it" : "them"}, ` +
     `and agentloop serve starts ${back.length === 1 ? "it" : "them"} again when it starts. ` +
     // One in another loop's way cannot be started here: its row says what to do.
     (back.every((l) => l.status.busy) ? `${back.length === 1 ? "Its row says" : "Their rows say"} what keeps ${back.length === 1 ? "it" : "them"} from starting now.`
@@ -761,8 +779,7 @@ function renderLoops() {
   const focused = body.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
   body.replaceChildren();
   $("no-loops").hidden = state.loops.length > 0;
-  drawComingBack();
-  drawStopAll();
+  drawStanding();
   drawSummary();
   let striped = false;
   const draw = (row, entry) => {
@@ -779,154 +796,58 @@ function renderLoops() {
     const loop = loopOf(entry.item);
     if (!loop) continue;
     const s = loop.status;
-    const item = s.item ? h("span", { title: s.title || "" }, `${s.kind || ""} ${s.item}`.trim(), s.title ? h("span", { class: "sub", text: s.title }) : null) : "";
-    const stateCell = [h("span", { class: "state" }, h("span", { class: `dot ${s.state}` }), s.state)];
-    if (s.until) stateCell.push(h("span", { class: "sub", text: s.state === "idle" ? `${s.watching ? "on any change, else " : ""}next look ${whenText(s.until)}` : `until ${whenText(s.until)}` }));
-    // Paused at its worker's own limit (item h87x): why, and the approval that lets it go on.
-    // An auto loop's limit is the worker it is on now's (item auto-worker-choice).
+    // An auto loop's limit and login are those of the worker it is on now (item auto-worker-choice).
     const onWorker = loop.worker === "auto" && s.worker ? s.worker : loop.worker;
-    if (s.state === "paused" && s.over && s.over.window === "overage") {
-      // Extra usage is never approved for a while (item 83ys): only the worker's setting allows it.
-      stateCell.push(h("span", { class: "sub", text: overText(s.over) }), checkUsageButton(onWorker, loop.name));
-    } else if (s.state === "paused" && s.over) {
-      stateCell.push(h("span", { class: "sub", text: overText(s.over) }),
-        h("button", { type: "button", class: "small", "aria-label": `Go on past the limit, ${loop.name}`,
-          title: `Lets every loop on ${onWorker} go on past its ${s.over.name} limit until the window resets`,
-          onclick: () => approveLimit(onWorker, s.over.window) }, "Go on past the limit"), " ",
-        checkUsageButton(onWorker, loop.name));
-    } else if (s.state === "paused" && s.held) {
-      // Its account refused by a usage limit, found so by any loop on it (item pause-group-claims-during-limit-wait).
-      stateCell.push(h("span", { class: "sub", text: `its account is ${s.held}; no item is taken until it is usable again` }));
-    } else if (s.state === "paused" && s.limit === "auto") {
-      stateCell.push(h("span", { class: "sub", text: "every worker it may pick is blocked; its output says why" }));
-    }
-    if (s.state === "failed" && s.error) stateCell.push(h("span", { class: "problem", text: s.error }));
-    // Started again by serve as it started, or not, and why (item autoloops-start).
-    if (s.restarted && s.restarted.error) {
-      stateCell.push(h("span", { class: "problem", title: s.restarted.why || "", text: `not started again at ${whenText(s.restarted.at)}: ${s.restarted.error}` }));
-    } else if (s.restarted) {
-      stateCell.push(h("span", { class: "sub", text: `started again at ${whenText(s.restarted.at)}: ${s.restarted.why}` }));
-    }
-    if (endedEmpty(s)) {
-      // Said apart from a loop that waits for work, which it could be taken for.
-      stateCell.push(h("span", { class: "sub", text: `not running, so not looking for work: its last run ended on an empty queue, before Auto was on. ${s.busy ? "It comes" : "Start it, or it comes"} back when serve starts` }));
-    } else if (!s.alive && s.comesBack) stateCell.push(h("span", { class: "sub", text: `comes back when serve starts: ${s.comesBack}` }));
-    if (s.busy) stateCell.push(h("span", { class: "sub", text: s.busy }));
-    const unrun = unrunBots(loop);
-    if (unrun.length) {
-      stateCell.push(h("span", { class: "chip warn",
-        title: `Mentioning accounts no running loop on this machine signs in as - a loop on another machine may run them:\n${unrun.map((o) => `${o.handle} (${(o.names || o.bots).join(", ")})`).join("\n")}`,
-        text: `${unrun.length === 1 ? "1 item" : unrun.length + " items"} for bots not run here` }));
-    }
-    // Items held until their voice messages are transcribed (item voice-loop): this loop does it
-    // before it takes an item, unless its transcription is off - then another loop must. That is
-    // nothing wrong: the items are only not free to take yet, so it is said plainly
-    // rather than as a warning (item voice-tweaks).
-    // A loop that only transcribes (item transcribe-only) takes no item: it is marked, and the
-    // items it holds for their voice messages are the ones it transcribes for the other loops.
-    // A running loop says so itself; one not running is marked by the setting it would start with.
-    const onlyTranscribes = s.alive ? !!s.transcribeOnly : !!(loop.effective || {}).transcribeOnly;
-    if (onlyTranscribes) {
-      stateCell.push(h("span", { class: "chip", title: "Only transcribes voice messages, for this project's other loops, and never takes an item into work", text: "transcribe only" }));
-    }
-    // A worker that takes only its account's items (item assigned-only): why its loop has nothing to do.
-    if (s.assignedOnly && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
-      stateCell.push(h("span", { class: "sub",
-        text: `no item assigned to its account${s.account ? `, ${s.account},` : ""} is free to take${s.unassigned ? `; ${s.unassigned} for no one left to other loops` : ""}` }));
-    }
-    // Items its workers' tag rules keep from it (item account-tag-rules), or the workers at a
-    // usage limit it waits for, as what is left is only for them.
-    if (s.state === "idle" && s.awaiting && s.awaiting.length) {
-      stateCell.push(h("span", { class: "sub", text: `what is left is only for ${s.awaiting.join(", ")}, by its tags, at a usage limit now` }));
-    } else if (s.tagged && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
-      stateCell.push(h("span", { class: "sub", title: "As workerTags in this loop's settings says",
-        text: `${s.tagged === 1 ? "1 item is" : `${s.tagged} items are`} kept from ${loop.worker === "auto" ? "every free worker" : "its worker"} by tags` }));
-    }
-    if (s.unheard) {
-      const off = s.transcribe === false;
-      stateCell.push(h("span", { class: "chip",
-        title: s.assignedOnly ? "Its worker takes only the items assigned to its account: another loop transcribes them"
-          : off ? "Set transcribe on this loop, or run one that has it, to have them transcribed"
-          : onlyTranscribes ? "This loop transcribes them, for the project's other loops to take" : "Transcribed before this loop takes its next item",
-        text: `${s.unheard === 1 ? "1 item waits for its voice messages" : s.unheard + " items wait for their voice messages"} to be transcribed${s.assignedOnly ? " by another loop" : off ? " - transcription is off on this loop" : ""}` }));
-    }
-    // Files changed before a session and again by it, left uncommitted (item leftfiles): named
-    // here, and once one has been left too long the loop takes no item until they are committed
-    // or stashed.
-    if (s.leftFiles && s.leftFiles.length) {
-      const names = s.leftFiles.map((f) => `${f.repo}/${f.path} (${f.sessions === 1 ? "1 session" : `${f.sessions} sessions`}, since ${whenText(f.since)})`);
-      if (s.state === "held" && s.heldFor === "left") {
-        stateCell.push(h("span", { class: "problem", text: `takes no item until these are committed or stashed: ${names.join(", ")}` }));
-      } else {
-        stateCell.push(h("span", { class: "problem",
-          title: "Changed before a session and again by it, so in no commit: commit them, or stash them",
-          text: `left uncommitted, changed before a session and again: ${names.join(", ")}` }));
-      }
-    }
-    if (s.pushProblem) stateCell.push(h("span", { class: "problem", text: `waiting to push or pull: ${s.pushProblem}` }));
-    if (s.voiceProblem) stateCell.push(h("span", { class: "problem", text: `voice message not transcribed: ${s.voiceProblem}` }));
-    if (s.quickAddProblem) stateCell.push(h("span", { class: "problem", text: `quick-add request not filed: ${s.quickAddProblem}` }));
-    // The project's setup script (item project-setup): a failed run with the end of its output,
-    // and one still to run said, for no session runs until it has succeeded.
-    const setupState = (loop.setup || {}).state;
-    if (setupState === "failed") {
-      stateCell.push(h("details", { class: "setup-failed" },
-        h("summary", { class: "problem", text: `setup failed: ${loop.setup.file}` }),
-        h("pre", { class: "mono", text: (loop.setup.tail || []).slice(-15).join("\n") })));
-    } else if (setupState === "due" && !s.alive) {
-      stateCell.push(h("span", { class: "sub", text: `sets up with ${loop.setup.file} at its next start` }));
-    }
-    if (!s.alive && loop.missing && loop.missing.length) {
-      stateCell.push(h("span", { class: "problem", text: `${loop.missing.length === 1 ? "one thing" : loop.missing.length + " things"} to set before it starts` }));
-    }
     const worker = workerOf(onWorker);
-    const login = worker && worker.login.state !== "in" ? h("span", { class: "problem", text: worker.login.line }) : null;
-    // What a held loop waits for: room on a drive, or the tracker (item held-items).
-    if (s.state === "held" && s.heldWhy) stateCell.push(h("span", { class: "problem", text: s.heldWhy }));
-    // The account it runs on has to be signed in to again (item signed-out): how, for a terminal.
-    if (s.state === "held" && s.heldDo) stateCell.push(h("pre", { class: "mono", text: s.heldDo }));
-    if (s.alive && s.loginWarning) stateCell.push(h("span", { class: "problem", text: `${onWorker}: ${s.loginWarning}` }));
-    // A session cut off: its item stays the loop's, which goes on with it at its next start - by a
-    // new session, where one was asked for (item start-afresh) - until it is given back in the menu.
-    if (!s.alive && s.cutOff) {
-      stateCell.push(h("span", { class: "sub", title: "No other loop takes it. The menu beside Start hands it over, or discards its work",
-        text: `${s.cutOff.item} is unfinished and still this loop's${s.cutOff.since ? `, halted ${whenText(s.cutOff.since)}` : ""}${s.cutOff.fresh ? "; next start: a new session on it" : ""}` }));
-    }
+    const setupState = (loop.setup || {}).state;
+    const lines = stateLines(loop, onWorker);
+    const moreKey = `loop:${loop.name}`;
+    if (!lines.length) moreOf.delete(moreKey);
     const canStart = !s.alive && !s.busy;
+    // Every cell is two lines at most, each cut where the column ends, whatever the loop does.
+    const cell = (label, ...content) => h("td", { "data-label": label }, h("div", { class: "cell" }, content.flat()));
+    const tracker = trackerText(loop.tracker);
+    const nameAt = tracker.lastIndexOf("/") + 1;
+    const cost = costText(s);
     const row = h("tr", { class: striped ? "striped" : null },
-      h("td", { "data-label": "loop" }, dragHandle(entry.key), h("strong", { text: loop.name }), loop.like ? h("span", { class: "sub", text: `copy of ${loop.like}` }) : null),
-      h("td", { "data-label": "project" }, loop.project,
-        // A loop that reaches its tracker on a server of its own, not its worker's (item loop-from-url).
-        loop.server ? h("span", { class: "chip", title: "Its tracker is on this server, reached with the loop's own key file, not its worker's", text: loop.server }) : null,
+      cell("loop", h("div", { class: "loop-name" }, dragHandle(entry.key), h("strong", { class: "cut", title: loop.name, text: loop.name })),
+        loop.like ? cut(`copy of ${loop.like}`, { class: "sub" }) : null),
+      cell("project", cut(loop.project), h("div", { class: "chips" },
         // A changed definition: waiting to be accepted, or used at once and not yet dismissed
         // (item doc-change).
         loop.definitionChange ? h("button", {
           type: "button", class: `chip link${loop.definitionChange.pending ? " warn" : ""}`,
           title: loop.definitionChange.pending ? "The definition changed; no session runs until the change is accepted" : "The definition changed, and the loop goes on with it",
           onclick: () => showDefinitionChange(loop.name),
-        }, loop.definitionChange.pending ? "definition changed: accept?" : "definition changed") : null),
-      h("td", { "data-label": "tracker", class: "mono", text: trackerText(loop.tracker) }),
-      h("td", { "data-label": "state" }, stateCell),
-      h("td", { "data-label": "item at work" }, item),
-      h("td", { "data-label": "cost", text: costText(s),
-        title: s.unpriced ? "Tokens of models the worker's prices do not name: Codex says what a session used, not what it cost" : null }),
-      h("td", { "data-label": "worker" }, loop.worker === "auto"
-        ? h("span", { title: "Picks a Claude worker before each item it takes afresh, by the usage each has left and the other loops at work" },
-          s.alive && s.worker ? `auto → ${s.worker}` : "auto")
-        : loop.worker, login),
-      arrangeOn ? h("td", { class: "actions" }, arrangeButtons(entry)) : h("td", { class: "actions" },
+        }, loop.definitionChange.pending ? "changed: accept?" : "changed") : null,
+        // A loop that reaches its tracker on a server of its own, not its worker's (item loop-from-url).
+        loop.server ? h("span", { class: "chip cut", title: `Its tracker is on this server, reached with the loop's own key file, not its worker's: ${loop.server}`, text: loop.server }) : null)),
+      // The document's name is what tells one tracker from another: its folder is cut first.
+      cell("tracker", h("span", { class: "tracker mono", title: loop.server ? `${tracker}, on ${loop.server}` : tracker }, h("span", { class: "cut", text: tracker.slice(0, nameAt) }), h("span", { class: "cut", text: tracker.slice(nameAt) }))),
+      cell("state",
+        h("div", { class: "state" }, h("span", {}, h("span", { class: `dot ${s.state}` }), s.state), stateButtons(loop, onWorker)),
+        h("div", { class: "with-more" }, lines.length ? [h("span", { class: `cut ${lines[0].class || "sub"}`, title: lines[0].title || lines[0].text, text: lines[0].text }),
+          moreButton(moreKey, `All that is said of ${loop.name}`, lines, lines.length - 1)] : null)),
+      cell("item at work", s.item ? [cut(`${s.kind || ""} ${s.item}`.trim()), s.title ? cut(s.title, { class: "sub" }) : null] : null),
+      cell("cost", cut(cost, s.unpriced ? { title: `${cost}\nTokens of models the worker's prices do not name: Codex says what a session used, not what it cost` } : {})),
+      cell("worker", loop.worker === "auto"
+        ? cut(s.alive && s.worker ? `auto → ${s.worker}` : "auto",
+          { title: `${s.alive && s.worker ? `On ${s.worker} now. ` : ""}Picks a Claude worker before each item it takes afresh, by the usage each has left and the other loops at work` })
+        : cut(loop.worker), worker && worker.login.state !== "in" ? cut(worker.login.line, { class: "problem" }) : null),
+      arrangeOn ? h("td", { class: "actions" }, arrangeButtons(entry)) : h("td", { class: "actions" }, h("div", { class: "slots" },
+        // Each button has a slot of its own, empty while it is not there.
+        setupState && setupState !== "none" && setupState !== "off" ? h("button", {
+          type: "button", class: "small setup", "aria-label": `${setupState === "due" ? "Run" : "Rerun"} setup of ${loop.name}`, disabled: setupState === "due" && s.alive,
+          title: setupTitle(loop.setup, s.alive), onclick: () => rerunSetup(loop.name),
+        }, setupState === "due" ? "Run setup" : "Rerun setup") : h("span", { class: "setup" }),
         startStop(loop, canStart),
         h("button", { type: "button", class: "small toggle", "aria-pressed": String(!!loop.effective.autoStart), "aria-label": `Auto-start ${loop.name}`, title: "On: wait for work when the queue is empty, looking every so often, rather than end", onclick: () => toggleAuto(loop.name, canStart) }, "Auto"),
         h("button", { type: "button", class: "small", "aria-label": `Output of ${loop.name}`, onclick: () => openPane(loop.name, true) }, "Output"),
-        setupState && setupState !== "none" && setupState !== "off" ? h("button", {
-          type: "button", class: "small", "aria-label": `${setupState === "due" ? "Run" : "Rerun"} setup of ${loop.name}`, disabled: setupState === "due" && s.alive,
-          title: setupTitle(loop.setup, s.alive), onclick: () => rerunSetup(loop.name),
-        }, setupState === "due" ? "Run setup" : "Rerun setup") : null,
         h("button", { type: "button", class: "small", "aria-label": `Edit ${loop.name}`, onclick: () => editLoop(loop.name) }, "Edit"),
         // A copy of a copy is a copy of its original: one level only.
         h("button", { type: "button", class: "small", "aria-label": `Copy ${loop.name}`, title: "A second loop on this project, in clones of its own", onclick: () => editLoop(null, null, loop.like || loop.name) }, "Copy"),
         h("button", { type: "button", class: "small danger", "aria-label": `Delete ${loop.name}`, disabled: s.alive, title: s.alive ? "Stop it first" : "", onclick: () => deleteLoop(loop.name) }, "Delete"),
-      ),
+      )),
     );
     draw(row, entry);
     striped = !striped;
@@ -936,8 +857,206 @@ function renderLoops() {
     if (button) button.focus({ preventScroll: true });
   }
   followMenu();
+  fitMore();
 }
 
+// What there is to say of a loop beside its state, the most pressing first: what is wrong or for a
+// person to do, then why it is not at work, then the rest. Its row shows the first, and all of them
+// open from it, so that a row is as high whatever its loop has to say (item steady-page).
+const WRONG = 0;
+const WAITS = 1;
+const ALSO = 2;
+
+function stateLines(loop, onWorker) {
+  const s = loop.status;
+  const lines = [];
+  const add = (rank, text, more = {}) => lines.push({ rank, text, class: rank === WRONG ? "problem" : "sub", ...more });
+  // Paused at its worker's own limit (item h87x): why; `stateButtons` has the approval that lets it go on.
+  if (s.state === "paused" && s.over) {
+    add(WAITS, overText(s.over));
+  } else if (s.state === "paused" && s.held) {
+    // Its account refused by a usage limit, found so by any loop on it (item pause-group-claims-during-limit-wait).
+    add(WAITS, `its account is ${s.held}; no item is taken until it is usable again`);
+  } else if (s.state === "paused" && s.limit === "auto") {
+    add(WAITS, "every worker it may pick is blocked; its output says why");
+  }
+  if (s.until) add(WAITS, s.state === "idle" ? `${s.watching ? "on any change, else " : ""}next look ${whenText(s.until)}` : `until ${whenText(s.until)}`);
+  if (s.state === "failed" && s.error) add(WRONG, s.error);
+  // What a held loop waits for: room on a drive, or the tracker (item held-items).
+  if (s.state === "held" && s.heldWhy) add(WRONG, s.heldWhy);
+  // The account it runs on has to be signed in to again (item signed-out): how, for a terminal.
+  if (s.state === "held" && s.heldDo) add(WRONG, s.heldDo, { pre: true });
+  // Started again by serve as it started, or not, and why (item autoloops-start).
+  if (s.restarted && s.restarted.error) {
+    add(WRONG, `not started again at ${whenText(s.restarted.at)}: ${s.restarted.error}`, { title: s.restarted.why });
+  } else if (s.restarted) {
+    add(ALSO, `started again at ${whenText(s.restarted.at)}: ${s.restarted.why}`);
+  }
+  if (endedEmpty(s)) {
+    // Said apart from a loop that waits for work, which it could be taken for.
+    add(WAITS, `not running, so not looking for work: its last run ended on an empty queue, before Auto was on. ${s.busy ? "It comes" : "Start it, or it comes"} back when serve starts`);
+  } else if (!s.alive && s.comesBack) add(WAITS, `comes back when serve starts: ${s.comesBack}`);
+  if (s.busy) add(WAITS, s.busy);
+  const unrun = unrunBots(loop);
+  if (unrun.length) {
+    add(ALSO, `${unrun.length === 1 ? "1 item" : unrun.length + " items"} for bots not run here`, { class: "chip warn",
+      title: `Mentioning accounts no running loop on this machine signs in as - a loop on another machine may run them:\n${unrun.map((o) => `${o.handle} (${(o.names || o.bots).join(", ")})`).join("\n")}` });
+  }
+  // Items held until their voice messages are transcribed (item voice-loop): this loop does it
+  // before it takes an item, unless its transcription is off - then another loop must. That is
+  // nothing wrong: the items are only not free to take yet, so it is said plainly
+  // rather than as a warning (item voice-tweaks).
+  // A loop that only transcribes (item transcribe-only) takes no item: it is marked, and the
+  // items it holds for their voice messages are the ones it transcribes for the other loops.
+  // A running loop says so itself; one not running is marked by the setting it would start with.
+  const onlyTranscribes = s.alive ? !!s.transcribeOnly : !!(loop.effective || {}).transcribeOnly;
+  if (onlyTranscribes) {
+    add(ALSO, "transcribe only", { class: "chip", title: "Only transcribes voice messages, for this project's other loops, and never takes an item into work" });
+  }
+  // A worker that takes only its account's items (item assigned-only): why its loop has nothing to do.
+  if (s.assignedOnly && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
+    add(WAITS, `no item assigned to its account${s.account ? `, ${s.account},` : ""} is free to take${s.unassigned ? `; ${s.unassigned} for no one left to other loops` : ""}`);
+  }
+  // Items its workers' tag rules keep from it (item account-tag-rules), or the workers at a
+  // usage limit it waits for, as what is left is only for them.
+  if (s.state === "idle" && s.awaiting && s.awaiting.length) {
+    add(WAITS, `what is left is only for ${s.awaiting.join(", ")}, by its tags, at a usage limit now`);
+  } else if (s.tagged && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
+    add(WAITS, `${s.tagged === 1 ? "1 item is" : `${s.tagged} items are`} kept from ${loop.worker === "auto" ? "every free worker" : "its worker"} by tags`,
+      { title: "As workerTags in this loop's settings says" });
+  }
+  if (s.unheard) {
+    const off = s.transcribe === false;
+    add(ALSO, `${s.unheard === 1 ? "1 item waits for its voice messages" : s.unheard + " items wait for their voice messages"} to be transcribed${s.assignedOnly ? " by another loop" : off ? " - transcription is off on this loop" : ""}`,
+      { class: "chip", title: s.assignedOnly ? "Its worker takes only the items assigned to its account: another loop transcribes them"
+        : off ? "Set transcribe on this loop, or run one that has it, to have them transcribed"
+        : onlyTranscribes ? "This loop transcribes them, for the project's other loops to take" : "Transcribed before this loop takes its next item" });
+  }
+  // Files changed before a session and again by it, left uncommitted (item leftfiles): named
+  // here, and once one has been left too long the loop takes no item until they are committed
+  // or stashed.
+  if (s.leftFiles && s.leftFiles.length) {
+    const names = s.leftFiles.map((f) => `${f.repo}/${f.path} (${f.sessions === 1 ? "1 session" : `${f.sessions} sessions`}, since ${whenText(f.since)})`);
+    if (s.state === "held" && s.heldFor === "left") {
+      add(WRONG, `takes no item until these are committed or stashed: ${names.join(", ")}`);
+    } else {
+      add(WRONG, `left uncommitted, changed before a session and again: ${names.join(", ")}`,
+        { title: "Changed before a session and again by it, so in no commit: commit them, or stash them" });
+    }
+  }
+  if (s.pushProblem) add(WRONG, `waiting to push or pull: ${s.pushProblem}`);
+  if (s.voiceProblem) add(WRONG, `voice message not transcribed: ${s.voiceProblem}`);
+  if (s.quickAddProblem) add(WRONG, `quick-add request not filed: ${s.quickAddProblem}`);
+  // The project's setup script (item project-setup): a failed run with the end of its output,
+  // and one still to run said, for no session runs until it has succeeded.
+  const setupState = (loop.setup || {}).state;
+  if (setupState === "failed") {
+    add(WRONG, `setup failed: ${loop.setup.file}`);
+    if ((loop.setup.tail || []).length) add(WRONG, loop.setup.tail.slice(-15).join("\n"), { pre: true });
+  } else if (setupState === "due" && !s.alive) {
+    add(ALSO, `sets up with ${loop.setup.file} at its next start`);
+  }
+  if (!s.alive && loop.missing && loop.missing.length) {
+    add(WRONG, `${loop.missing.length === 1 ? "one thing" : loop.missing.length + " things"} to set before it starts`);
+  }
+  if (s.alive && s.loginWarning) add(WRONG, `${onWorker}: ${s.loginWarning}`);
+  // A session cut off: its item stays the loop's, which goes on with it at its next start - by a
+  // new session, where one was asked for (item start-afresh) - until it is given back in the menu.
+  if (!s.alive && s.cutOff) {
+    add(WAITS, `${s.cutOff.item} is unfinished and still this loop's${s.cutOff.since ? `, halted ${whenText(s.cutOff.since)}` : ""}${s.cutOff.fresh ? "; next start: a new session on it" : ""}`,
+      { title: "No other loop takes it. The menu beside Start hands it over, or discards its work" });
+  }
+  return lines.sort((a, b) => a.rank - b.rank);
+}
+
+// What can be done about a loop paused at its worker's limit, beside its state and never cut. Extra
+// usage is never approved for a while (item 83ys): only the worker's setting allows it.
+function stateButtons(loop, onWorker) {
+  const s = loop.status;
+  if (s.state !== "paused" || !s.over) return [];
+  return [
+    s.over.window === "overage" ? null : h("button", { type: "button", class: "small", "aria-label": `Go on past the limit, ${loop.name}`,
+      title: `Go on past the limit: lets every loop on ${onWorker} go on past its ${s.over.name} limit until the window resets`,
+      onclick: () => approveLimit(onWorker, s.over.window) }, "Go on"),
+    checkUsageButton(onWorker, loop.name),
+  ];
+}
+
+// The popover of what a line had no room for (item steady-page): one of the page, as the loops' menu
+// is, since what it opens from is drawn anew under it. `moreOf` holds what each line would open, by
+// the key its button carries, and `openMore` the key it is open for and what it was drawn from.
+const moreOf = new Map();
+let openMore = null;
+
+// The button at the end of a line that is cut: always in its place, and seen when there is more to
+// read than the line shows (`fitMore`). `others` is how many lines it opens beside the one shown.
+function moreButton(key, label, lines, others = 0) {
+  moreOf.set(key, lines);
+  return h("button", { type: "button", class: "more", "data-more": key, "data-others": String(others), "aria-label": label,
+    "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => toggleMore(key) }, others ? `+${others} more` : "more");
+}
+
+function moreButtonOf(key) {
+  return [...document.querySelectorAll("[data-more]")].find((b) => b.dataset.more === key) || null;
+}
+
+// Shows the buttons of the lines that are cut at this width, and keeps the open popover by its own.
+function fitMore() {
+  const buttons = [...document.querySelectorAll("[data-more]")];
+  // All are measured before any is changed, or each would have the page laid out again.
+  const needed = buttons.map((b) => {
+    const text = b.parentElement.querySelector(".cut");
+    return Number(b.dataset.others) > 0 || text.scrollWidth > text.clientWidth;
+  });
+  buttons.forEach((b, i) => { b.style.visibility = needed[i] ? "" : "hidden"; });
+  if (!openMore) return;
+  const button = moreButtonOf(openMore.key);
+  const lines = moreOf.get(openMore.key);
+  if (!button || !lines || button.style.visibility) {
+    closeMore(true);
+    return;
+  }
+  // Drawn again only when it says something else: a command being selected in it stays so.
+  if (JSON.stringify(lines) !== openMore.drawn) drawMore(lines);
+  placeMore();
+}
+
+function toggleMore(key) {
+  if (openMore && openMore.key === key) {
+    closeMore(true);
+    return;
+  }
+  closeMenu(false);
+  closeMore(false);
+  openMore = { key, drawn: "" };
+  drawMore(moreOf.get(key));
+  $("more").setAttribute("aria-label", moreButtonOf(key).getAttribute("aria-label"));
+  $("more").showPopover();
+  placeMore();
+  $("more").focus({ preventScroll: true });
+}
+
+function drawMore(lines) {
+  openMore.drawn = JSON.stringify(lines);
+  $("more").replaceChildren(...lines.map((line) => line.pre ? h("pre", { class: "mono", text: line.text })
+    : h("p", { class: line.class && !line.class.startsWith("chip") ? line.class : null }, h("span", { class: line.class && line.class.startsWith("chip") ? line.class : null, text: line.text }),
+      line.title ? h("span", { class: "sub", text: line.title }) : null)));
+}
+
+function placeMore() {
+  const button = openMore && moreButtonOf(openMore.key);
+  if (button) placeBy($("more"), button);
+}
+
+function closeMore(refocus) {
+  if (!openMore) return;
+  const button = moreButtonOf(openMore.key);
+  openMore = null;
+  $("more").hidePopover();
+  if (!button) return;
+  button.setAttribute("aria-expanded", "false");
+  if (refocus) button.focus({ preventScroll: true });
+}
 // Start and Stop (item start-afresh): never both usable, so one button in one place, with a chevron
 // beside it for its variants - Kill among Stop's, and among Start's, when a session was cut off,
 // whether to carry it on or begin a new one.
@@ -958,7 +1077,8 @@ function startStop(loop, canStart) {
       title: "Stop once the item at work is done", onclick: settled(() => stopLoop(loop.name)) }, "Stop")
     : h("button", { type: "button", class: look, "aria-label": `Start ${loop.name}`, disabled: !canStart,
       title: s.cutOff ? startTitle(loop) : null, onclick: settled(() => startLoop(loop.name)) }, "Start");
-  if (!s.alive && !s.cutOff) return main;
+  // The chevron's room is kept when there is none, so that Start and Stop are one width in one place.
+  if (!s.alive && !s.cutOff) return h("span", { class: "split" }, main);
   return h("span", { class: "split" }, main,
     h("button", { type: "button", class: `${look} chevron`, "data-menu": loop.name, "aria-label": `Ways to ${s.alive ? "stop" : "start"} ${loop.name}`,
       "aria-haspopup": "menu", "aria-expanded": "false", disabled: !s.alive && !canStart, onclick: settled(() => toggleMenu(loop.name)) }));
@@ -1017,6 +1137,7 @@ function toggleMenu(name) {
   }
   const loop = loopOf(name);
   if (!loop) return;
+  closeMore(false);
   openMenu = { name, key: menuKey(loop) };
   drawMenu(loop);
   $("loop-menu").showPopover();
@@ -1042,13 +1163,15 @@ function focusItem(index) {
   items[(index + items.length) % items.length].focus({ preventScroll: true });
 }
 
-// Under its chevron, or over it where there is no room below, and within the window.
 function placeMenu() {
   const chevron = openMenu && chevronOf(openMenu.name);
-  if (!chevron) return;
-  chevron.setAttribute("aria-expanded", "true");
-  const menu = $("loop-menu");
-  const at = chevron.getBoundingClientRect();
+  if (chevron) placeBy($("loop-menu"), chevron);
+}
+
+// Under the button it opens from, or over it where there is no room below, and within the window.
+function placeBy(menu, button) {
+  button.setAttribute("aria-expanded", "true");
+  const at = button.getBoundingClientRect();
   const width = document.documentElement.clientWidth;
   const below = at.bottom + 4;
   const top = below + menu.offsetHeight > window.innerHeight - 8 ? at.top - 4 - menu.offsetHeight : below;
@@ -1192,16 +1315,19 @@ function limitsText(worker) {
 // Check usage now (item zxwv): a paused worker's last report is a session's, and no session runs
 // while it is paused, so a reset done on the account is seen only when it is asked again.
 function checkUsageButton(worker, loopName) {
-  const button = h("button", { type: "button", class: "small",
+  // Shorter in a loop's row, which has less room; its title and its label say the whole.
+  const text = loopName ? "Check usage" : "Check usage now";
+  const button = h("button", { type: "button", class: "small check-usage",
     "aria-label": loopName ? `Check usage now, ${loopName}` : `Check usage now, ${worker}`,
     title: engineOf(((state.settings || {}).workers || []).find((w) => w.name === worker) || {}) === "codex"
       ? `Asks ${worker}'s account for its usage now, with no model call`
       : `Asks ${worker}'s account for its usage now, with one short reply; billed past the plan if it is still on extra usage`,
-    onclick: () => checkUsage(worker, button) }, "Check usage now");
+    onclick: () => checkUsage(worker, button) }, text);
   return button;
 }
 
 async function checkUsage(worker, button) {
+  const text = button.textContent;
   button.disabled = true;
   button.textContent = "Checking…";
   try {
@@ -1213,7 +1339,7 @@ async function checkUsage(worker, button) {
     failed(error);
   } finally {
     button.disabled = false;
-    button.textContent = "Check usage now";
+    button.textContent = text;
   }
 }
 
@@ -1433,7 +1559,7 @@ class Pane {
     this.count = 0;
     this.dot = h("span", { class: "dot" });
     this.tab = h("button", { type: "button", class: "tab", role: "tab", onclick: () => activate(name) }, this.dot, name);
-    this.usage = h("span", { class: "usage" });
+    this.usage = h("span", { class: "usage cut" });
     this.lines = h("pre", { class: "lines", tabindex: "0" });
     this.jump = h("button", { type: "button", class: "small jump", hidden: true, onclick: () => this.toEnd() }, "↓ to the end");
     this.el = h("section", { class: "pane", "aria-label": `${name}'s output` },
@@ -1474,20 +1600,26 @@ class Pane {
   clear() {
     this.lines.replaceChildren();
     this.count = 0;
-    this.usage.textContent = "";
+    this.sayUsage("");
+  }
+
+  // On one line, and whole when pointed at: a longer one would move the output (item steady-page).
+  sayUsage(text) {
+    this.usage.textContent = text;
+    this.usage.title = text;
   }
 
   setStatus(status) {
     for (const dot of [this.dot, this.headDot]) dot.className = `dot ${status.state}`;
     if (status.usageResets) this.resets = status.usageResets;
-    if (status.usage) this.usage.textContent = localResets(status.usage, this.resets);
+    if (status.usage) this.sayUsage(localResets(status.usage, this.resets));
   }
 
   add(text) {
     const fragment = document.createDocumentFragment();
     for (const line of text.split("\n")) {
       const row = drawLine(line);
-      if (row.usage) this.usage.textContent = localResets(row.usage, this.resets);
+      if (row.usage) this.sayUsage(localResets(row.usage, this.resets));
       fragment.append(row.el);
       this.count++;
     }
@@ -2510,14 +2642,34 @@ async function readUsage() {
   for (const [name, usage] of Object.entries(data.workers)) {
     const said = workerOf(name);
     if (said) said.usage = usage;
-    for (const el of document.querySelectorAll("#workers .usage")) {
-      if (el.dataset.worker === name) el.textContent = usageText(usage);
-    }
     const worker = (state.settings.workers || []).find((w) => w.name === name);
-    for (const el of document.querySelectorAll("#workers .limits")) {
-      if (el.dataset.worker === name && worker) el.replaceWith(limitCard(worker, usage));
+    for (const el of document.querySelectorAll("#workers [data-drawn]")) {
+      if (el.dataset.worker !== name || !worker) continue;
+      // Put in only when it says something else, so that its button keeps the keyboard.
+      const drawn = el.classList.contains("usage") ? usageLine(worker, usage) : limitCard(worker, usage);
+      if (drawn.dataset.drawn !== el.dataset.drawn) el.replaceWith(drawn);
     }
   }
+  fitMore();
+}
+
+// The lines of a worker's card that come or change after it is drawn: each has its one line from the
+// start, cut where the card ends, so that the cards stay in place (item steady-page).
+function loginLine(worker, said) {
+  const engine = engineOf(worker);
+  if (!said) return h("div", { class: "with-more" }, h("span", { class: "problem cut", text: `asking ${engine}...` }));
+  const { state: signed, line, trouble } = said.login;
+  const lines = [{ text: line, class: signed === "in" ? "" : "problem" }];
+  if (trouble) lines.push({ text: trouble, class: "problem" });
+  if ((signed !== "in" || trouble) && said.loginCommand) lines.push({ text: said.loginCommand, pre: true });
+  return h("div", { class: "with-more" }, cut(trouble ? `${line} - ${trouble}` : line, { class: lines.length > 1 || signed !== "in" ? "problem" : "" }),
+    moreButton(`login:${worker.name}`, `All that is said of ${worker.name}'s login`, lines, lines.length - 1));
+}
+
+function usageLine(worker, usage) {
+  const text = usageText(usage);
+  return h("div", { class: "usage with-more", "data-worker": worker.name, "data-drawn": text },
+    cut(text, { class: "c-darkcyan mono" }), moreButton(`usage:${worker.name}`, `The whole of ${worker.name}'s usage`, [{ text }]));
 }
 
 function drawWorkers() {
@@ -2533,19 +2685,15 @@ function drawWorkers() {
     const overseer = worker.overseer || {};
     const stranded = loops.filter((l) => (l.worker || (original(l) || {}).worker) === worker.name && !ownServer(l, original(l))).map((l) => l.name);
     const engine = engineOf(worker);
-    const login = said ? said.login.line : `asking ${engine}...`;
     box.append(h("div", { class: "card" },
       h("div", { class: "head" },
         h("span", {}, h("strong", { text: worker.name }), h("span", { class: "chip", text: PROGRAMS[engine].label })),
         h("span", {}, said && said.default ? h("span", { class: "sub", text: "the default for a new loop" }) :
           h("button", { type: "button", class: "small", onclick: () => setDefault(worker.name) }, "Make it the default"),
           " ", h("button", { type: "button", class: "small", onclick: () => editWorker(worker.name) }, "Edit"))),
-      h("div", { class: "mono", text: folderText(engine, worker[engine]) }),
-      said && said.signIn ? h("div", { class: "sub", text: said.signIn }) : null,
-      h("div", {}, h("span", { class: said && said.login.state === "in" ? "" : "problem", text: login })),
-      said && said.login.trouble ? h("div", { class: "problem", text: said.login.trouble }) : null,
-      said && (said.login.state !== "in" || said.login.trouble) && said.loginCommand ? h("pre", { class: "mono", text: said.loginCommand }) : null,
-      h("div", { class: "usage c-darkcyan mono", "data-worker": worker.name, text: usageText(said && said.usage) }),
+      h("div", { class: "folder" }, cut(folderText(engine, worker[engine]), { class: "mono" }), said && said.signIn ? cut(said.signIn, { class: "sub" }) : null),
+      loginLine(worker, said),
+      usageLine(worker, said && said.usage),
       limitCard(worker, said && said.usage),
       routesText(worker) ? h("div", { class: "sub" }, "its own routes: ", h("span", { class: "mono", text: routesText(worker) })) : null,
       worker.manager ? h("div", { class: "sub" }, "manager ", h("span", { class: "mono", text: worker.manager }), ": its loops take their items first") : null,
@@ -2555,14 +2703,14 @@ function drawWorkers() {
         : stranded.length ? h("div", { class: "problem", text: `no server: ${stranded.join(", ")} ${stranded.length === 1 ? "reaches its tracker" : "reach their trackers"} through this worker, and cannot run` })
         : h("div", { class: "sub", text: "no server of its own: each of its loops names one, as a loop added from a tracker's whole address does" })));
   }
-  if (accounts && accounts.found.length) {
-    found.append(h("p", { class: "note", text: "Accounts on this machine that no worker names yet:" }));
-    for (const f of accounts.found) {
-      found.append(h("div", { class: "card" }, h("div", { class: "head" },
-        h("span", {}, h("span", { class: "mono", text: folderText(f.engine, f[f.engine]) }), h("span", { class: "chip", text: PROGRAMS[f.engine].label })),
-        h("button", { type: "button", class: "small", onclick: () => addWorker(f.engine, f[f.engine], f.name) }, `Add as ${f.name}`))));
-    }
-  }
+  // One line, whether it is still looking or has found any: the form and the settings are under it.
+  const others = accounts ? accounts.found : [];
+  found.append(h("span", { class: "note", text: !accounts ? "Looking for accounts on this machine that no worker names yet..."
+    : others.length ? "Accounts on this machine that no worker names yet:" : "Every account found on this machine has a worker." }),
+    ...others.map((f) => h("span", { class: "found-account" },
+      h("span", { class: "mono", text: folderText(f.engine, f[f.engine]) }), h("span", { class: "chip", text: PROGRAMS[f.engine].label }),
+      h("button", { type: "button", class: "small", onclick: () => addWorker(f.engine, f[f.engine], f.name) }, `Add as ${f.name}`))));
+  fitMore();
 }
 
 // A worker's own routes, each with what it sets of one.
@@ -2575,20 +2723,20 @@ function routesText(worker) {
 // A worker's own limits on its card: what they are, the one it is past, and the button that lets its
 // loops go on past it.
 function limitCard(worker, usage) {
-  const box = h("div", { class: "sub limits", "data-worker": worker.name }, limitsText(worker));
-  if (usage && usage.over) {
-    box.append(h("div", {}, h("span", { class: "problem", text: `past it: ${overText(usage.over)}` }),
-      " ",
-      usage.over.window === "overage" ? null :
-        h("button", { type: "button", class: "small", onclick: () => approveLimit(worker.name, usage.over.window) }, "Go on past the limit"),
-      usage.over.window === "overage" ? null : " ",
-      checkUsageButton(worker.name)));
-  }
+  const over = usage && usage.over;
+  const lines = [];
+  if (over) lines.push({ text: `past it: ${overText(over)}`, class: "problem" });
   for (const [key, until] of Object.entries((usage && usage.approved) || {})) {
     if (key === "overage") continue;
-    box.append(h("div", { text: `going on past its ${key === "overage" ? "extra usage" : (LIMIT_WINDOWS.find(([k]) => k === key) || [key, key])[1]} limit, approved, until ${new Date(until * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` }));
+    lines.push({ text: `going on past its ${(LIMIT_WINDOWS.find(([k]) => k === key) || [key, key])[1]} limit, approved, until ${new Date(until * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` });
   }
-  return box;
+  lines.push({ text: limitsText(worker) });
+  const text = lines.map((l) => l.text).join("; ");
+  return h("div", { class: "limits", "data-worker": worker.name, "data-drawn": JSON.stringify([text, over && over.window]) },
+    h("div", { class: "with-more" }, h("span", { class: "sub cut", title: text }, over ? [h("span", { class: "past", text: lines[0].text }), `; ${lines.slice(1).map((l) => l.text).join("; ")}`] : text),
+      moreButton(`limits:${worker.name}`, `The whole of ${worker.name}'s limits`, lines)),
+    over && over.window !== "overage" ? h("button", { type: "button", class: "small", onclick: () => approveLimit(worker.name, over.window) }, "Go on past the limit") : null,
+    over ? checkUsageButton(worker.name) : null);
 }
 
 async function addWorker(engine, folder, name) {
@@ -2858,6 +3006,10 @@ window.addEventListener("hashchange", showView);
 
 // The loops' menu: closed by a press outside it, by Escape and by Tab, and moved along by the arrows.
 document.addEventListener("pointerdown", (event) => {
+  if (openMore && !$("more").contains(event.target)) {
+    const button = event.target instanceof Element && event.target.closest("[data-more]");
+    if (!button || button.dataset.more !== openMore.key) closeMore(false);
+  }
   if (!openMenu || $("loop-menu").contains(event.target)) return;
   // A press on its own chevron closes it by the click.
   const chevron = event.target instanceof Element && event.target.closest("[data-menu]");
@@ -2872,9 +3024,25 @@ $("loop-menu").addEventListener("keydown", (event) => {
   else return;
   event.preventDefault();
 });
-window.addEventListener("resize", placeMenu);
-window.addEventListener("scroll", placeMenu, true);
-window.addEventListener("hashchange", () => closeMenu(false));
+$("more").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" && event.key !== "Tab") return;
+  closeMore(true);
+  event.preventDefault();
+});
+window.addEventListener("resize", () => {
+  placeMenu();
+  // What is cut depends on the width.
+  fitMore();
+});
+window.addEventListener("scroll", (event) => {
+  placeMenu();
+  if (event.target !== $("more")) placeMore();
+}, true);
+window.addEventListener("hashchange", () => {
+  closeMenu(false);
+  closeMore(false);
+});
+$("message-close").addEventListener("click", () => say(""));
 
 // The rows depend on the width, and the wrapped lines with it; a change of height alone, as the
 // loop list grows, changes neither.

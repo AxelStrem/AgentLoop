@@ -150,7 +150,7 @@ these, including the hooks Claude or Codex runs, and its system prompt names the
 
 The script's output goes to the loop's output on the page. If it exits with anything but 0, or
 leaves a file that does not read, the loop does not start. The loop's row on the page then shows
-"setup failed" with the end of the output. **Rerun setup** in the row runs the script again
+"setup failed", with the end of the output behind "more" beside it. **Rerun setup** in the row runs the script again
 (**Run setup** while it has yet to run). The button is there whenever the project has a setup script,
 so seeing it does not mean that a setup is needed: its tooltip says whether one is. It does not touch
 the worker or its sign-in. On a loop that is stopped it runs at once, in a run that sets up and ends.
@@ -356,10 +356,10 @@ a loop's `settings`. A project's settings may not, since it is the project that 
 - **`"auto"`**, the default: the run goes on with the new definition at once. Its settings are taken
   again, and its system prompt is written again. The definition it replaced is kept in
   `definition-previous.json`. That is the oldest one not yet dismissed, so the change shown is all
-  of it. The page marks the loop `definition changed` until someone dismisses it.
+  of it. The page marks the loop `changed` until someone dismisses it.
 - **`"ask"`**: the change is kept in `definition-pending.json`, and `definition.json` is left as it
   is. The loop finishes the session it is in, then runs no more sessions. It is `held` on the page,
-  marked `definition changed: accept?`, until the change is accepted. A run started while a change
+  marked `changed: accept?`, until the change is accepted. A run started while a change
   waits is held before its first session. Stop and kill still work while it is held. A change put
   back on the server before it was accepted is no change any more.
 
@@ -467,7 +467,7 @@ loop on the worker keeps (`workers/<name>/usage.json` in the data folder). Past 
 pauses: no session runs, its state is `paused`, and its row and output say which window, how much is
 used and when it resets. A session already running is never ended for it, so one may go a little
 past. The pause ends by itself once the window resets, or once going on past it is approved: the
-page's **Go on past the limit**, on the loop's row or the worker's card
+page's **Go on** on the loop's row, or **Go on past the limit** on the worker's card
 (`POST /api/workers/<name>/approve-limit`, `{"window": ...}` or `{}` for the first), or
 `agentloop approve-limit <worker> [window]`. An approval is the worker's, kept in
 `workers/<name>/approvals.json`, so every loop on it goes on, and lasts until that window resets;

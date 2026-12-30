@@ -68,6 +68,8 @@
 }
 
 * { box-sizing: border-box; }
+/* The room of the scrollbar is kept, so that nothing moves sideways as the page grows past the window. */
+html { scrollbar-gutter: stable; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { padding: 0 1.5rem 2rem; }
 h1 { font-size: 1.2rem; margin: 0; }
@@ -91,6 +93,9 @@ code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monos
 .summary .dot { margin-right: .3rem; }
 .message { margin: .8rem 1.5rem 0; padding: .5rem .8rem; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); }
 .message.error { border-color: var(--danger); color: var(--danger); }
+/* A notice lies over the free part of the top bar, between its links and the version, and moves nothing. */
+#message { position: fixed; z-index: 5; top: .45rem; left: 23rem; right: 13rem; margin: 0 auto; width: fit-content; max-height: 40vh; overflow: auto; display: flex; gap: .8rem; align-items: baseline; box-shadow: 0 4px 14px #0003; overflow-wrap: anywhere; }
+#message button { border: 0; background: none; padding: 0 .2rem; color: inherit; font-size: 1.1rem; line-height: 1; }
 .signin { max-width: 30rem; margin: 2.5rem auto; display: flex; flex-direction: column; gap: .8rem; }
 .signin label { display: flex; flex-direction: column; gap: .3rem; }
 .signin button { align-self: flex-start; }
@@ -109,16 +114,55 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
 select.copied { color: var(--muted); background: var(--panel); }
 input.wrong, select.wrong { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
 
+/* Text that keeps to its one line and its place, however long it is, and what opens the rest of it. */
+.cut { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.with-more { display: flex; align-items: baseline; gap: .4rem; min-width: 0; min-height: 1.45em; }
+.with-more > .more { flex: none; border: 0; background: none; padding: 0; color: var(--accent); font-size: 12.5px; }
+.with-more > .more:hover { text-decoration: underline; }
+#more { width: max-content; max-width: min(38rem, calc(100vw - 16px)); max-height: 60vh; overflow: auto; padding: .6rem .8rem; }
+#more:focus { outline: none; }
+#more > * { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+#more > :last-child { margin-bottom: 0; }
+#more pre { white-space: pre-wrap; }
+/* The line under the loops, there also when it is empty. */
+#standing { display: flex; align-items: center; gap: .5rem; min-height: 2.1rem; margin-top: .5rem; }
+#standing .with-more { flex: 0 1 auto; }
+#standing > button { flex: none; white-space: nowrap; }
+
 /* The loops: a table, cards on a narrow window. */
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-weight: 600; color: var(--muted); font-size: 12.5px; }
+/* The columns are as wide whatever is in them, and the rows as high: two lines (item steady-page).
+   The buttons' column has its width, and the others share the rest. */
+table.loops { table-layout: fixed; }
+.c-loop { width: 18%; } .c-project { width: 13%; } .c-tracker { width: 14%; } .c-state { width: 28%; }
+.c-item { width: 12%; } .c-cost { width: 7%; } .c-worker { width: 8%; } .c-actions { width: 28.5rem; }
+table.loops tbody tr:not(.loop-group) { height: 4rem; }
+.loop-name, .tracker, .chips { display: flex; align-items: baseline; min-width: 0; }
+.loop-name .handle { flex: none; align-self: center; }
+.tracker > :last-child { flex: none; max-width: 100%; }
+/* A chip there is no room for beside another goes to a line that does not show. */
+.chips { gap: 6px; flex-wrap: wrap; height: 1.45em; overflow: hidden; }
+.chips .chip { margin: 0; }
+.chips button { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.state { display: flex; align-items: center; gap: .3rem; height: 1.6rem; }
+.state > span { margin-right: .2rem; white-space: nowrap; }
+.state button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.loops th { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.with-more > .chip { margin-left: 0; }
 td.actions { white-space: nowrap; text-align: right; }
+.slots { display: inline-grid; vertical-align: top; grid-template-columns: 5.5rem 4.6rem 2.9rem 3.7rem 2.7rem 3.1rem 3.6rem; gap: .25rem; }
+.slots button { white-space: nowrap; }
+.slots > button { padding-inline: 0; }
 td.actions button { margin-left: .25rem; }
 /* A button and the chevron of its variants, drawn as one. */
 .split { display: inline-flex; margin-left: .25rem; vertical-align: bottom; }
-td.actions .split button { margin: 0; }
+td.actions .split button, td.actions .slots button { margin: 0; }
+.slots .split { margin: 0; }
+.slots .split button:first-child { width: 3.2rem; padding-inline: 0; }
 .split button:first-child { border-radius: 5px 0 0 5px; }
+.split button:only-child { border-radius: 6px; }
 .split .chevron { border-radius: 0 5px 5px 0; margin-left: -1px; padding: .1rem .35rem; }
 /* Drawn, as not every font has the character. */
 .split .chevron::before { content: ""; display: inline-block; border: .3em solid transparent; border-top-color: currentColor; border-bottom: 0; vertical-align: .15em; }
@@ -150,7 +194,6 @@ tr.drop-in > td { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--acce
 table.loops tbody tr:hover, table.loops tbody tr:focus-within { background: var(--row-hover); }
 .sub { display: block; color: var(--muted); font-size: 12.5px; }
 .chip { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--muted); border-radius: 8px; color: var(--muted); font-size: 11.5px; }
-.state { white-space: nowrap; }
 .dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .4rem; background: var(--muted); vertical-align: baseline; }
 .dot.running, .dot.starting, .dot.setting-up { background: var(--ok); }
 .dot.waiting, .dot.stopping { background: var(--warn); }
@@ -165,24 +208,60 @@ pre.diff { white-space: pre-wrap; max-height: 40vh; overflow: auto; padding: .5r
 .dot.failed { background: var(--danger); }
 .problem { color: var(--danger); font-size: 12.5px; display: block; }
 
-@media (max-width: 700px) {
-  main { padding: 0 .8rem 1.5rem; }
-  .top { padding: .6rem .8rem; gap: .8rem; }
-  table.loops thead { display: none; }
+/* The buttons in two lines, which the row's height holds. */
+@media (max-width: 1500px) {
+  .c-actions { width: 18.5rem; }
+  .slots { grid-template-columns: 5.5rem 4.6rem 3.1rem 3.7rem; }
+  .loop-group td.actions button { padding-inline: .35rem; }
+  .slots .setup { grid-row: 1 / span 2; align-self: start; }
+  table.loops tbody tr:not(.loop-group) { height: 4.3rem; }
+}
+
+/* The state's buttons need their width, which the others give up. */
+@media (max-width: 1200px) {
+  table.loops th, table.loops td { padding-inline: .4rem; }
+  .c-loop { width: 17%; } .c-project { width: 11%; } .c-tracker { width: 12%; } .c-state { width: 36%; }
+  .c-item { width: 10%; } .c-worker { width: 7%; }
+}
+
+@media (max-width: 1100px) {
+  table.loops colgroup, table.loops thead { display: none; }
   table.loops, table.loops tbody, table.loops tr, table.loops td { display: block; width: 100%; }
+  table.loops tbody tr:not(.loop-group) { height: auto; }
   table.loops tr { border: 1px solid var(--line); border-radius: 8px; margin-bottom: .7rem; padding: .3rem .2rem; }
   /* Cards are told apart by their borders; only the highlight stays. */
   table.loops tbody tr.striped:not(:hover, :focus-within) { background: none; }
   table.loops tbody tr { width: calc(100% - var(--depth, 0) * .7rem); margin-left: calc(var(--depth, 0) * .7rem); }
   table.loops td:first-child { padding-left: .6rem; }
   table.loops td { border: 0; padding: .2rem .6rem; }
-  table.loops td[data-label]::before { content: attr(data-label); display: inline-block; min-width: 6.5rem; color: var(--muted); font: 12.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
-  table.loops td[data-label]:empty { display: none; }
+  table.loops td[data-label] { display: flex; align-items: baseline; min-height: 1.85rem; }
+  table.loops td[data-label]::before { content: attr(data-label); flex: none; width: 6.5rem; color: var(--muted); font: 12.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  /* A cell's two lines are one here, but for the state's. */
+  table.loops .cell { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: .5rem; }
+  table.loops td[data-label="state"] .cell { display: block; }
+  .chips { flex-wrap: nowrap; height: auto; overflow: visible; }
+  table.loops .cell > .cut:first-child:not(:only-child), .cell > .loop-name { flex: 0 1 auto; max-width: 60%; }
+  table.loops .cell > .loop-name:only-child { max-width: 100%; }
   td.actions { text-align: left; white-space: normal; }
   td.actions button { margin: .2rem .3rem 0 0; }
-  .split { margin: .2rem .3rem 0 0; }
-  .split .chevron { padding: .1rem .6rem; }
+  .slots { display: grid; justify-content: start; grid-template-columns: 4.9rem 3.1rem 3.7rem 2.7rem 3.1rem 3.6rem 5.5rem; margin-top: .2rem; }
+  .slots .setup { grid-row: auto; order: 1; }
+  .slots .split .chevron { padding: .1rem .5rem; }
+}
+
+@media (max-width: 700px) {
+  main { padding: 0 .8rem 1.5rem; }
+  .top { padding: .6rem .8rem; gap: .8rem; }
   .menu button { padding: .6rem .7rem; }
+  /* The top bar has no free part: a notice goes along the bottom. */
+  #message { top: auto; bottom: .6rem; left: .8rem; right: .8rem; }
+  /* Under the counts always, or a loop that starts could put them there. */
+  #view-loops > .bar:first-child .buttons-row { flex-basis: 100%; }
+}
+
+@media (max-width: 520px) {
+  .slots { grid-template-columns: 4.9rem 3.1rem 3.7rem 5.5rem; }
+  .slots .setup { grid-column: 4; }
 }
 
 /* The output panes: tabs, or side by side on a wide window. */
@@ -192,9 +271,10 @@ pre.diff { white-space: pre-wrap; max-height: 40vh; overflow: auto; padding: .5r
 .panes { display: block; }
 .pane { display: none; flex-direction: column; border: 1px solid var(--line); border-top: 0; background: var(--pane-bg); min-width: 0; }
 .pane.active { display: flex; }
-.pane header { display: flex; align-items: center; gap: .6rem; padding: .35rem .6rem; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.pane header .name { font-weight: 600; }
-.pane .usage { color: var(--c-darkcyan); font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 12px; flex: 1; min-width: 12rem; }
+.pane header { display: flex; align-items: center; gap: .6rem; padding: .35rem .6rem; border-bottom: 1px solid var(--line); }
+.pane header .name { font-weight: 600; flex: 0 1 auto; }
+.pane header button { flex: none; }
+.pane .usage { color: var(--c-darkcyan); font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 12px; flex: 1; }
 .pane .lines { height: 60vh; min-height: 14rem; overflow: auto; margin: 0; padding: .5rem .7rem; font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 12.5px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pane .lines div { min-height: 1.4em; }
 .pane .follow { position: sticky; bottom: .5rem; float: right; }
@@ -241,6 +321,12 @@ form.inline label { display: flex; flex-direction: column; gap: .2rem; color: va
 form.inline input { min-width: 16rem; }
 .card { border: 1px solid var(--line); border-radius: 8px; padding: .7rem .9rem; margin-bottom: .7rem; }
 .card .head { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; flex-wrap: wrap; }
+.card .folder { display: flex; align-items: baseline; gap: .8rem; }
+.card .limits { display: flex; align-items: center; gap: .5rem; min-height: 1.8rem; }
+.card .limits > button { flex: none; white-space: nowrap; }
+.card .limits .past { color: var(--danger); }
+#found { display: flex; align-items: center; gap: 1rem; min-height: 2.4rem; overflow-x: auto; white-space: nowrap; scrollbar-gutter: stable; }
+.found-account { display: inline-flex; align-items: center; gap: .4rem; }
 .card .head > span { display: flex; gap: .4rem; align-items: center; }
 
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); padding: 1.2rem 1.4rem; width: min(52rem, 96vw); max-height: 92vh; }
@@ -269,8 +355,3 @@ p.lead { margin: .3rem 0 .6rem; max-width: 60rem; }
 .field .control .group.clone { flex: 1 1 24rem; max-width: 44rem; flex-wrap: wrap; }
 .field .control .group.clone input { flex: 1 1 18rem; max-width: none; }
 .field .control .group.clone .clone-status { display: inline; }
-
-/* A project's setup that failed, with the end of its output (item project-setup). */
-details.setup-failed { display: block; }
-details.setup-failed summary { cursor: pointer; }
-details.setup-failed pre { max-width: 38rem; max-height: 16rem; overflow: auto; white-space: pre-wrap; font-size: 12px; margin: 0.3rem 0 0; }

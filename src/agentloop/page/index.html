@@ -17,7 +17,7 @@
   </nav>
   <span id="app-version" class="app-version"></span>
 </header>
-<p id="message" class="message" role="status" hidden></p>
+<div id="message" class="message" role="status" hidden><span id="message-text"></span><button type="button" id="message-close" aria-label="Close the notice" title="Close">×</button></div>
 
 <main>
   <section id="view-loops" class="view">
@@ -33,14 +33,14 @@
       </span>
     </div>
     <table class="loops">
+      <colgroup><col class="c-loop"><col class="c-project"><col class="c-tracker"><col class="c-state"><col class="c-item"><col class="c-cost"><col class="c-worker"><col class="c-actions"></colgroup>
       <thead><tr>
         <th>loop</th><th>project</th><th>tracker</th><th>state</th><th>item at work</th><th>cost</th><th>worker</th><th></th>
       </tr></thead>
       <tbody id="loops"></tbody>
     </table>
     <p id="no-loops" class="note" hidden>No loops in this machine's settings yet: add one from its tracker.</p>
-    <p id="coming-back" class="note" hidden></p>
-    <div id="stopping-all" class="buttons-row" role="status" hidden></div>
+    <div id="standing" role="status"></div>
 
     <div class="bar output-bar">
       <h2>Output</h2>
@@ -105,6 +105,7 @@
 </dialog>
 
 <div id="loop-menu" class="menu" role="menu" popover="manual"></div>
+<div id="more" class="menu" role="dialog" tabindex="-1" popover="manual"></div>
 
 <dialog id="arrange-dialog">
   <h2 id="arrange-title"></h2>
