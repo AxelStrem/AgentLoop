@@ -67,7 +67,7 @@ const OUTPUT_MS = 500;
 const PANE_MIN_WIDTH = 420;
 
 const state = {
-  loops: [], loopsVersion: null,
+  loops: [], loopsVersion: null, tree: [], treeSaves: 0,
   settings: null, settingsVersion: null, appDefaults: null, codexModels: [], autoLeftOut: {},
   accounts: null, accountsAsked: null,
   panes: new Map(), active: null,
@@ -210,8 +210,15 @@ function showView() {
 // Reading what the server holds
 
 async function readLoops() {
-  const data = await api("GET", "/api/loops");
+  // An answer from before an arrangement was saved would undo it on the page: asked again.
+  let data;
+  let saves;
+  do {
+    saves = state.treeSaves;
+    data = await api("GET", "/api/loops");
+  } while (saves !== state.treeSaves);
   state.loops = data.loops;
+  state.tree = data.tree || [];
   state.loopsVersion = data.version;
   state.loginStart = data.loginStart || null;
   state.stopAll = data.stopAll || null;
@@ -409,29 +416,346 @@ const SUMMARY = [
   ["stopped with an error", ["failed"]],
 ];
 
-function drawSummary() {
+// The loops given, counted so: a dot and a number for each group that has any.
+function stateCounts(loops) {
   const groups = SUMMARY.map(([label, states]) => ({ label, states, counts: new Map(), total: 0 }));
-  for (const { status: s } of state.loops) {
+  for (const { status: s } of loops) {
     // A state this page does not know, a newer server's say, is still counted.
     const group = groups.find((g) => g.states.includes(s.state)) || groups.find((g) => g.label === (s.alive ? "standing by" : "stopped"));
     group.total += 1;
     group.counts.set(s.state, (group.counts.get(s.state) || 0) + 1);
   }
+  return groups.filter((g) => g.total).map((g) => {
+    // The states are named where the group's label does not say them already.
+    const states = [...g.counts].map(([name, n]) => `${n} ${name}`).join(", ");
+    const same = g.counts.size === 1 && g.counts.has(g.label);
+    const text = `${g.total} ${g.label}${same ? "" : ` (${states})`}`;
+    return h("span", { role: "img", title: text, "aria-label": text }, h("span", { class: `dot ${g.states[0]}` }), String(g.total));
+  });
+}
+
+function drawSummary() {
   const all = state.loops.length;
   const el = $("loops-summary");
   el.hidden = !all;
   const allText = `${all} ${all === 1 ? "loop" : "loops"}`;
-  el.replaceChildren(h("span", { role: "img", title: allText, "aria-label": allText, text: String(all) }),
-    ...groups.filter((g) => g.total).map((g) => {
-      // The states are named where the group's label does not say them already.
-      const states = [...g.counts].map(([name, n]) => `${n} ${name}`).join(", ");
-      const same = g.counts.size === 1 && g.counts.has(g.label);
-      const text = `${g.total} ${g.label}${same ? "" : ` (${states})`}`;
-      return h("span", { role: "img", title: text, "aria-label": text }, h("span", { class: `dot ${g.states[0]}` }), String(g.total));
-    }));
+  el.replaceChildren(h("span", { role: "img", title: allText, "aria-label": allText, text: String(all) }), ...stateCounts(state.loops));
+}
+
+// The loops' order and groups (item loop-tree). The server keeps the tree - each entry a loop's name
+// or a group, {name, loops} - and a loop it does not name is drawn after it. A row is known by a key,
+// its loop's name or its group's path of names, since every poll replaces the tree under it.
+
+const CLOSED_GROUPS = "agentloop.closedGroups";
+let arrangeOn = false;
+let closedGroups = new Set();
+try { closedGroups = new Set(JSON.parse(localStorage.getItem(CLOSED_GROUPS) || "[]")); } catch (_) { /* All are open. */ }
+
+const loopKey = (name) => `loop:${name}`;
+const groupKey = (path) => `group:${JSON.stringify(path)}`;
+
+function keepClosed() {
+  try { localStorage.setItem(CLOSED_GROUPS, JSON.stringify([...closedGroups])); } catch (_) { /* Kept until the page closes. */ }
+}
+
+// The tree with the loops no one has placed after it, and which those are.
+function wholeTree() {
+  const top = copy(state.tree);
+  const placed = new Set(entriesOf(top).map((e) => e.key));
+  const loose = state.loops.map((l) => l.name).filter((name) => !placed.has(loopKey(name)));
+  return { top: [...top, ...loose], loose: new Set(loose) };
+}
+
+// Every entry of a tree as it is drawn, top to bottom: its key, the list it is in and its place there,
+// and the groups it is in, outermost first.
+function entriesOf(list, groups = []) {
+  return list.flatMap((item, index) => {
+    const at = { item, list, index, groups };
+    if (typeof item === "string") return [{ ...at, key: loopKey(item) }];
+    const path = [...groups.map((g) => g.name), item.name];
+    return [{ ...at, key: groupKey(path), path }, ...entriesOf(item.loops, [...groups, item])];
+  });
+}
+
+function entryAt(top, key) {
+  const found = entriesOf(top).find((e) => e.key === key);
+  if (!found) throw new Error("It is not there any more: the loops were arranged elsewhere meanwhile.");
+  return found;
+}
+
+// The entries to draw: all but those in a closed group.
+function shownEntries() {
+  const { top } = wholeTree();
+  let closed = null;
+  return entriesOf(top).filter((e) => {
+    if (closed && e.groups.includes(closed)) return false;
+    closed = e.path && closedGroups.has(e.key) ? e.item : null;
+    return true;
+  });
+}
+
+function loopsIn(group) {
+  return entriesOf(group.loops).filter((e) => !e.path).map((e) => loopOf(e.item)).filter(Boolean);
+}
+
+// Each change is made on the tree as it is once the one before it is saved, so quick presses add up.
+let arranging = Promise.resolve();
+function rearrange(change) {
+  const done = arranging.then(() => saveTree(change));
+  arranging = done.catch(() => {});
+  return done;
+}
+
+// `change` alters the tree in place and answers the entry it placed, if any. Loops no one has placed
+// stay out of what is saved, but for those above one that was: its place is after them.
+async function saveTree(change) {
+  const { top, loose } = wholeTree();
+  const before = JSON.stringify(top);
+  const closed = new Set(entriesOf(top).filter((e) => e.path && closedGroups.has(e.key)).map((e) => e.item));
+  const placed = change(top, loose);
+  if (JSON.stringify(top) === before) return;
+  const keys = new Set();
+  for (const { key, path } of entriesOf(top)) {
+    if (path && keys.has(key)) throw new Error(`There is a group named ${path[path.length - 1]} there already.`);
+    keys.add(key);
+  }
+  // A closed group stays closed under the key its move or its new name gives it.
+  const nowClosed = entriesOf(top).filter((e) => closed.has(e.item)).map((e) => e.key);
+  while (top.length && loose.has(top[top.length - 1]) && top[top.length - 1] !== placed) top.pop();
+  state.treeSaves += 1;
+  try {
+    const data = await api("PUT", "/api/loop-tree", { version: state.loopsVersion, tree: top });
+    state.tree = data.tree;
+    state.loopsVersion = data.version;
+  } catch (error) {
+    if (error.status !== 409) throw error;
+    await loadLoops().catch(() => {});
+    throw new ApiError(409, { error: "The settings were changed since they were read; the loops are read again now: move it again." });
+  } finally {
+    state.treeSaves += 1;
+  }
+  closedGroups = new Set(nowClosed);
+  keepClosed();
+  renderLoops();
+}
+
+function takeOut(top, key) {
+  const { list, index, item } = entryAt(top, key);
+  list.splice(index, 1);
+  return item;
+}
+
+function moveBy(key, step) {
+  rearrange((top) => {
+    const { list, index, item } = entryAt(top, key);
+    const to = index + step;
+    if (to < 0 || to >= list.length) return null;
+    [list[index], list[to]] = [list[to], item];
+    return item;
+  }).catch(failed);
+}
+
+// `where` is "before", "after" or, for a group, "first" or "last" in it, of the entry `target`; with
+// no target, the end of the list.
+function moveTo(key, target, where) {
+  return rearrange((top) => {
+    const moving = entryAt(top, key).item;
+    const by = target && entryAt(top, target);
+    if (by && (by.item === moving || by.groups.includes(moving))) return null;
+    takeOut(top, key);
+    if (!by) top.push(moving);
+    else if (where === "first") by.item.loops.unshift(moving);
+    else if (where === "last") by.item.loops.push(moving);
+    else by.list.splice(by.list.indexOf(by.item) + (where === "after" ? 1 : 0), 0, moving);
+    return moving;
+  });
+}
+
+// A new group in the place of what goes in it. A loop no one has placed leaves the others so: its
+// group comes before them.
+function groupUp(key, name) {
+  return rearrange((top, loose) => {
+    const { list, item } = entryAt(top, key);
+    const group = { name, loops: [item] };
+    if (!loose.has(item)) list[list.indexOf(item)] = group;
+    else {
+      takeOut(top, key);
+      top.splice(top.length - (loose.size - 1), 0, group);
+    }
+    return group;
+  });
+}
+
+function ungroup(key) {
+  rearrange((top) => {
+    const { list, index, item } = entryAt(top, key);
+    list.splice(index, 1, ...item.loops);
+    return null;
+  }).catch(failed);
+}
+
+function toggleGroup(key) {
+  if (!closedGroups.delete(key)) closedGroups.add(key);
+  keepClosed();
+  renderLoops();
+}
+
+function groupRow(entry) {
+  const { key, path, item } = entry;
+  const closed = closedGroups.has(key);
+  const loops = loopsIn(item);
+  const row = h("tr", { class: "loop-group" },
+    h("td", { colspan: arrangeOn ? "7" : "8" }, dragHandle(key),
+      h("button", { type: "button", class: "fold", "aria-expanded": String(!closed), "aria-label": `Loops of group ${path.join(" / ")}`, onclick: () => toggleGroup(key) },
+        h("strong", { text: item.name })),
+      loops.length ? h("span", { class: "summary" }, stateCounts(loops)) : h("span", { class: "summary", text: "no loops" })),
+    arrangeOn ? h("td", { class: "actions" }, arrangeButtons(entry)) : null);
+  return row;
+}
+
+function arrangeButtons({ key, path, item, list, index }) {
+  const what = path ? `group ${path.join(" / ")}` : item;
+  const button = (text, label, onclick, disabled) =>
+    h("button", { type: "button", class: "small", "aria-label": `${label} ${what}`, title: label, disabled, onclick }, text);
+  return [
+    button("↑", "Move up", () => moveBy(key, -1), index === 0),
+    button("↓", "Move down", () => moveBy(key, 1), index === list.length - 1),
+    button("Move to...", "Move to a group", () => askWhere(key)),
+    path ? button("Rename", "Rename", () => askGroupName(key)) : null,
+    path ? button("Ungroup", "Ungroup", () => ungroup(key)) : null,
+  ];
+}
+
+// The dialog of Move to and of Rename: what it does is saved before it closes, so that a refusal is
+// said in it.
+let arrangeOpener = null;
+function openArrange(title, ...body) {
+  arrangeOpener = document.activeElement.getAttribute("aria-label");
+  $("arrange-title").textContent = title;
+  $("arrange-problem").hidden = true;
+  $("arrange-body").replaceChildren(...body.filter(Boolean));
+  $("arrange-dialog").showModal();
+}
+
+async function arrangeFromDialog(saving) {
+  try {
+    await saving;
+    $("arrange-dialog").close();
+  } catch (error) {
+    $("arrange-problem").textContent = error.message || String(error);
+    $("arrange-problem").hidden = false;
+  }
+}
+
+function groupNameForm(label, value, act, save) {
+  const input = h("input", { "aria-label": label, value, maxlength: "60", placeholder: "its name" });
+  return h("form", { class: "group-name", onsubmit: (event) => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (name) arrangeFromDialog(save(name));
+    else input.focus();
+  } }, h("label", {}, `${label} `, input), h("button", { type: "submit", class: "primary" }, act));
+}
+
+function askWhere(key) {
+  const { top } = wholeTree();
+  const entries = entriesOf(top);
+  const entry = entries.find((e) => e.key === key);
+  if (!entry) return;
+  const { item, groups } = entry;
+  const parent = groups[groups.length - 1];
+  const place = (text, depth, act) => {
+    const button = h("button", { type: "button", onclick: () => arrangeFromDialog(act()) }, text);
+    button.style.setProperty("--depth", depth);
+    return button;
+  };
+  const places = entries.filter((e) => e.path && e.item !== item && !e.groups.includes(item) && e.item !== parent)
+    .map((e) => place(e.item.name, e.groups.length, () => moveTo(key, e.key, "last")));
+  // Out of its groups, it stays beside the one it was in.
+  if (parent) places.unshift(place("Out of every group", 0, () => moveTo(key, groupKey([groups[0].name]), "after")));
+  openArrange(`Move ${entry.path ? `the group ${item.name}` : item}`,
+    places.length ? h("div", { class: "places" }, places) : null,
+    groupNameForm("A new group", "", "Make it", (name) => groupUp(key, name)));
+}
+
+function askGroupName(key) {
+  const entry = entriesOf(state.tree).find((e) => e.key === key);
+  if (!entry) return;
+  openArrange(`Rename the group ${entry.item.name}`, groupNameForm("Name", entry.item.name, "Rename", (name) => rearrange((top) => {
+    entryAt(top, key).item.name = name;
+    return null;
+  })));
+}
+
+// A row dragged by its handle, by mouse, pen or touch. The rows are not drawn anew meanwhile
+// (renderLoops): they would go from under the pointer. The buttons do all this too.
+let drag = null;
+
+function dragHandle(key) {
+  return arrangeOn ? h("span", { class: "handle", title: "Drag to move", onpointerdown: (event) => startDrag(event, key) }) : null;
+}
+
+function startDrag(event, key) {
+  if (event.button !== 0 || drag) return;
+  event.preventDefault();
+  const row = event.target.closest("tr");
+  drag = { key, id: event.pointerId, row, over: null, target: null, where: null, undrawn: false };
+  row.classList.add("dragged");
+  document.body.classList.add("dragging");
+  event.target.setPointerCapture(event.pointerId);
+  event.target.addEventListener("pointermove", onDrag);
+  event.target.addEventListener("pointerup", (up) => { onDrag(up); endDrag(true); });
+  // After pointerup this finds the drag ended already.
+  event.target.addEventListener("lostpointercapture", () => endDrag(false));
+}
+
+function onDrag(event) {
+  if (!drag || event.pointerId !== drag.id) return;
+  if (event.clientY < 40) window.scrollBy(0, -12);
+  else if (event.clientY > window.innerHeight - 40) window.scrollBy(0, 12);
+  if (drag.over) drag.over.classList.remove("drop-before", "drop-after", "drop-in");
+  const rows = [...$("loops").rows];
+  const y = event.clientY;
+  // Below them all is the end of the list, out of every group.
+  const row = rows.find((r) => r.getBoundingClientRect().bottom >= y) || null;
+  drag.over = row || rows[rows.length - 1];
+  drag.target = row ? row.dataset.key : null;
+  drag.where = "after";
+  if (row) {
+    const box = row.getBoundingClientRect();
+    const part = (y - box.top) / box.height;
+    if (!row.classList.contains("loop-group")) drag.where = part < 0.5 ? "before" : "after";
+    else if (part < 0.3) drag.where = "before";
+    else if (!closedGroups.has(row.dataset.key)) drag.where = "first";
+    else drag.where = part > 0.7 ? "after" : "last";
+    const by = entriesOf(wholeTree().top);
+    const moving = by.find((e) => e.key === drag.key);
+    const target = by.find((e) => e.key === drag.target);
+    if (!moving || !target || target.item === moving.item || target.groups.includes(moving.item)) {
+      drag.over = null;
+      drag.where = null;
+      return;
+    }
+  }
+  drag.over.classList.add({ before: "drop-before", after: "drop-after" }[drag.where] || "drop-in");
+}
+
+function endDrag(drop) {
+  if (!drag) return;
+  const { key, row, over, target, where, undrawn } = drag;
+  drag = null;
+  document.body.classList.remove("dragging");
+  row.classList.remove("dragged");
+  if (over) over.classList.remove("drop-before", "drop-after", "drop-in");
+  if (undrawn) renderLoops();
+  if (drop && where) moveTo(key, target, where).catch(failed);
 }
 
 function renderLoops() {
+  if (drag) {
+    drag.undrawn = true;
+    return;
+  }
   const body = $("loops");
   // Every row is drawn anew: the button that has the keyboard keeps it.
   const focused = body.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
@@ -440,7 +764,20 @@ function renderLoops() {
   drawComingBack();
   drawStopAll();
   drawSummary();
-  for (const loop of state.loops) {
+  let striped = false;
+  const draw = (row, entry) => {
+    row.dataset.key = entry.key;
+    row.style.setProperty("--depth", Math.min(entry.groups.length, 6));
+    body.append(row);
+  };
+  for (const entry of shownEntries()) {
+    if (entry.path) {
+      draw(groupRow(entry), entry);
+      striped = false;
+      continue;
+    }
+    const loop = loopOf(entry.item);
+    if (!loop) continue;
     const s = loop.status;
     const item = s.item ? h("span", { title: s.title || "" }, `${s.kind || ""} ${s.item}`.trim(), s.title ? h("span", { class: "sub", text: s.title }) : null) : "";
     const stateCell = [h("span", { class: "state" }, h("span", { class: `dot ${s.state}` }), s.state)];
@@ -556,8 +893,8 @@ function renderLoops() {
         text: `${s.cutOff.item} is unfinished and still this loop's${s.cutOff.since ? `, halted ${whenText(s.cutOff.since)}` : ""}${s.cutOff.fresh ? "; next start: a new session on it" : ""}` }));
     }
     const canStart = !s.alive && !s.busy;
-    const row = h("tr", {},
-      h("td", { "data-label": "loop" }, h("strong", { text: loop.name }), loop.like ? h("span", { class: "sub", text: `copy of ${loop.like}` }) : null),
+    const row = h("tr", { class: striped ? "striped" : null },
+      h("td", { "data-label": "loop" }, dragHandle(entry.key), h("strong", { text: loop.name }), loop.like ? h("span", { class: "sub", text: `copy of ${loop.like}` }) : null),
       h("td", { "data-label": "project" }, loop.project,
         // A loop that reaches its tracker on a server of its own, not its worker's (item loop-from-url).
         loop.server ? h("span", { class: "chip", title: "Its tracker is on this server, reached with the loop's own key file, not its worker's", text: loop.server }) : null,
@@ -577,7 +914,7 @@ function renderLoops() {
         ? h("span", { title: "Picks a Claude worker before each item it takes afresh, by the usage each has left and the other loops at work" },
           s.alive && s.worker ? `auto → ${s.worker}` : "auto")
         : loop.worker, login),
-      h("td", { class: "actions" },
+      arrangeOn ? h("td", { class: "actions" }, arrangeButtons(entry)) : h("td", { class: "actions" },
         startStop(loop, canStart),
         h("button", { type: "button", class: "small toggle", "aria-pressed": String(!!loop.effective.autoStart), "aria-label": `Auto-start ${loop.name}`, title: "On: wait for work when the queue is empty, looking every so often, rather than end", onclick: () => toggleAuto(loop.name, canStart) }, "Auto"),
         h("button", { type: "button", class: "small", "aria-label": `Output of ${loop.name}`, onclick: () => openPane(loop.name, true) }, "Output"),
@@ -591,7 +928,8 @@ function renderLoops() {
         h("button", { type: "button", class: "small danger", "aria-label": `Delete ${loop.name}`, disabled: s.alive, title: s.alive ? "Stop it first" : "", onclick: () => deleteLoop(loop.name) }, "Delete"),
       ),
     );
-    body.append(row);
+    draw(row, entry);
+    striped = !striped;
   }
   if (focused) {
     const button = [...body.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === focused);
@@ -2123,6 +2461,18 @@ function editCopy(name, raw, base, problems) {
 
 $("add-from-tracker").addEventListener("click", () => addFromTracker());
 $("stop-all").addEventListener("click", askStopAll);
+$("arrange").addEventListener("click", () => {
+  arrangeOn = !arrangeOn;
+  $("arrange").setAttribute("aria-pressed", String(arrangeOn));
+  renderLoops();
+});
+// The rows were drawn anew under the dialog, so the button that opened it is found by its name.
+$("arrange-dialog").addEventListener("close", () => {
+  const button = [...$("loops").querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === arrangeOpener);
+  if (button) button.focus({ preventScroll: true });
+});
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") endDrag(false); });
+$("arrange-cancel").addEventListener("click", () => $("arrange-dialog").close());
 $("stop-all-finish").addEventListener("click", () => stopAll(false, $("stop-all-quit").checked));
 $("stop-all-kill").addEventListener("click", () => stopAll(true, $("stop-all-quit").checked));
 

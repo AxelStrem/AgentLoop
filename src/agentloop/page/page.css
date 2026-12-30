@@ -129,7 +129,24 @@ td.actions .split button { margin: 0; }
 .menu button:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .menu button[aria-disabled] { opacity: .5; cursor: default; }
 /* The name is far from the buttons: stripes and a highlight show which row a button is on. */
-table.loops tbody tr:nth-child(even) { background: var(--row-stripe); }
+table.loops tbody tr.striped { background: var(--row-stripe); }
+/* A group of loops: a row over its own, which are indented by how deep they are (item loop-tree). */
+table.loops tbody tr.loop-group { background: var(--panel); }
+table.loops td:first-child { padding-left: calc(.6rem + var(--depth, 0) * 1.3rem); }
+.fold { border: 0; background: none; padding: 0; margin-right: .8rem; }
+/* Drawn, as the split button's is. */
+.fold::before { content: ""; display: inline-block; width: .8rem; height: .55rem; margin-right: .3rem; background: var(--muted); clip-path: polygon(0 15%, 80% 15%, 40% 100%); }
+.fold[aria-expanded="false"]::before { clip-path: polygon(20% 0, 65% 50%, 20% 100%); }
+.handle { display: inline-block; width: .8rem; height: 1.1rem; margin-right: .5rem; vertical-align: text-bottom; cursor: grab; touch-action: none; background: radial-gradient(circle, var(--muted) 1.2px, transparent 1.6px) 0 0 / .4rem .37rem; }
+body.dragging { cursor: grabbing; user-select: none; }
+body.dragging .handle { cursor: grabbing; }
+tr.dragged { opacity: .45; }
+tr.drop-before > td { box-shadow: inset 0 2px var(--accent); }
+tr.drop-after > td { box-shadow: inset 0 -2px var(--accent); }
+tr.drop-in > td { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
+.places { display: flex; flex-direction: column; gap: .3rem; margin: .8rem 0; max-height: 50vh; overflow: auto; }
+.places button { text-align: left; margin-left: calc(var(--depth, 0) * 1.3rem); }
+.group-name { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .8rem; }
 table.loops tbody tr:hover, table.loops tbody tr:focus-within { background: var(--row-hover); }
 .sub { display: block; color: var(--muted); font-size: 12.5px; }
 .chip { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--muted); border-radius: 8px; color: var(--muted); font-size: 11.5px; }
@@ -155,7 +172,9 @@ pre.diff { white-space: pre-wrap; max-height: 40vh; overflow: auto; padding: .5r
   table.loops, table.loops tbody, table.loops tr, table.loops td { display: block; width: 100%; }
   table.loops tr { border: 1px solid var(--line); border-radius: 8px; margin-bottom: .7rem; padding: .3rem .2rem; }
   /* Cards are told apart by their borders; only the highlight stays. */
-  table.loops tbody tr:nth-child(even):not(:hover, :focus-within) { background: none; }
+  table.loops tbody tr.striped:not(:hover, :focus-within) { background: none; }
+  table.loops tbody tr { width: calc(100% - var(--depth, 0) * .7rem); margin-left: calc(var(--depth, 0) * .7rem); }
+  table.loops td:first-child { padding-left: .6rem; }
   table.loops td { border: 0; padding: .2rem .6rem; }
   table.loops td[data-label]::before { content: attr(data-label); display: inline-block; min-width: 6.5rem; color: var(--muted); font: 12.5px system-ui, -apple-system, "Segoe UI", sans-serif; }
   table.loops td[data-label]:empty { display: none; }

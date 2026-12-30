@@ -271,6 +271,7 @@ ROUTES = [
     ("GET", r"/api/loops", "loops"),
     ("POST", r"/api/loops", "add_loop"),
     ("POST", r"/api/loops/from-tracker", "add_from_tracker"),
+    ("PUT", r"/api/loop-tree", "put_loop_tree"),
     ("POST", r"/api/definition", "read_definition"),
     ("POST", r"/api/clone", "clone"),
     ("POST", r"/api/keys", "save_key"),
@@ -635,8 +636,18 @@ class Handler(BaseHTTPRequestHandler):
         machine = config.load_machine()
         self._json({"version": version(machine.settings.path),
                     "loops": [self._loop_dict(machine, found) for found in machine.settings.loops],
+                    "tree": machine.settings.loop_tree,
                     "loginStart": self._login_start(),
                     "stopAll": self.server.stopping_all()})
+
+    def route_put_loop_tree(self) -> None:
+        """The order and the groups the page shows the loops in (item loop-tree), whole, and only
+        from the version the page read."""
+        body = self._body()
+        if not isinstance(body.get("version"), str) or not isinstance(body.get("tree"), list):
+            raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"version": ..., "tree": [...]}.')
+        settings = self._change_settings(lambda raw: raw.update(loopTree=body["tree"]), body["version"])
+        self._json({"version": version(settings.path), "tree": settings.loop_tree})
 
     @staticmethod
     def _login_start() -> dict:
@@ -751,6 +762,8 @@ class Handler(BaseHTTPRequestHandler):
                     if self.server.runner.status(name).alive:
                         raise Refused(HTTPStatus.CONFLICT, f"{name} is running; it is renamed once it has stopped.")
             loops[index] = new
+            if raw.get("loopTree") and isinstance(new.get("name"), str):
+                raw["loopTree"] = config.renamed_tree(raw["loopTree"], name, new["name"])
 
         self._change_settings(change, body.get("version"))
         self.route_get_loop(new.get("name", name))
@@ -771,6 +784,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise Refused(HTTPStatus.CONFLICT, f"{name} still has {status.cutOff['item']}, unfinished: hand it over or discard its work first, "
                                   "in the menu beside Start.")
             raw["loops"] = [l for l in loops if not (isinstance(l, dict) and l.get("name") == name)]
+            if raw.get("loopTree"):
+                # Else a later loop of the same name would come up in the old one's place.
+                raw["loopTree"] = config.known_tree(raw["loopTree"], [l["name"] for l in raw["loops"]])
 
         self._change_settings(change, body.get("version"))
         self._json({"deleted": name})

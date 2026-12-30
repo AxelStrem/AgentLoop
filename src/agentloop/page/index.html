@@ -27,6 +27,7 @@
         <span id="loops-summary" class="summary" hidden></span>
       </div>
       <span class="buttons-row">
+        <button type="button" id="arrange" class="toggle" aria-pressed="false" title="Put the loops in order and in groups">Arrange</button>
         <button type="button" id="add-from-tracker">Add from a tracker</button>
         <button type="button" id="stop-all" class="danger">Stop everything</button>
       </span>
@@ -104,6 +105,13 @@
 </dialog>
 
 <div id="loop-menu" class="menu" role="menu" popover="manual"></div>
+
+<dialog id="arrange-dialog">
+  <h2 id="arrange-title"></h2>
+  <p id="arrange-problem" class="problems" role="alert" hidden></p>
+  <div id="arrange-body"></div>
+  <div class="buttons"><button type="button" id="arrange-cancel">Cancel</button></div>
+</dialog>
 
 <dialog id="definition">
   <form method="dialog" class="fields">

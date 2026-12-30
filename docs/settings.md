@@ -403,6 +403,7 @@ One `settings.json`, in this OS's place for an app's settings.
 | `workers` | a list of workers, below |
 | `defaultWorker` | the name of the worker a loop made on the page starts with; absent or `null` is the first worker (item `accounts`) |
 | `loops` | a list of loops, below |
+| `loopTree` | the order and the groups the page shows the loops in, below under Loops; absent shows them as `loops` lists them (item `loop-tree`) |
 | `defaults` | run settings this PC changed from the app's, below |
 | `install` | where the build is installed (item `build`); absent until a build is |
 | `server` | the page's `host` (`127.0.0.1`) and `port` (item `ui-server`). Another `host` (`0.0.0.0`) puts the page on the network; `AGENTLOOP_HOST` and `serve --host` go before it. `names`: the Host names it may be reached by when it does, each `host` or `host:port`; absent lets in any. `tokenFile`: the path of a file holding the page's token, at least 16 characters; `AGENTLOOP_TOKEN` goes before it, and with neither a new token is printed at each start. The token itself is never a setting (item `serve-lan`, and `docs/install.md`) |
@@ -738,6 +739,19 @@ folder can be moved to a clone of its own; there, **Save** clones nothing.
 
 Turning **Auto** on for a loop also starts its copies that take `autoStart` from it and whose last
 run ended on an empty queue, unless they share a repository with a loop that runs.
+
+**Their order and groups on the page** are `loopTree`, which the page's **Arrange** writes (item
+`loop-tree`): a list whose entries are a loop's name or a group, `{"name": ..., "loops": [...]}`,
+whose own list may hold groups too, to any depth.
+
+```json
+"loopTree": [{"name": "Games", "loops": ["orchard", {"name": "Old", "loops": ["quill-2"]}]}, "quill"]
+```
+
+- Two groups side by side may not have one name. A name no loop has, or one there already, is passed over.
+- A loop the tree does not name is shown after it, in the order of `loops`.
+- It arranges the rows only: `loops` keeps its order, which `serve` and the commands go by. Which
+  groups are closed is each browser's own, and not kept here.
 
 **Several loops on one project** run at once, each in its own clones, and claims keep them from
 taking the same item (item `tracker-claim`). The tracker's page frames a claimed item in green,

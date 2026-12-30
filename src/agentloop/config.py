@@ -19,7 +19,7 @@ import sys
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 FORMAT = 1
 
@@ -736,6 +736,9 @@ class Settings:
     default_worker_name: str | None = None
     # Whether claude and codex are kept up to date (cliupdate.py).
     update_clis: bool = True
+    # The loops in the order and the groups a person put them in on the page (item loop-tree): each
+    # entry a loop's name or {"name", "loops"}, a group. Only loops that are there, once each.
+    loop_tree: list = field(default_factory=list)
 
     def worker(self, name: str) -> Worker | None:
         return next((w for w in self.workers if w.name == name), None)
@@ -999,11 +1002,58 @@ def parse_settings(raw: dict, path: Path) -> Settings:
     default_worker = raw.get("defaultWorker")
     if default_worker is not None and not any(w.name == default_worker for w in workers):
         raise ConfigError(where, "defaultWorker", f'no worker named "{default_worker}"')
+    tree = raw.get("loopTree")
+    if tree is None:
+        tree = []
+    _check_loop_tree(where, "loopTree", tree)
     # An `overseer` - {"bin": ..., "library": ...}, where tracker.py once found the server that
     # served a tracker file and then Overseer's library - is let be in settings written then, and
     # means nothing now: the template comes from the server a worker names (item own-server).
     return Settings(path, raw, workers, loops, raw.get("defaults") or {}, claude, codex, default_worker,
-                    update_clis is not False)
+                    update_clis is not False, known_tree(tree, [l.name for l in loops]))
+
+
+def _check_loop_tree(where: str, at: str, entries: Any) -> None:
+    if not isinstance(entries, list):
+        raise ConfigError(where, at, 'a list of loop names and groups, {"name": ..., "loops": [...]}')
+    groups = set()
+    for index, entry in enumerate(entries):
+        here = f"{at}[{index}]"
+        if isinstance(entry, str):
+            continue
+        if not isinstance(entry, dict):
+            raise ConfigError(where, here, 'a loop\'s name, or a group, {"name": ..., "loops": [...]}')
+        if not _text(entry.get("name")) or not entry["name"].strip():
+            raise ConfigError(where, f"{here}.name", "a group has a name")
+        name = entry["name"].strip()
+        if name in groups:
+            raise ConfigError(where, f"{here}.name", f'a second group named "{name}" beside the first')
+        groups.add(name)
+        _check_loop_tree(where, f"{here}.loops", entry.get("loops"))
+
+
+def known_tree(entries: list, names: Iterable[str]) -> list:
+    """A checked loop tree with only the loops named, once each: a name left by a hand edit is passed
+    over rather than refused, so that it cannot keep the app from its settings (item loop-tree)."""
+    left = set(names)
+
+    def kept(entries: list) -> list:
+        found = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                found.append({"name": entry["name"].strip(), "loops": kept(entry["loops"])})
+            elif entry in left:
+                left.remove(entry)
+                found.append(entry)
+        return found
+
+    return kept(entries)
+
+
+def renamed_tree(entries: list, name: str, new: str) -> list:
+    """A checked loop tree with one loop under its new name."""
+    return [{**entry, "loops": renamed_tree(entry["loops"], name, new)} if isinstance(entry, dict)
+            else new if entry == name else entry for entry in entries]
 
 
 def _list(raw: dict, key: str, where: str) -> list:
