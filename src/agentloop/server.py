@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, build, choose, cliupdate, clones, config, definition, engine, keys, loginstart, runner, session, setup, signin, usage
+from agentloop import accounts, build, choose, cliupdate, clones, config, definition, engine, keys, loginstart, opencode, runner, session, setup, signin, usage
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -297,6 +297,7 @@ ROUTES = [
     ("POST", r"/api/accounts", "add_account"),
     ("POST", r"/api/accounts/default", "default_account"),
     ("GET", r"/api/usage", "get_usage"),
+    ("GET", r"/api/opencode-models", "get_opencode_models"),
     ("GET", r"/api/about", "about"),
     ("POST", r"/api/workers/([^/]+)/approve-limit", "approve_limit"),
     ("POST", r"/api/workers/([^/]+)/check-usage", "check_usage"),
@@ -310,7 +311,7 @@ def worker_usage(worker: config.Worker) -> dict | None:
     its = engine.of(worker)
     name = its.account_name(its.account(worker))
     if not last:
-        if worker.sign_in_kind == "apiKey":
+        if its.per_use(worker):
             return {"at": None, "rate": None, "line": usage.per_use_line(name)}
         return None
     over = accounts.over_limit(worker)
@@ -1006,6 +1007,7 @@ class Handler(BaseHTTPRequestHandler):
                 "engine": its.name,
                 "claude": worker.claude,
                 "codex": worker.codex,
+                "opencode": worker.opencode,
                 "overseer": worker.overseer,
                 "manager": worker.manager,
                 "assignedOnly": worker.assigned_only,
@@ -1025,6 +1027,13 @@ class Handler(BaseHTTPRequestHandler):
         can ask for it as often as it polls."""
         settings = config.load_settings()
         self._json({"workers": {worker.name: worker_usage(worker) for worker in settings.workers}})
+
+    def route_get_opencode_models(self) -> None:
+        """The models OpenCode Go has, for the page to offer in an OpenCode Go route (item opencode-go),
+        asked for apart from the settings, which are not to wait for an answer from the net. None
+        while no worker is on it: nothing is asked of Go for a machine that does not use it."""
+        used = any(engine.of(worker) is engine.OPENCODE for worker in config.load_settings().workers)
+        self._json({"models": opencode.models(engine.OPENCODE.base) if used else []})
 
     def route_about(self) -> None:
         """What this server runs, for the page's top bar (item ba7s): the build the server was
@@ -1066,7 +1075,7 @@ class Handler(BaseHTTPRequestHandler):
         its = engine.ENGINES.get(named) if isinstance(named, str) else None
         folder = body.get(its.name) if its else None
         if its is None or (folder is not None and not isinstance(folder, str)):
-            raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"claude": folder or null, "name": ...}, or {"engine": "codex", "codex": ...}.')
+            raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"claude": folder or null, "name": ...}, or {"engine": "codex", "codex": ...}, or the same with opencode.')
         name = body.get("name") or its.suggest_name(folder)
         if not isinstance(name, str):
             raise Refused(HTTPStatus.BAD_REQUEST, "A worker's name is text.")

@@ -8,7 +8,7 @@ A loop is made of three things:
 | | is | lives in | handed to someone? |
 | --- | --- | --- | --- |
 | **Project** | its definition, a document beside its tracker, and its tools beside that | on the Overseer server | by the tracker's address, and a share |
-| **Worker** | who does the work: a Claude or a Codex account, and an Overseer account | machine settings | no |
+| **Worker** | who does the work: a Claude, a Codex or an OpenCode Go account, and an Overseer account | machine settings | no |
 | **Loop** | a project, a worker, and where the project's repositories are on this PC | machine settings | no |
 
 A loop is what the page starts, stops, kills and starts again. A project holds nothing of a PC: no
@@ -145,7 +145,7 @@ RUSTUP_HOME={env}/rustup
 `PATH=<folder>` puts a folder in front of PATH, in the order written. `NAME=value` sets a variable.
 `{env}` is the project's folder, so the file stays right if the data folder moves. A variable the
 app sets for a session itself, anything starting `OVERSEER_`, `CLAUDE_`, `ANTHROPIC_`, `CODEX_`,
-`OPENAI_`, `AGENT_` or `AGENTLOOP_`, is refused, as is a line that is neither form. Every command a session runs gets
+`OPENAI_`, `AGENT_` or `AGENTLOOP_`, and `OPENCODE_API_KEY`, is refused, as is a line that is neither form. Every command a session runs gets
 these, including the hooks Claude or Codex runs, and its system prompt names the folder.
 
 The script's output goes to the loop's output on the page. If it exits with anything but 0, or
@@ -449,15 +449,16 @@ Codex pinned with `CODEX_RELEASE` is left alone, and so is a claude where `DISAB
 | field | what it is | today |
 | --- | --- | --- |
 | `name` | for the page; unique | |
-| `engine` | the program its sessions run on: `"claude"`, the default, or `"codex"`. See "A Codex worker" below | |
-| `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account. Refused on a Codex worker | `Account` |
-| `codex` | on a Codex worker, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on a Claude worker | |
-| `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's, and on a Codex worker over `codexRoutes`; what one leaves out is theirs | |
+| `engine` | the program its sessions run on: `"claude"`, the default, `"codex"`, or `"opencode"` for OpenCode Go. See "A Codex worker" and "An OpenCode Go worker" below | |
+| `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account. Refused on another engine's worker | `Account` |
+| `codex` | on a Codex worker, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on another engine's worker | |
+| `opencode` | on an OpenCode Go worker, the Codex folder its sessions run in, or `null` for `~/.codex-opencode`. Refused on another engine's worker | |
+| `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's, and over `codexRoutes` on a Codex worker, `opencodeRoutes` on an OpenCode Go one; what one leaves out is theirs | |
 | `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null` | `Server`, `KeyFile` |
-| `prices` | on a Codex worker, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. See "A Codex worker" below. Refused on a Claude worker, whose sessions say their cost | |
+| `prices` | on a Codex or an OpenCode Go worker, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. See "A Codex worker" below. Refused on a Claude worker, whose sessions say their cost | |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
 | `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
-| `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself. A Codex worker takes only `apiKey` | |
+| `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself. A Codex and an OpenCode Go worker take only `apiKey` | |
 | `limits` | absent or `null` for none, or the share of each usage window its loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window claude's reports name may be given. `overage`, the extra usage, need not be given: `extraUsage` says whether it is allowed. Settings that still give it `0` load as before. See "A worker's limits" below | |
 | `extraUsage` | absent or `false` (the default): its sessions use no extra usage, billed past the plan's allowance. `true` lets them, as far as the Claude account allows. See "Extra usage" below | |
 
@@ -493,7 +494,7 @@ paid extra usage", unticked by default. Without it:
 no session runs while it is paused, so a reset done on the Claude account is not seen until that
 report's window resets - a restart reads the same file. **Check usage now**, on a paused loop's row
 and on the card of a worker past a limit (`POST /api/workers/<name>/check-usage`), or
-`agentloop check-usage <worker>`, asks the account once - one short haiku reply, or on Codex no model call at all - and keeps its
+`agentloop check-usage <worker>`, asks the account once - one short haiku reply, or on Codex and OpenCode Go no model call at all - and keeps its
 report as the worker's last; the paused loops read it within seconds and go on if it is past none
 of its limits. It runs only when asked: if the account is still on extra usage, that one reply is
 billed. The command exits 0 when the worker is past none of its limits, 1 otherwise.
@@ -567,6 +568,31 @@ CLI. [codex.md](codex.md) is a guide to setting one up. Add one on the page, cho
 
 What guards its sessions is under "A Codex session's guard".
 
+**An OpenCode Go worker** (item `opencode-go`, an experiment): a worker with `engine: "opencode"` runs
+its sessions on the models of an [OpenCode Go](https://opencode.ai/docs/go/) subscription. The program
+is Codex CLI, with Go as its model provider, so what is said above of a Codex worker's sessions, guard,
+MCP servers and program holds for it. [opencode.md](opencode.md) sets one up. What differs:
+- **Its folder** is a `CODEX_HOME` of its own, `~/.codex-opencode` unless `opencode` names another. It
+  needs no login and nothing in it: the provider is in the profile AgentLoop writes before each session. Codex's `shell_snapshot` is off
+  there, since it writes the environment, the key with it, to a file in that folder.
+- **Signing in** is by an API key alone. `signIn` is `{"apiKey": VARIABLE}`, or absent for the key in
+  `OPENCODE_API_KEY`; a session gets it as `OPENCODE_API_KEY` either way. Whether the key does is asked
+  of Go's usage address, with no model call. The key is the account: two workers on one variable
+  share its usage, whatever their folders.
+- **Models** come from the run setting `opencodeRoutes`, which works as `codexRoutes` does, and from the
+  worker's own `routes` over that. A route neither names a model for runs on `glm-5.3`. The page
+  offers the models Go lists, asked for at most once a day (`opencode/models.json` in the data
+  folder). AgentLoop describes them to Codex in `agentloop-models.json` in the worker's folder.
+- **Usage and limits** are asked of Go as a session begins, every three minutes while it works, and as it
+  ends. Go has three windows: `five_hour`, `seven_day` and `monthly`, each of which `limits` may name.
+  An API key here has windows, where a Claude or a Codex worker's is billed per use.
+- **Extra usage** is the balance of the OpenCode account, when its **Use balance** is on: a session that
+  goes on with a window used up is taken to be spending it, and `extraUsage` says whether it may.
+- **Cost** is worked out from Go's list prices, or the worker's own `prices` over them. It is what the
+  tokens would come to, not a bill, and leaves out the higher rates some models have for long
+  contexts or at busy hours.
+- **`auto`** leaves one out unless `autoWorkers` names it, as it does a Codex worker.
+
 **The Claude half** (item `accounts`, `agentloop accounts` until the page has it):
 - **Found:** `~/.claude` as the default account and every `~/.claude-account*` folder that no
   worker names yet are offered to be added, named `default` or the folder's name less `.claude-`.
@@ -633,7 +659,7 @@ project's:
   score, so a fresher worker can win. Its blocks - a window used up, a refusal, a limit of its own -
   hold it as any other's.
 
-A worker `autoWorkers` does not name is `"include"` on Claude and `"exclude"` on Codex, so that a
+A worker `autoWorkers` does not name is `"include"` on Claude and `"exclude"` on Codex and OpenCode Go, so that a
 loop's work moves to another company's models only when the owner says so. A pick that moves the
 loop to a worker on the other engine writes that engine's guide and session settings before its
 next session. Two workers on one Claude folder are
@@ -775,7 +801,8 @@ One set of keys, wherever they are written:
 | --- | --- | --- |
 | `routes` | `triage` opus/medium, `trivial` sonnet/medium, `low` sonnet/high, `medium` opus/medium, `high` opus/high, `unassigned` opus/medium, `voice` sonnet/medium, `file` sonnet/medium | `$Routes`; `voice` and `file` are not the script's |
 | `codexRoutes` | `{}`: on a Codex worker, the model, effort or both for any of the routes, over the efforts of `routes`: `{"high": {"model": "gpt-6.3-astra", "effort": "xhigh"}}`. A route or a half left out is Codex's own default model and the effort of `routes`. See "A Codex worker" | not the script's |
-| `autoWorkers` | `{}`: how each worker, by its name, takes part in an `auto` loop's pick: `"exclude"`, `"include"` or `"force"`, as `{"codex-a": "force", "claude-b": "exclude"}`. One it does not name is `"include"` on Claude, `"exclude"` on Codex. Merged per worker. Not in a project's settings. See "The auto worker" | not the script's |
+| `opencodeRoutes` | `{}`: the same on an OpenCode Go worker, with Go's models: `{"high": {"model": "kimi-k3", "effort": "max"}}`. A model left out is `glm-5.3`. See "An OpenCode Go worker" | not the script's |
+| `autoWorkers` | `{}`: how each worker, by its name, takes part in an `auto` loop's pick: `"exclude"`, `"include"` or `"force"`, as `{"codex-a": "force", "claude-b": "exclude"}`. One it does not name is `"include"` on Claude, `"exclude"` on Codex and OpenCode Go. Merged per worker. Not in a project's settings. See "The auto worker" | not the script's |
 | `workerTags` | `{}`: for each worker, by its name, the tags an item must have, all of them, and must not have, any of them, for the worker to take it in this loop, as `{"claude-b": {"require": ["ui"], "exclude": ["docs"]}}`. Merged per worker. Only in a loop's settings, not in `defaults` or a project's. See "Which items a worker may take, by their tags" | not the script's |
 | `escalation` | opus/medium | `$Escalation` |
 | `buildAfterTriage` | `["medium", "high"]` | `$BuildAfterTriage` |
@@ -1133,8 +1160,8 @@ Read in this order, each layer overriding the one before:
 3. the project's `settings`, from its definition;
 4. the loop's `settings`.
 
-The project's choice beats a machine-wide default, and a loop's own beats both. `routes` and
-`codexRoutes` merge per key, as the script merges `$Routes` (a layer that names `low` replaces `low` only), and
+The project's choice beats a machine-wide default, and a loop's own beats both. `routes`,
+`codexRoutes` and `opencodeRoutes` merge per key, as the script merges `$Routes` (a layer that names `low` replaces `low` only), and
 `autoWorkers` and `workerTags` per worker; every other key
 replaces. An unknown key is an error, so a misspelling does not pass silently. `loop-settings.json`
 (permissions and the guard hook) is not a setting: it stays the app's, and is written for each
@@ -1203,7 +1230,7 @@ remove it.
 
 ## A Codex session's guard
 
-The sessions of a Codex worker (see "Workers") run on Codex CLI (item `codex-engine`). Such a
+The sessions of a Codex worker (see "Workers"), and of an OpenCode Go one, run on Codex CLI (item `codex-engine`). Such a
 session has the permissions a Claude session has: Codex's own sandbox and approvals are off, and the guard stands in front of its calls.
 
 - **What the guard looks at:** every shell command; the files a patch names (not what it writes in

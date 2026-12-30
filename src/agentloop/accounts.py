@@ -2,7 +2,7 @@
 in, the default worker, two loops on one account, and the last usage each worker's sessions reported.
 
 What an account is - its folder, whether it is logged in, the command that logs it in - is its
-engine's to say (engine.py). A worker's `claude` or `codex` names that folder (docs/settings.md); the
+engine's to say (engine.py). A worker's `claude`, `codex` or `opencode` names that folder (docs/settings.md); the
 Overseer half is config's.
 
 Differences from the script, each deliberate:
@@ -226,14 +226,14 @@ def check_usage(worker: config.Worker, setting: str | None = None) -> CheckedUsa
     no session runs while they are paused, so a usage reset done on the account is seen only once
     the old report's window resets; this is what lets them see it sooner. Run only when a person
     asks: on extra usage Claude's probe, one short reply, is billed past the plan, which is why no
-    loop runs it by itself (item 83ys); Codex's makes no model call. A report still past a limit is kept too, for its reset time is
+    loop runs it by itself (item 83ys); Codex's and OpenCode Go's make no model call. A report still past a limit is kept too, for its reset time is
     the fresh one. `setting` is the program as the machine settings name it, as a loop finds it.
 
     A ValueError for a worker on an API key, or one whose sign-in variable is not set (naming the
     variable, never its value), or when its program cannot be found."""
-    if worker.sign_in_kind == "apiKey":
-        raise ValueError(NO_WINDOWS.format(worker=worker.name))
     its = engine.of(worker)
+    if its.per_use(worker):
+        raise ValueError(NO_WINDOWS.format(worker=worker.name))
     try:
         program = its.find_program(setting)
         variables = its.account_variables(its.account(worker), worker.sign_in)

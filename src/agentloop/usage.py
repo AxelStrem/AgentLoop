@@ -209,14 +209,17 @@ def wait_out(
 
 # What the account has used
 
+# The windows the usage line says, by the name it gives each.
+LINE_WINDOWS = (("five_hour", "5-hour"), ("seven_day", "weekly"), ("monthly", "monthly"))
+
 def usage_line(rate: dict | None, account: str) -> str | None:
-    """How much of the account's allowance is used, five-hour and weekly, and when each resets, as the
-    last report said (`Write-Usage`); None until a session has reported."""
+    """How much of the account's allowance is used, five-hour, weekly and - on OpenCode Go - monthly, and
+    when each resets, as the last report said (`Write-Usage`); None until a session has reported."""
     windows = (rate or {}).get("unifiedWindows")
     if not windows:
         return None
     parts = []
-    for key, name in (("five_hour", "5-hour"), ("seven_day", "weekly")):
+    for key, name in LINE_WINDOWS:
         w = windows.get(key)
         if not w:
             continue
@@ -234,7 +237,7 @@ def usage_resets(rate: dict | None) -> dict[str, float]:
     usage-limit-reset-local-time)."""
     windows = (rate or {}).get("unifiedWindows") or {}
     resets = {}
-    for key, name in (("five_hour", "5-hour"), ("seven_day", "weekly")):
+    for key, name in LINE_WINDOWS:
         at = _number((windows.get(key) or {}).get("resetsAt"))
         if at:
             resets[name] = at

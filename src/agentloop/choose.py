@@ -25,7 +25,7 @@ by worker: "exclude" leaves a worker out, "include" judges it with the rest, and
 before the others whatever weekly usage it has left - its week is to be spent first - as long as
 its 5-hour window has room (FORCE_ROOM5); with less, it is judged with the rest on its score, the
 week still not counted against it. A worker the setting does not name is "include" on Claude and
-"exclude" on Codex, so that work planned for Claude's models goes to another company's only when
+"exclude" on Codex and OpenCode Go, so that work planned for Claude's models goes to another company's only when
 the owner says so. Two
 workers on one Claude folder are one account (`engine.same_account`): they share its usage
 report, the newest either of them kept, and its count of loops at work.
@@ -194,7 +194,7 @@ def _percent(share: float | None) -> str:
 
 def mode(worker: config.Worker, modes: dict | None) -> str:
     """How a worker takes part in a pick, by the run setting `autoWorkers`: its own entry, else
-    "include" on Claude and "exclude" on Codex."""
+    "include" on Claude and "exclude" on any other engine."""
     named = (modes or {}).get(worker.name)
     if named in config.AUTO_MODES:
         return named
@@ -256,6 +256,8 @@ def _no_sign_in(w: config.Worker) -> str | None:
                 return f"cannot sign in to {its.name} with its signIn, {kind}"
             return f"has no sign-in: {variable} is not set"
         return None
+    if not its.signs_in_by_folder:
+        return None if any(os.environ.get(name) for name in its.sign_in_names) else f"has no sign-in: {its.sign_in_names[0]} is not set"
     account = its.account(w)
     if account and not config.expand(account).is_dir():
         return f"has no sign-in: its folder {account} is missing"
@@ -310,7 +312,7 @@ def refused(report: tuple[float, dict] | None, now: float, windows: bool = True)
             return f"refused by a usage limit until {usage.clock(resets)}", resets
         if resets is None and at is not None and now - at < REFUSAL_HOLDS:
             return "refused by a usage limit lately", at + REFUSAL_HOLDS
-    for key, name in (("five_hour", "5-hour"), ("seven_day", "weekly")):
+    for key, name in usage.LINE_WINDOWS:
         used, resets = _window(rate, key, now)
         if windows and used is not None and used >= 1.0:
             return f"its {name} usage is used up" + (f" until {usage.clock(resets)}" if resets else ""), resets

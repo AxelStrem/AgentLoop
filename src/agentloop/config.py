@@ -57,10 +57,12 @@ DEFAULTS: dict[str, Any] = {
     # models are Claude's. A route it leaves out, or a field, is Codex's own default model and the
     # effort `routes` gives; a worker's own `routes` go over it.
     "codexRoutes": {},
+    # The same for an OpenCode Go worker (item opencode-go); a model left out is `glm-5.3`.
+    "opencodeRoutes": {},
     # Not the script's, which has one account (item auto-select-agent-modes): how each worker, by
     # its name, takes part in an auto loop's pick (choose.py) - "exclude", "include", or "force",
     # picked before the others whatever weekly usage it has left, while its 5-hour window has room.
-    # A worker it does not name is "include" on Claude and "exclude" on Codex. The machine's to
+    # A worker it does not name is "include" on Claude and "exclude" on another. The machine's to
     # say, in its defaults or a loop's settings, merged worker by worker - never a project's.
     "autoWorkers": {},
     # Not the script's either (item account-tag-rules): the tags an item must have, all of them, and
@@ -269,6 +271,8 @@ def check_run_settings(where: str, field: str, settings: Any) -> None:
                 _check_route(where, f"{at}.{name}", route)
         elif key == "codexRoutes":
             settings[key] = _partial_routes(where, at, value, "Codex's default")
+        elif key == "opencodeRoutes":
+            settings[key] = _partial_routes(where, at, value, "the default")
         elif key == "autoWorkers":
             # A name no worker has is kept: the worker may be added later, or was removed.
             if not isinstance(value, dict):
@@ -576,15 +580,17 @@ class Worker:
     # column or a mention, and leave those for no one to other loops (item assigned-only).
     assigned_only: bool = False
     # The program its sessions run on, and on Codex the account's folder, as `claude` is on Claude
-    # (items codex-engine, codex-worker): the one of the two that is not its engine's is None.
+    # (items codex-engine, codex-worker), and `opencode` on OpenCode Go (item opencode-go): those
+    # that are not its engine's are None.
     engine: str = "claude"
     codex: str | None = None
     # Its own model, effort or both for the routes it names, laid over the loop's (item
     # codex-worker): {"high": {"model": ..., "effort": ...}}.
     routes: dict = field(default_factory=dict)
-    # On Codex, what each model's tokens cost, in dollars per million (item codex-usage):
+    # On Codex and OpenCode Go, what each model's tokens cost, in dollars per million (item codex-usage):
     # {"gpt-x": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}. Codex says only the tokens.
     prices: dict = field(default_factory=dict)
+    opencode: str | None = None
 
     @property
     def enforced_limits(self) -> dict | None:
@@ -613,7 +619,9 @@ VARIABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # The programs a worker's sessions may run on, each also the name of the worker's setting that
 # holds its account's folder (engine.py).
-ENGINES = ("claude", "codex")
+ENGINES = ("claude", "codex", "opencode")
+# How a message names each.
+ENGINE_LABELS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode Go"}
 
 
 @dataclass
@@ -799,7 +807,7 @@ def _worker_routes(where: str, at: str, raw: Any) -> dict:
 
 
 def _partial_routes(where: str, at: str, raw: Any, beneath: str) -> dict:
-    """Routes laid over others, a worker's or the run setting `codexRoutes`: for each route named,
+    """Routes laid over others, a worker's or the run setting `codexRoutes` or `opencodeRoutes`: for each route named,
     a model, an effort or both, what is left out or null being `beneath`'s. The nulls are dropped."""
     if raw is None:
         return {}
@@ -825,8 +833,8 @@ def _prices(where: str, at: str, raw: Any, its_engine: str) -> dict:
     would be a wrong one."""
     if raw is None:
         return {}
-    if its_engine != "codex":
-        raise ConfigError(where, at, "this worker runs on Claude, which says what its sessions cost: prices are a Codex worker's")
+    if its_engine == "claude":
+        raise ConfigError(where, at, "this worker runs on Claude, which says what its sessions cost: prices are a Codex worker's or an OpenCode Go one's")
     each = '{"input": 1.0, "cachedInput": 0.1, "output": 8.0}, dollars per million tokens'
     if not isinstance(raw, dict):
         raise ConfigError(where, at, f"null, or for each model {each}")
@@ -867,16 +875,18 @@ def parse_settings(raw: dict, path: Path) -> Settings:
         its_engine = w.get("engine") or "claude"
         if its_engine not in ENGINES:
             raise ConfigError(where, f"{at}.engine", " or ".join(f'"{v}"' for v in ENGINES) + ", the program its sessions run on")
-        claude, codex = w.get("claude"), w.get("codex")
-        # One engine's folder on a worker of the other is a worker set up as something it is not.
-        if claude is not None and its_engine != "claude":
-            raise ConfigError(where, f"{at}.claude", "this worker runs on Codex: its folder goes in codex")
-        if codex is not None and its_engine != "codex":
-            raise ConfigError(where, f"{at}.codex", 'this worker runs on Claude: its folder goes in claude, unless its engine is "codex"')
+        claude, codex, opencode = (w.get(name) for name in ENGINES)
+        # One engine's folder on a worker of another is a worker set up as something it is not.
+        for folder in ENGINES:
+            if w.get(folder) is not None and folder != its_engine:
+                raise ConfigError(where, f"{at}.{folder}", f'this worker runs on {ENGINE_LABELS[its_engine]}: its folder goes in {its_engine}, '
+                                                           f'unless its engine is "{folder}"')
         if claude is not None and not _text(claude):
             raise ConfigError(where, f"{at}.claude", "the Claude config folder, or null for the default account")
         if codex is not None and not _text(codex):
             raise ConfigError(where, f"{at}.codex", "the Codex folder, CODEX_HOME, or null for ~/.codex")
+        if opencode is not None and not _text(opencode):
+            raise ConfigError(where, f"{at}.opencode", "the Codex folder its sessions run in, or null for ~/.codex-opencode")
         overseer = w.get("overseer")
         if overseer is not None:
             if not isinstance(overseer, dict) or not _text(overseer.get("server")) or not _text(overseer.get("keyFile")):
@@ -892,6 +902,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             raise ConfigError(where, f"{at}.signIn",
                               "null for the folder's login, or {\"token\": VARIABLE} or {\"apiKey\": VARIABLE}: "
                               "the name of the environment variable holding it, never the secret")
+        if sign_in is not None and its_engine == "opencode" and "token" in sign_in:
+            raise ConfigError(where, f"{at}.signIn", 'a token is Claude\'s: an OpenCode Go worker signs in with {"apiKey": VARIABLE}')
         if sign_in is not None and its_engine == "codex" and "token" in sign_in:
             raise ConfigError(where, f"{at}.signIn", "a token is Claude's: a Codex worker signs in by its folder's login, or with "
                               '{"apiKey": VARIABLE}')
@@ -908,7 +920,7 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             raise ConfigError(where, f"{at}.assignedOnly", "true for its loops to take only the items assigned to its account; false or absent for those for no one too")
         workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage, assigned_only,
                               its_engine, codex, _worker_routes(where, f"{at}.routes", w.get("routes")),
-                              _prices(where, f"{at}.prices", w.get("prices"), its_engine)))
+                              _prices(where, f"{at}.prices", w.get("prices"), its_engine), opencode))
 
     # Each loop's own keys checked first, then each copy filled in from the loop it is like, which
     # may come after it in the file.
@@ -1078,7 +1090,7 @@ def load_machine(path: Path | None = None) -> Machine:
 # Run settings, layered
 
 # The run settings whose layers merge route by route: one that names `low` replaces `low` only.
-ROUTE_SETTINGS = ("routes", "codexRoutes", "autoWorkers", "workerTags")
+ROUTE_SETTINGS = ("routes", "codexRoutes", "opencodeRoutes", "autoWorkers", "workerTags")
 
 
 def merge_layers(*layers: dict | None) -> dict:
@@ -1096,7 +1108,7 @@ def merge_layers(*layers: dict | None) -> dict:
 
 def effective_settings(*layers: dict | None) -> dict:
     """The app's defaults, then each layer in turn: the machine's `defaults`, the project's
-    `settings`, the loop's `settings`. `routes` and `codexRoutes` merge per route, and
+    `settings`, the loop's `settings`. `routes`, `codexRoutes` and `opencodeRoutes` merge per route, and
     `autoWorkers` and `workerTags` per worker, as the script
     merges a project's Routes over `$Routes`; every other key replaces."""
     result = copy.deepcopy(DEFAULTS)

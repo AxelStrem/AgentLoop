@@ -2,7 +2,8 @@
 it, its command line, variables and settings file, what its stream says, its transcripts, its
 accounts and their logins, and asking an account whether its usage is back.
 
-`Engine` is the interface, and `Claude` and `Codex` (item codex-engine) what implements it. The
+`Engine` is the interface, and `Claude`, `Codex` (item codex-engine) and `OpenCode` (item
+opencode-go), which is Codex on OpenCode Go's models, what implements it. The
 loop, the page and the command line ask `of(worker)` for a worker's engine and never name a
 program's own flags, files or variables themselves. What is the same whichever program runs is
 elsewhere: running a session to its end is session.py's, waiting a limit out usage.py's, and the
@@ -45,6 +46,7 @@ Differences from the script, each deliberate:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -60,7 +62,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from agentloop import config, fileowner, session, tools, usage
+from agentloop import config, fileowner, opencode, session, tools, usage
 from agentloop.session import Event, SessionError, SessionResult, SessionSpec, Spent
 
 # How long `claude auth status` may take, in seconds, before the answer counts as unknown.
@@ -117,6 +119,9 @@ class Engine(ABC):
 
     # The program's name, as messages write it.
     name: str
+    # The program itself, which two engines may share: what an update must not touch while a session
+    # of either runs (cliupdate.py).
+    program: str
     # The variable that names its account's folder, and that folder's name in the home folder when
     # no variable does.
     home_variable: str
@@ -124,6 +129,10 @@ class Engine(ABC):
     # Whether the models a project's routes name are this program's: they are Claude's. One whose
     # they are not is told no model, unless its worker names one (item codex-worker).
     project_models: bool
+    # For one whose they are not: the run setting that names its own for each route, and the model
+    # of a route neither that nor its worker names one for; empty leaves it to the program.
+    routes_setting: str = ""
+    default_model: str = ""
     # The file in an account's folder that signing in writes, and the variables of the app's own
     # environment that sign every worker in instead.
     login_file: str
@@ -131,6 +140,19 @@ class Engine(ABC):
     # Whether its reader is given what the program says on stderr (`aside`), rather than that going
     # where the app's own goes.
     reads_stderr = False
+    # Whether a worker with no `signIn` signs in by a login in its folder, which then has to be there.
+    signs_in_by_folder = True
+    # Whether an account signed in to with an API key has usage windows, as a plan has, rather than
+    # being billed per use.
+    key_has_windows = False
+
+    def per_use(self, worker: config.Worker) -> bool:
+        """Whether the worker's sessions are billed per use, with no window to wait out or to show."""
+        return worker.sign_in_kind == "apiKey" and not self.key_has_windows
+
+    def same_account(self, a: config.Worker, b: config.Worker) -> bool:
+        """Whether two workers of this engine are on one account."""
+        return self.same_home(self.account(a), self.account(b))
 
     # An account's folder
 
@@ -348,6 +370,7 @@ class Claude(Engine):
     """Claude Code, `claude`. Its account is a Claude config folder."""
 
     name = "claude"
+    program = "claude"
     home_variable = "CLAUDE_CONFIG_DIR"
     home_name = ".claude"
     project_models = True
@@ -784,9 +807,14 @@ class Codex(Engine):
       codex-usage). It counts tokens and never dollars: those come of the worker's own `prices`."""
 
     name = "codex"
+    program = "codex"
     home_variable = "CODEX_HOME"
     home_name = ".codex"
     project_models = False
+    routes_setting = "codexRoutes"
+    _resume = "codex resume"
+    # Codex's features that no session of the engine has.
+    _features_off: tuple[str, ...] = ()
     login_file = "auth.json"
     sign_in_names = ("CODEX_API_KEY",)
     reads_stderr = True
@@ -877,7 +905,7 @@ class Codex(Engine):
             lines.append(f"model_reasoning_effort = {_toml(spec.route.effort)}")
         if spec.one_turn:
             lines += ['approval_policy = "never"', 'web_search = "disabled"', "", "[agents]", "enabled = false"]
-        lines += ["", "[features]", "hooks = true", *(f"{name} = false" for name in (_NO_TOOLS if spec.one_turn else ()))]
+        lines += ["", "[features]", "hooks = true", *(f"{name} = false" for name in (*self._features_off, *(_NO_TOOLS if spec.one_turn else ())))]
         # A session's commands run in its whole environment, as Claude's do, whatever the owner's
         # config.toml leaves out of it: tracker.py reaches the server by variables it holds, and
         # Codex can leave out those with KEY or TOKEN in their names.
@@ -1034,9 +1062,9 @@ class Codex(Engine):
         folder = str(self.home(account)) if account else None
         if windows:
             prefix = f"$env:CODEX_HOME = {_quote_powershell(folder)}; " if folder else ""
-            return f"cd {_quote_powershell(str(workdir))}; {prefix}codex resume {session_id}"
+            return f"cd {_quote_powershell(str(workdir))}; {prefix}{self._resume} {session_id}"
         prefix = f"CODEX_HOME={shlex.quote(folder)} " if folder else ""
-        return f"cd {shlex.quote(str(workdir))} && {prefix}codex resume {session_id}"
+        return f"cd {shlex.quote(str(workdir))} && {prefix}{self._resume} {session_id}"
 
     # Signing in
 
@@ -1118,6 +1146,210 @@ class Codex(Engine):
 
     def sign_in_hint(self, sign_in: dict) -> str:
         return f"set {next(iter(sign_in.values()))} to an API key from OpenAI's platform, where agentloop runs"
+
+
+# OpenCode Go
+
+# How Codex ends a turn that Go refused for the key, and how one is that a limit stopped, for when Go
+# cannot be asked. What Go says then was not seen when this was written.
+_GO_REFUSED = re.compile(r"\bstatus 401\b|invalid credential", re.I)
+_GO_NOT_COVERED = re.compile(r"EntitlementError|subscription required", re.I)
+_GO_LIMIT = re.compile(r"\b(402|429)\b|\blimits?\b|\bbalance\b|\bcredits?\b", re.I)
+
+# How often Go is asked what the account has used while a session works, in seconds.
+GO_ASKED_EVERY = 180
+
+
+class OpenCode(Codex):
+    """OpenCode Go's models, run by Codex CLI (item opencode-go, an experiment): Go speaks the API Codex
+    does, for every text model it has. Tried with codex-cli 0.180.0 on Linux; Windows and macOS are
+    untried. What Go says of itself is read in opencode.py.
+
+    - **Its folder is a CODEX_HOME of its own,** `~/.codex-opencode` when the worker names none. The
+      variable is always set, or a session would be Codex's, in `~/.codex`.
+    - **The provider and the models are in the profile** written before each session, so the folder needs
+      nothing in it. A second profile, `opencode-go`, has them alone, to resume a session by hand.
+    - **The key is all there is to sign in with,** and it is the account: it has windows, as a plan has.
+    - **Its stream and its rollout say nothing of the limits.** Go is asked beside them, as a session
+      begins, every few minutes and as it ends."""
+
+    name = "opencode"
+    home_name = ".codex-opencode"
+    routes_setting = "opencodeRoutes"
+    # Codex's own default is a model Go does not have.
+    default_model = "glm-5.3"
+    sign_in_names = ("OPENCODE_API_KEY",)
+    key_has_windows = True
+    signs_in_by_folder = False
+
+    # Codex writes the shell's whole environment to a file in its folder, for its commands to start
+    # from, and leaves it there when a session is killed: the key would be in it.
+    _features_off = ("shell_snapshot",)
+
+    PROVIDER = "opencode-go"
+    _resume = f"codex resume -p {PROVIDER}"
+    # Where Go is, for a test to put another in its place.
+    base = opencode.BASE
+
+    def account(self, worker: config.Worker) -> str | None:
+        return worker.opencode
+
+    def same_account(self, a: config.Worker, b: config.Worker) -> bool:
+        """The key's account, whatever the folders: by the variable it is in, never by the key."""
+        return self._variable(a.sign_in) == self._variable(b.sign_in)
+
+    def found(self, workers: list[config.Worker], home: Path | None = None) -> list[Found]:
+        """None: there is no login to find in a folder."""
+        return []
+
+    # A session
+
+    def catalog_file(self, spec: SessionSpec) -> Path:
+        return self.home(spec.variables.get(self.home_variable)) / "agentloop-models.json"
+
+    def own_catalog(self, program: str) -> list[str]:
+        return [program, "debug", "models", "--bundled"]
+
+    def prepare(self, spec: SessionSpec) -> None:
+        """The catalog, before the profile that names it, and the profile to resume by hand with."""
+        try:
+            own = json.loads(_run_ended(self.own_catalog(spec.program), session.build_env(spec.variables), STATUS_TIMEOUT))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            own = None
+        made = opencode.catalog(opencode.models(self.base), own)
+        if made:
+            # A session does without it, or with the one before.
+            with contextlib.suppress(OSError):
+                opencode.write_whole(self.catalog_file(spec), json.dumps(made, indent=1))
+        super().prepare(spec)
+        by_hand = "\n".join(["# Written by AgentLoop, to resume a session by hand; a change made here is lost.",
+                             *self._provider(spec), "", *self._provider_table()])
+        with contextlib.suppress(OSError):
+            opencode.write_whole(self.home(spec.variables.get(self.home_variable)) / f"{self.PROVIDER}.config.toml", by_hand + "\n")
+
+    def _provider(self, spec: SessionSpec) -> list[str]:
+        catalog = self.catalog_file(spec)
+        return [f"model_provider = {_toml(self.PROVIDER)}",
+                *([f"model_catalog_json = {_toml(_slashes(catalog))}"] if catalog.is_file() else [])]
+
+    def _provider_table(self) -> list[str]:
+        return [f"[model_providers.{self.PROVIDER}]", 'name = "OpenCode Go"', f"base_url = {_toml(self.base + '/openai/v1')}",
+                f"env_key = {_toml(self.sign_in_names[0])}", 'wire_api = "responses"']
+
+    def profile_text(self, spec: SessionSpec, windows: bool | None = None) -> str:
+        # TOML's keys of the top level go before its first table.
+        note, rest = super().profile_text(spec, windows).split("\n", 1)
+        return "\n".join([note, *self._provider(spec), rest.rstrip("\n"), "", *self._provider_table()]) + "\n"
+
+    def account_variables(self, account: str | None, sign_in: dict | None = None,
+                          environ: dict[str, str] | None = None) -> dict[str, str | None]:
+        return {self.home_variable: str(self.home(account)), **self.sign_in_variables(sign_in, environ)}
+
+    def session_variables(self, account: str | None, sign_in: dict | None = None,
+                          environ: dict[str, str] | None = None) -> dict[str, str | None]:
+        """And OpenAI's key taken out, with Claude's."""
+        return {"CODEX_API_KEY": None, **super().session_variables(account, sign_in, environ)}
+
+    def reader(self, on_event: Callable[[Event], None] | None = None, spec: SessionSpec | None = None) -> CodexReader:
+        if spec is None:
+            return CodexReader(on_event)
+        account = spec.variables.get(self.home_variable)
+        prices = {**opencode.prices(opencode.kept_models()[1]), **(spec.prices or {})}
+        rollout = Rollout(lambda name: self.find_transcript(name, account), prices, spec.session_id if spec.resume else None)
+        return OpenCodeReader(on_event, self.marks(spec), spec.route.model, rollout, lambda: self.meters(spec.variables))
+
+    def meters(self, variables: dict[str, str | None]) -> dict | None:
+        """What Go says the account of a session's variables has used, or None when it does not say."""
+        name = self.sign_in_names[0]
+        key = variables[name] if name in variables else os.environ.get(name)
+        if not key:
+            return None
+        try:
+            return opencode.usage(key, self.base)
+        except (opencode.Refused, OSError, ValueError):
+            return None
+
+    def limited(self, result: SessionResult, per_use: bool = False) -> bool:
+        """Whether a limit of Go's stopped it: it failed and Go says a meter is used up
+        (`OpenCodeReader.finish`), or cannot be asked and the error speaks of one."""
+        final = result.final
+        if result.unguarded or (final and not final.get("is_error")):
+            return False
+        if result.rate is not None:
+            return usage.blocked(result.rate)
+        return _GO_LIMIT.search(str((final or {}).get("result") or "")) is not None
+
+    def signed_out(self, result: SessionResult) -> str | None:
+        final = result.final
+        said = str(final.get("result") or "") if final and final.get("is_error") else ""
+        if _GO_NOT_COVERED.search(said):
+            return "OpenCode Go says the key's account has no Go subscription"
+        if _GO_REFUSED.search(said):
+            return "OpenCode Go refused the key"
+        return f"{self.sign_in_names[0]} is not set" if "Missing environment variable" in said else None
+
+    def login_trouble(self, account: str | None) -> str | None:
+        return None
+
+    def probe(self, program: str, variables: dict[str, str | None], settings: Path, logdir: Path) -> usage.Probe:
+        """Asked of Go, with no model call. When it does not answer, the loop waits for the reset."""
+        meters = self.meters(variables)
+        rate = opencode.rate(meters) if meters is not None else None
+        return usage.Probe(rate is not None and not usage.blocked(rate), rate)
+
+    def resume_command(self, session_id: str, workdir: Path, account: str | None = None, windows: bool | None = None) -> str:
+        """The key is not in it: OPENCODE_API_KEY has to be set where it is run."""
+        return super().resume_command(session_id, workdir, str(self.home(account)), windows)
+
+    # Signing in
+
+    def _variable(self, sign_in: dict | None) -> str:
+        return next(iter(sign_in.values())) if sign_in else self.sign_in_names[0]
+
+    def sign_in_variables(self, sign_in: dict | None, environ: dict[str, str] | None = None) -> dict[str, str | None]:
+        """The key as the variable the profile names. A worker that names none has the app's own."""
+        if not sign_in:
+            return {}
+        if next(iter(sign_in)) != "apiKey":
+            raise SessionError("An OpenCode Go worker signs in with an API key, not with a token.")
+        variable = self._variable(sign_in)
+        value = (os.environ if environ is None else environ).get(variable)
+        if not value:
+            raise SessionError(f"{variable} is not set: the worker signs in to OpenCode Go with the API key it holds.")
+        return {self.sign_in_names[0]: value}
+
+    def status(self, program: str, account: str | None, timeout: float = STATUS_TIMEOUT, macos: bool | None = None,
+               sign_in: dict | None = None, environ: dict[str, str] | None = None) -> Login:
+        """Asked of Go with the key, by what it has used: no model call."""
+        variable = self._variable(sign_in)
+        key = (os.environ if environ is None else environ).get(variable)
+        if not key:
+            return Login("out", "variable", detail=f"{variable} is not set")
+        try:
+            opencode.usage(key, self.base)
+        except opencode.Refused as error:
+            if error.status == 401:
+                return Login("out", "variable", detail=f"OpenCode Go refused the key in {variable}")
+            if error.kind == "EntitlementError":
+                return Login("out", "variable", detail=f"the account of the key in {variable} has no OpenCode Go subscription")
+            return Login("unknown", self.name, detail=f"OpenCode Go answered {error}")
+        except (OSError, ValueError) as error:
+            return Login("unknown", self.name, detail=f"OpenCode Go could not be asked ({type(error).__name__})")
+        return Login("in", self.name, "API key", "Go")
+
+    def login_command(self, account: str | None, windows: bool | None = None) -> str:
+        return self.sign_in_hint({"apiKey": self.sign_in_names[0]}) + ", or name the variable that holds one as what the worker signs in with"
+
+    def login_argv(self, program: str, sign_in: dict | None) -> list[str]:
+        raise SessionError("An API key is made on OpenCode's console, not by a program: " + self.sign_in_hint(sign_in or {"apiKey": self.sign_in_names[0]}) + ".")
+
+    def sign_in_line(self, account: str | None, sign_in: dict | None, environ: dict[str, str] | None = None) -> str:
+        variable = self._variable(sign_in)
+        unset = "" if (os.environ if environ is None else environ).get(variable) else f" - {variable} is not set"
+        return f"signs in with an OpenCode Go API key, from {variable}{unset}"
+
+    def sign_in_hint(self, sign_in: dict) -> str:
+        return f"set {self._variable(sign_in)} to an API key from OpenCode's console (https://opencode.ai/console), where agentloop runs"
 
 
 # What Codex's stream says
@@ -1455,6 +1687,68 @@ class CodexReader:
         self._on_event(Event("result", data=r.final))
 
 
+class OpenCodeReader(CodexReader):
+    """Codex's stream, with what the account has used asked of Go beside it: `ask` gives its meters, or
+    None. Each asking while the session works is made on a thread that ends with it, so that the stream
+    is never kept waiting."""
+
+    def __init__(self, on_event: Callable[[Event], None] | None, marks: Path | None, model: str | None, rollout: Rollout,
+                 ask: Callable[[], dict | None]):
+        super().__init__(on_event, marks, model, rollout)
+        self._ask = ask
+        self._asked_at: float | None = None
+        # The last meters an asking gave, and those last told of.
+        self._meters: dict | None = None
+        self._told: dict | None = None
+        # The model's answers since a meter was seen used up, by the tokens they add: with more than
+        # the one that was under way, the session is on the account's balance.
+        self._output = 0
+        self._past_full = 0
+
+    def line(self, line: str) -> None:
+        now = time.monotonic()
+        if self._asked_at is None or now - self._asked_at >= GO_ASKED_EVERY:
+            self._asked_at = now
+            threading.Thread(target=self._look, daemon=True).start()
+        super().line(line)
+
+    def _look(self) -> None:
+        self._meters = self._ask() or self._meters
+
+    def _limits(self) -> bool:
+        if self._name:
+            self._rollout.read(self._name)
+        output, was = self._rollout.spent.output, self._output
+        self._output = output
+        if usage.using_overage(self.result.rate) and output > was:
+            self._past_full += 1
+        meters = self._meters
+        if meters is None or meters is self._told:
+            return False
+        self._told = meters
+        self.result.rate = opencode.rate(meters, working=True)
+        return self.result.rate is not None
+
+    def finish(self) -> None:
+        """Go asked once more: a session that failed with a meter used up was stopped by it, whatever
+        its error says, but for one that had gone on past that and whose error speaks of no limit."""
+        super().finish()
+        asked = self._ask()
+        meters = asked or self._meters
+        if meters is None:
+            return
+        if asked is None and self._failed() and not usage.blocked(opencode.rate(meters)):
+            # What was left a few minutes ago says nothing of why it failed: its error's words have to
+            # (`OpenCode.limited`).
+            self.result.rate = None
+            return
+        by_limit = self._failed() and (self._past_full < 2 or _GO_LIMIT.search(str(self.result.final.get("result") or "")) is not None)
+        self.result.rate = opencode.rate(meters, working=not by_limit)
+
+    def _failed(self) -> bool:
+        return bool(self.result.final and self.result.final.get("is_error"))
+
+
 # The models Codex runs, for the page to offer in a Codex route (item codex-models): each by the
 # name `codex -m` takes, the name people know it by, and the efforts it takes. Read from the
 # catalog codex-cli 0.178.0 ships with, `codex debug models --bundled`, which makes no model call:
@@ -1473,19 +1767,20 @@ CODEX_MODELS: tuple[dict, ...] = (
 
 CLAUDE = Claude()
 CODEX = Codex()
+OPENCODE = OpenCode()
 # Each by the name a worker's `engine` gives it.
-ENGINES: dict[str, Engine] = {its.name: its for its in (CLAUDE, CODEX)}
+ENGINES: dict[str, Engine] = {its.name: its for its in (CLAUDE, CODEX, OPENCODE)}
 
 
 def of(worker: config.Worker) -> Engine:
     """The engine a worker's sessions run on."""
-    return CODEX if getattr(worker, "engine", None) == CODEX.name else CLAUDE
+    return ENGINES.get(getattr(worker, "engine", None), CLAUDE)
 
 
 def same_account(a: config.Worker, b: config.Worker) -> bool:
     """Whether two workers are on one account, whose usage they then share."""
     one = of(a)
-    return one is of(b) and one.same_home(one.account(a), one.account(b))
+    return one is of(b) and one.same_account(a, b)
 
 
 # Helpers

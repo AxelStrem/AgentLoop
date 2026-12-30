@@ -1137,14 +1137,15 @@ class Run:
     @property
     def routes(self) -> dict:
         """The routes on the worker the loop is on: the settings', with the worker's own model or
-        effort over each it names. Where a project's models are not the engine's - Codex - the
-        settings' `routes` give only the effort, `codexRoutes` the model, the effort or both over
-        that, and the worker's own over both; a model none of them names is none, the program's
-        own default (items codex-worker, codex-models)."""
+        effort over each it names. Where a project's models are not the engine's - Codex, OpenCode
+        Go - the settings' `routes` give only the effort, the engine's own setting (`codexRoutes`,
+        `opencodeRoutes`) the model, the effort or both over that, and the worker's own over both; a
+        model none of them names is the engine's default, or on Codex none, the program's own (items
+        codex-worker, codex-models, opencode-go)."""
         if self.engine.project_models:
             over, none = {}, {}
         else:
-            over, none = self.settings.get("codexRoutes") or {}, {"model": ""}
+            over, none = self.settings.get(self.engine.routes_setting) or {}, {"model": self.engine.default_model}
         own = self.worker.routes
         return {name: {**route, **none, **over.get(name, {}), **own.get(name, {})}
                 for name, route in self.settings["routes"].items()}
@@ -1899,7 +1900,7 @@ class Run:
                     return None
             elif self._lost_login(self.engine.signed_out(r), login):
                 return final
-            elif not self.engine.limited(r, per_use=self.worker.sign_in_kind == "apiKey"):
+            elif not self.engine.limited(r, per_use=self.engine.per_use(self.worker)):
                 return final
             elif not self.wait_limit(r.rate):
                 return None
@@ -2624,7 +2625,7 @@ class Run:
     def usage_line(self) -> None:
         account = self._account_name()
         line = usage.usage_line(self.last_rate, account)
-        if not line and self.worker.sign_in_kind == "apiKey":
+        if not line and self.engine.per_use(self.worker):
             line = usage.per_use_line(account)
         if line:
             self.say("  " + line, "DarkCyan")
@@ -2869,7 +2870,7 @@ class Run:
             if r.rate:
                 self._took_rate(r.rate)
             if (self._lost_login(self.engine.signed_out(r), login)
-                    or not self.engine.limited(r, per_use=self.worker.sign_in_kind == "apiKey")):
+                    or not self.engine.limited(r, per_use=self.engine.per_use(self.worker))):
                 return r
             self.say(f"{waits} - {self.worker.name} is at a usage limit.", "DarkYellow")
             if not self.wait_limit(r.rate, variables):
@@ -3860,7 +3861,7 @@ class Run:
         time to look for one and no session is on it (cliupdate.py). It keeps no loop from going on."""
         if self.stop_file.exists() or self.kill_file.exists():
             return
-        cliupdate.update(self.program, self.engine.name, lambda line: self.say(f" {line}", "DarkGray"),
+        cliupdate.update(self.program, self.engine.program, lambda line: self.say(f" {line}", "DarkGray"),
                          on_start=self._setup_started, stopped=self.kill_file.exists)
 
     def _setup_started(self, process: subprocess.Popen | None) -> None:

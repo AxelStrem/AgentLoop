@@ -98,7 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     approve.add_argument("worker")
     approve.add_argument("window", nargs="?", help="five_hour, seven_day, ...; the first it is past when left out. Extra usage (overage) is never approved: a worker's extraUsage setting allows it")
     check = sub.add_parser("check-usage", help="ask a worker's account for its usage now, as the page's Check usage now: one short "
-                                               "haiku reply, billed past the plan if the account is still on extra usage; no model call on Codex")
+                                               "haiku reply, billed past the plan if the account is still on extra usage; no model call on Codex or OpenCode Go")
     check.add_argument("worker")
     build = sub.add_parser("build", help="make a runnable copy of the app at another path")
     build.add_argument("--to", help="where to build; the settings' install field when left out")
@@ -107,12 +107,13 @@ def _parser() -> argparse.ArgumentParser:
                                              "for a project's script run by hand - agentloop tracker <loop> append ...")
     tracker.add_argument("loop")
     tracker.add_argument("args", nargs=argparse.REMAINDER, help="the command and its arguments, as tracker.py takes them")
-    acc = sub.add_parser("accounts", help="this machine's Claude and Codex accounts: list them, add one as a worker, log one in")
+    acc = sub.add_parser("accounts", help="this machine's Claude, Codex and OpenCode Go accounts: list them, add one as a worker, log one in")
     acc_sub = acc.add_subparsers(dest="action", metavar="action")
     acc_sub.add_parser("list", help="the workers, whether each is logged in, and the folders found not yet added (the default)")
     add = acc_sub.add_parser("add", help="add a worker on a Claude config folder, or with --engine codex on a Codex one")
-    add.add_argument("folder", help="the config folder, or default for the default account (~/.claude, or ~/.codex)")
-    add.add_argument("--engine", choices=["claude", "codex"], default="claude", help="the program its sessions run on")
+    add.add_argument("folder", help="the config folder, or default for the default account (~/.claude, ~/.codex or ~/.codex-opencode)")
+    add.add_argument("--engine", choices=["claude", "codex", "opencode"], default="claude",
+                     help="what its sessions run on; opencode is Codex on OpenCode Go's models")
     add.add_argument("--name", help="the worker's name; the one list suggests when left out")
     login = acc_sub.add_parser("login", help="print the command that logs a worker's account in, for this OS's shell, or run it")
     login.add_argument("worker")
@@ -259,7 +260,7 @@ def _accounts(args: argparse.Namespace) -> int:
                 login = engine.Login("unknown", its.name, detail=str(absent[its]))
             else:
                 login = its.status(programs[its], account, sign_in=worker.sign_in)
-            print(f"{mark} {worker.name:<16} {its.name:<7} {account or '(default account)':<28} {login.line()}")
+            print(f"{mark} {worker.name:<16} {its.name:<8} {account or '(default account)':<28} {login.line()}")
             print(f"  {'':<16} {its.sign_in_line(account, worker.sign_in)}")
             wrong = signin.trouble(settings, worker)
             if wrong:
@@ -270,7 +271,7 @@ def _accounts(args: argparse.Namespace) -> int:
         for its in engine.ENGINES.values():
             on = "" if its is engine.CLAUDE else f" --engine {its.name}"
             for f in its.found(settings.workers):
-                print(f"  {f.name:<16} {its.name:<7} {f.account or '(default account)':<28} not added: agentloop accounts add {f.account or 'default'}{on}")
+                print(f"  {f.name:<16} {its.name:<8} {f.account or '(default account)':<28} not added: agentloop accounts add {f.account or 'default'}{on}")
         return 0
     except (config.ConfigError, session.SessionError) as error:
         print(f"agentloop accounts: {error}", file=sys.stderr)

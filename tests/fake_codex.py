@@ -13,7 +13,8 @@ codex-usage), its model the one named with `-m`, else `made-up`.
 
 As `codex app-server` it answers `account/rateLimits/read` with the first of the script's `asked`,
 the last of them again and again, and with an error when there is none. `codex login status` says
-that it is logged in."""
+that it is logged in, and `codex debug models --bundled` gives a catalog of two models, one of them plain
+(item opencode-go)."""
 import json
 import os
 import subprocess
@@ -62,6 +63,11 @@ def main() -> int:
         return app_server()
     if argv == ["login", "status"]:
         print("Logged in using ChatGPT", file=sys.stderr)
+        return 0
+    if argv == ["debug", "models", "--bundled"]:
+        say(models=[{"slug": "newest", "use_responses_lite": True}, {
+            "slug": "gpt-5.5", "use_responses_lite": False, "context_window": 272000, "shell_type": "unified_exec",
+            "support_verbosity": True, "base_instructions": "You are Codex, a coding agent based on GPT-5. Work."}])
         return 0
     prompt = sys.stdin.read()
     home = Path(os.environ["CODEX_HOME"])

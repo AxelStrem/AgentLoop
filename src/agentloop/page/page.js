@@ -9,19 +9,20 @@
 
 // What each run setting does, in a line (docs/settings.md, "Run settings").
 const SETTINGS = {
-  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex worker takes only the efforts: its models are in codexRoutes.",
+  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex or an OpenCode Go worker takes only the efforts: its models are in codexRoutes or opencodeRoutes.",
   codexRoutes: "On a Codex worker, the model, effort or both each kind of session gets, over the efforts of routes; a model left empty is Codex's own default. A worker's own routes go over these.",
-  autoWorkers: "How each worker takes part in an auto loop's pick: exclude leaves it out, include judges it with the rest, force picks it first whatever weekly usage it has left, while its 5-hour window has room. One not set is include on Claude, exclude on Codex.",
+  opencodeRoutes: "On an OpenCode Go worker, as codexRoutes on a Codex one: the model, effort or both each kind of session gets; a model left empty is glm-5.3. A worker's own routes go over these.",
+  autoWorkers: "How each worker takes part in an auto loop's pick: exclude leaves it out, include judges it with the rest, force picks it first whatever weekly usage it has left, while its 5-hour window has room. One not set is include on Claude, exclude on Codex and OpenCode Go.",
   workerTags: "Which items each worker may take in this loop, by the tracker's tags: an item must have every tag under must have, and none under must not have. A worker with neither takes any item. An auto loop picks, for each item, among the workers its tags allow.",
-  escalation: "The route a build moves to once its route's model has had its go at the item. Not on a Codex worker.",
+  escalation: "The route a build moves to once its route's model has had its go at the item. Only on a Claude worker.",
   buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session: at the item's own effort if higher, and not when its route is on a higher model.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
-  trial: "Until a date, builds of one complexity up to some points go on another route, to try it. Not on a Codex worker.",
+  trial: "Until a date, builds of one complexity up to some points go on another route, to try it. Only on a Claude worker.",
   askEveryMinutes: "While a usage limit is waited out, how often to ask whether it has lifted sooner.",
   chainUpTo: "How many items one session may work, going on to the one it asks for.",
   repeatUpTo: "Stop once sessions on one model have left an item at the same stage this many times.",
   chainContextUpTo: "A session goes on to another item only while its context is under this many tokens.",
-  model: "Every session on this model, at its default effort, whatever its route. Not on a Codex worker.",
+  model: "Every session on this model, at its default effort, whatever its route. Only on a Claude worker.",
   push: "Pull before each session and push its commit after it; a conflict is given to the session to resolve.",
   pushTries: "How many times a push refused because another loop pushed first is replayed and tried again.",
   autoStart: "When the queue is empty, wait for work rather than end; the Auto button in the loop's row sets this.",
@@ -44,13 +45,15 @@ const PROGRAMS = {
   claude: { label: "Claude", home: "~/.claude", example: "~/.claude-account3", variable: "CLAUDE_CONFIG_DIR", note: "" },
   codex: { label: "Codex", home: "~/.codex", example: "~/.codex-modeller", variable: "CODEX_HOME",
     note: "A custom provider, an open model and MCP servers need no setting here: they go in the folder's own config.toml, which Codex reads and AgentLoop never writes." },
+  opencode: { label: "OpenCode Go", home: "~/.codex-opencode", example: "~/.codex-opencode-b", variable: "CODEX_HOME",
+    note: "An experiment: OpenCode Go's models, run by Codex, which has to be installed. The folder is one of Codex's for these sessions alone, and needs no login: the worker signs in with an API key of OpenCode's, whose variable you name in its Edit." },
 };
 const engineOf = (worker) => worker.engine || "claude";
 const folderText = (engine, folder) => folder || `the default account (${PROGRAMS[engine].home})`;
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
 const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice", "file"];
 // The run settings whose layers merge route by route (config.ROUTE_SETTINGS).
-const ROUTE_SETTINGS = ["routes", "codexRoutes", "autoWorkers", "workerTags"];
+const ROUTE_SETTINGS = ["routes", "codexRoutes", "opencodeRoutes", "autoWorkers", "workerTags"];
 // What a worker's mode in autoWorkers may be (config.AUTO_MODES), and its mode when not named.
 const AUTO_MODES = ["exclude", "include", "force"];
 const autoDefault = (worker) => (engineOf(worker) === "claude" ? "include" : "exclude");
@@ -68,7 +71,7 @@ const PANE_MIN_WIDTH = 420;
 
 const state = {
   loops: [], loopsVersion: null, tree: [], treeSaves: 0,
-  settings: null, settingsVersion: null, appDefaults: null, codexModels: [], autoLeftOut: {},
+  settings: null, settingsVersion: null, appDefaults: null, codexModels: [], opencodeModels: [], opencodeAsked: false, autoLeftOut: {},
   accounts: null, accountsAsked: null,
   panes: new Map(), active: null,
 };
@@ -178,15 +181,15 @@ function merged(...layers) {
 function valueText(key, value) {
   if (value === null || value === undefined) return key === "trial" ? "none" : key === "model" ? "each route's own" : key === "scratchDir" ? "the loop's own folder" : "";
   if (key === "routes") return ROUTE_KEYS.map((k) => `${k} ${routeText(value[k])}`).join(", ");
-  if (key === "codexRoutes") {
+  if (ROSTERS[key]) {
     const set = ROUTE_KEYS.filter((k) => value[k] && (value[k].model || value[k].effort));
     return set.length ? set.map((k) => `${k} ${[value[k].model || "default", value[k].effort].filter(Boolean).join("/")}`).join(", ")
-      : "Codex's default model, at the efforts of routes";
+      : `${ROSTERS[key].standard}, at the efforts of routes`;
   }
   if (key === "escalation") return routeText(value);
   if (key === "autoWorkers") {
     const set = Object.entries(value).map(([name, mode]) => `${name} ${mode}`);
-    return [...set, "others: Claude include, Codex exclude"].join(", ");
+    return [...set, "others: Claude include, Codex and OpenCode Go exclude"].join(", ");
   }
   if (key === "workerTags") {
     const set = Object.entries(value).map(([name, rule]) => [name, tagRuleText(rule)]).filter(([, text]) => text);
@@ -253,31 +256,57 @@ async function loadSettings() {
   state.autoLeftOut = data.autoLeftOut || {};
 }
 
-// The Codex models a Codex route is offered (item codex-models), as datalists the page keeps one
-// of: the models, shown by name, and the efforts of each, or of them all for a model not among
+// The engines whose models are their own, by the run setting that names those for each route: the
+// models the page offers, and what one left empty is.
+const ROSTERS = {
+  codexRoutes: { engine: "codex", models: () => state.codexModels, empty: "Codex's default", standard: "Codex's default model" },
+  opencodeRoutes: { engine: "opencode", models: () => state.opencodeModels, empty: "glm-5.3", standard: "glm-5.3" },
+};
+const rosterOf = (engine) => Object.keys(ROSTERS).find((key) => ROSTERS[key].engine === engine);
+
+// The models such a route is offered (items codex-models, opencode-go), as datalists the page keeps
+// one of: the models, shown by name, and the efforts of each, or of them all for a model not among
 // them. Only an offer: any name may be typed, another provider's model too.
-function codexLists() {
-  const all = [...new Set(state.codexModels.flatMap((m) => m.efforts))];
-  const lists = [["codex-models", state.codexModels.map((m) => [m.model, m.name])],
-    ["codex-efforts", all.map((e) => [e, ""])],
-    ...state.codexModels.map((m) => [`codex-efforts-${m.model}`, m.efforts.map((e) => [e, ""])])];
+function rosterLists(key) {
+  const { engine, models } = ROSTERS[key];
+  const all = [...new Set(models().flatMap((m) => m.efforts))];
+  const lists = [[`${engine}-models`, models().map((m) => [m.model, m.name])],
+    [`${engine}-efforts`, all.map((e) => [e, ""])],
+    ...models().map((m) => [`${engine}-efforts-${m.model}`, m.efforts.map((e) => [e, ""])])];
   for (const [id, options] of lists) {
     const list = $(id) || document.body.appendChild(h("datalist", { id }));
     list.replaceChildren(...options.map(([value, label]) => h("option", { value, label: label || null })));
   }
 }
 
-// A model and an effort input for a Codex route, offered the roster: the efforts offered follow
-// the model typed.
-function codexRouteInputs(route, name, empty = "Codex's default") {
-  codexLists();
-  const model = h("input", { class: "short", value: route.model || "", placeholder: empty, list: "codex-models", "aria-label": `${name} model` });
+// OpenCode Go's models come from the net, so they are asked for once a route is to be offered them, and
+// the lists filled when they are there. The server asks for none while no worker is on Go.
+function askOpencodeModels() {
+  const used = ((state.settings || {}).workers || []).some((w) => engineOf(w) === "opencode");
+  if (state.opencodeAsked || !used) return;
+  state.opencodeAsked = true;
+  api("GET", "/api/opencode-models").then((data) => {
+    state.opencodeModels = data.models || [];
+    state.opencodeAsked = state.opencodeModels.length > 0;
+    rosterLists("opencodeRoutes");
+  }).catch(() => { state.opencodeAsked = false; });
+}
+
+// A model and an effort input for a route of the run setting `key`, or of a worker of its engine,
+// offered the roster: the efforts offered follow the model typed.
+function rosterRouteInputs(key, route, name, empty = ROSTERS[key].empty) {
+  const { engine, models } = ROSTERS[key];
+  rosterLists(key);
+  if (engine === "opencode") askOpencodeModels();
+  const model = h("input", { class: "short", value: route.model || "", placeholder: empty, list: `${engine}-models`, "aria-label": `${name} model` });
   const effort = h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${name} effort` });
   const follow = () => {
-    const known = state.codexModels.some((m) => m.model === model.value.trim());
-    effort.setAttribute("list", known ? `codex-efforts-${model.value.trim()}` : "codex-efforts");
+    const known = models().some((m) => m.model === model.value.trim());
+    effort.setAttribute("list", known ? `${engine}-efforts-${model.value.trim()}` : `${engine}-efforts`);
   };
   model.addEventListener("input", follow);
+  // The models may have come since the inputs were drawn.
+  effort.addEventListener("focus", follow);
   follow();
   return [model, effort];
 }
@@ -1442,7 +1471,7 @@ function checkUsageButton(worker, loopName) {
   const text = loopName ? "Check usage" : "Check usage now";
   const button = h("button", { type: "button", class: "small check-usage",
     "aria-label": loopName ? `Check usage now, ${loopName}` : `Check usage now, ${worker}`,
-    title: engineOf(((state.settings || {}).workers || []).find((w) => w.name === worker) || {}) === "codex"
+    title: engineOf(((state.settings || {}).workers || []).find((w) => w.name === worker) || {}) !== "claude"
       ? `Asks ${worker}'s account for its usage now, with no model call`
       : `Asks ${worker}'s account for its usage now, with one short reply; billed past the plan if it is still on extra usage`,
     onclick: () => checkUsage(worker, button) }, text);
@@ -1554,7 +1583,8 @@ function beforeStart(loop, worker, { blocked, unread = null, anew }) {
   }
   if (worker && worker.login.state !== "in") {
     body.append(h("p", {}, `Its worker ${worker.name} is `, h("strong", { text: worker.login.line }),
-      worker.login.state === "unknown" ? `; ${worker.engine} could not say. The first session will say if it cannot start.` : ". Log in to the account once, in a terminal:"));
+      worker.login.state === "unknown" ? `; ${worker.engine} could not say. The first session will say if it cannot start.`
+        : worker.engine === "opencode" ? ". What it needs:" : ". Log in to the account once, in a terminal:"));
     if (worker.login.state !== "unknown") body.append(h("pre", { class: "mono", text: worker.loginCommand }));
   }
   const buttons = $("before-buttons");
@@ -1961,12 +1991,12 @@ function settingRow(key, value, beneath, tags, leftOut) {
       }
       return out;
     };
-  } else if (key === "codexRoutes") {
-    // Like routes, but either half may be left empty: Codex's default model, routes' effort.
+  } else if (ROSTERS[key]) {
+    // Like routes, but either half may be left empty: the engine's default model, routes' effort.
     const pairs = {};
     for (const name of ROUTE_KEYS) {
       const route = (value && value[name]) || (beneath.value && beneath.value[name]) || {};
-      const [model, effort] = codexRouteInputs(route, name);
+      const [model, effort] = rosterRouteInputs(key, route, name);
       pairs[name] = { model, effort, set: !!(value && value[name]) };
       inputs.push(model, effort);
       control.append(h("span", { class: "group" }, h("span", { class: "sub", text: name }), model, effort));
@@ -2968,17 +2998,18 @@ function editWorker(name) {
   // named here - the variable, never the secret.
   const signKind = worker.signIn ? Object.keys(worker.signIn)[0] : "";
   const signIn = h("select", {},
-    h("option", { value: "", text: `the login in its ${program.label} folder` }),
+    h("option", { value: "", text: engine === "opencode" ? "the API key in OPENCODE_API_KEY" : `the login in its ${program.label} folder` }),
     engine === "claude" ? h("option", { value: "token", text: "a token (claude setup-token)" }) : null,
-    h("option", { value: "apiKey", text: "an API key, billed per use" }));
+    h("option", { value: "apiKey", text: engine === "opencode" ? "an API key in another variable" : "an API key, billed per use" }));
   signIn.value = signKind;
   const signVariable = h("input", { class: "mono", value: signKind ? worker.signIn[signKind] : "",
-    placeholder: engine === "codex" ? "OPENAI_KEY_MAIN" : "CLAUDE_CODE_OAUTH_TOKEN" });
+    placeholder: { codex: "OPENAI_KEY_MAIN", opencode: "OPENCODE_KEY" }[engine] || "CLAUDE_CODE_OAUTH_TOKEN" });
   // Its own model and effort for each route; one left empty is the loop's, or Codex's default model.
+  const roster = rosterOf(engine);
   const routeInputs = ROUTE_KEYS.map((key) => {
     const route = (worker.routes || {})[key] || {};
-    // A Codex worker's are offered the Codex models (item codex-models).
-    if (engine === "codex") return [key, ...codexRouteInputs(route, key, "model")];
+    // A Codex worker's are offered the Codex models (item codex-models), an OpenCode Go one's Go's.
+    if (roster) return [key, ...rosterRouteInputs(roster, route, key, "model")];
     return [key,
       h("input", { class: "short", value: route.model || "", placeholder: "model", "aria-label": `${key} model` }),
       h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${key} effort` })];
@@ -2991,7 +3022,7 @@ function editWorker(name) {
   const limits = worker.limits || {};
   const said = workerOf(name);
   const reported = Object.keys(((said && said.usage && said.usage.rate) || {}).unifiedWindows || {});
-  const windows = [...LIMIT_WINDOWS];
+  const windows = [...LIMIT_WINDOWS, ...(engine === "opencode" ? [["monthly", "monthly"]] : [])];
   for (const key of [...reported, ...Object.keys(limits)]) {
     if (key !== "overage" && !windows.some(([k]) => k === key)) windows.push([key, key.replace(/_/g, " ")]);
   }
@@ -3002,11 +3033,12 @@ function editWorker(name) {
   const extraUsage = h("input", { type: "checkbox", checked: worker.extraUsage === true });
   root.append(
     field(`${program.label} folder`, [`The account's folder, ${program.variable}; empty for the default account.`, program.note].filter(Boolean).join(" "), account, engine),
-    field("routes", "Its own model and effort for each kind of session, over the project's and the loop's. " + (engine === "codex"
-      ? "A model left empty is the run setting codexRoutes', else Codex's own default, never the project's, which is Claude's; an effort left empty is codexRoutes', else the project's."
+    field("routes", "Its own model and effort for each kind of session, over the project's and the loop's. " + (roster
+      ? `A model left empty is the run setting ${roster}', else ${engine === "codex" ? "Codex's own default" : ROSTERS[roster].empty}, never the project's, which is Claude's; an effort left empty is ${roster}', else the project's.`
       : "What is left empty is theirs."),
       routeInputs.map(([key, model, effort]) => h("span", { class: "group" }, h("span", { class: "sub", text: key }), model, effort)), "routes"),
-    engine === "codex" ? field("prices", "For the cost of its sessions: a model a line, then dollars per million tokens of input, of cached input and of output. A model with no line is shown in tokens, with no cost.", prices, "prices") : "",
+    engine === "claude" ? "" : field("prices", "For the cost of its sessions: a model a line, then dollars per million tokens of input, of cached input and of output. "
+      + (engine === "opencode" ? "A model with no line has Go's own list price." : "A model with no line is shown in tokens, with no cost."), prices, "prices"),
     field("a server", "The Overseer server the trackers are on, and the key its loops sign with.", h("label", { class: "group" }, hasServer, "this worker has one"), "overseer"),
     field("server", "The server's address.", server, "server"),
     field("key file", "Where the agents' key is kept: a path only, never the key.", keyFile, "keyFile"),
@@ -3015,7 +3047,7 @@ function editWorker(name) {
     field("manager", "The Overseer username whose items this worker's loops take first; empty for none.", manager, "manager"),
     field("assigned items only", "Its loops take only the items for the account its key signs in as, by their for column or a mention. Items for no one, quick-add requests and voice messages are left to other loops.",
       h("label", { class: "group" }, assignedOnly, "take only items assigned to its account"), "assignedOnly"),
-    field("signs in with", `How its sessions sign in to ${program.label}. ${engine === "codex" ? "A" : "A token or"} key is read from an environment variable where agentloop runs, as in a container.`, signIn, "signIn"),
+    field("signs in with", `How its sessions sign in to ${program.label}. ${engine === "claude" ? "A token or" : "A"} key is read from an environment variable where agentloop runs, as in a container.`, signIn, "signIn"),
     field("variable", "The name of the environment variable holding the token or key: never the secret itself.", signVariable, "signIn"),
     ...limitInputs.map(([key, label, input]) => field(`${label} limit`,
       `Its loops pause before a session once this % of the ${label} allowance is used, until it resets or you approve going on past it; empty for none.`,

@@ -70,6 +70,7 @@ The template is not in Community Applications; adding it by its address is all i
 | `AGENTLOOP_CODEX` | `1` installs OpenAI's Codex, for workers on OpenAI's models, and updates it at each start; see "Codex" below. Unset, there is no Codex |
 | `CODEX_RELEASE` | the version of Codex to install, such as `0.178.0`, to stay on it. The latest when unset |
 | `AGENTLOOP_UPDATE_CLIS` | `0` leaves claude as it is at each start, and turns off the loops' updates of claude and Codex. To hold Codex at a version, set `CODEX_RELEASE` |
+| `OPENCODE_API_KEY` | an OpenCode Go API key, for workers on its models ([opencode.md](opencode.md)), which also need `AGENTLOOP_CODEX=1` |
 | `OPENAI_KEY_MAIN` | an OpenAI API key, used only by a Codex worker that names this variable. Any name will do for another key, except `CODEX_API_KEY`, which reaches every Codex worker |
 
 - **Clones** all go in the one `/code` mount. When a project's definition gives a repository an

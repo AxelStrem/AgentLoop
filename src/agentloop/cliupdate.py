@@ -387,12 +387,12 @@ def on_deploy(say: Say) -> None:
         settings = config.load_settings()
     except config.ConfigError:
         return
-    for its in {engine.of(w).name: engine.of(w) for w in settings.workers}.values():
+    for its in {engine.of(w).program: engine.of(w) for w in settings.workers}.values():
         try:
             program = its.find_program(its.setting(settings))
         except session.SessionError:
             continue
-        update(program, its.name, say, deploy=True)
+        update(program, its.program, say, deploy=True)
 
 
 def then(start: Callable[[], object], say: Say) -> threading.Thread:

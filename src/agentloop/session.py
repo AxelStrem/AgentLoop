@@ -427,7 +427,7 @@ def run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None = No
     and running.json have the name before on_event is told of it. A session whose reader finds a
     call the guard did not see is ended there, with everything it started. No update touches the
     program while it runs (`cliupdate.in_use`)."""
-    with cliupdate.in_use(spec.engine.name):
+    with cliupdate.in_use(spec.engine.program):
         return _run_session(spec, on_event, on_start)
 
 
