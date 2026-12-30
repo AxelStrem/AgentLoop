@@ -549,6 +549,11 @@ CLI. [codex.md](codex.md) is a guide to setting one up. Add one on the page, cho
   the login is `codex login --device-auth`, which needs no browser there. Or `signIn` is `{"apiKey": VARIABLE}`: each session then
   gets the key as `CODEX_API_KEY`, the variable `codex exec` reads one from (not `OPENAI_API_KEY`).
   `codex login status` knows nothing of that key, so such a worker is told by its variable alone.
+- **No shell snapshots.** Codex's feature `shell_snapshot` is off in every session: it writes the whole
+  environment, keys included, to a file in the Codex folder, and leaves it there when a session is
+  killed. Files it left in `shell_snapshots` are deleted before each session. Commands run in a login
+  shell instead, so what they need goes in the login profile (`.zprofile` for zsh, as on macOS;
+  `.profile` or `.bash_profile` elsewhere): `.zshrc` and `.bashrc` are not read by themselves.
 - **Found:** `~/.codex` is offered to be added when it holds a login and no worker is on it.
 - **`auto` picks one only when the run setting `autoWorkers` says so** (see "The auto worker"):
   a Codex worker it does not name is excluded. Otherwise choose it by name, for a loop or a run.
@@ -573,8 +578,7 @@ its sessions on the models of an [OpenCode Go](https://opencode.ai/docs/go/) sub
 is Codex CLI, with Go as its model provider, so what is said above of a Codex worker's sessions, guard,
 MCP servers and program holds for it. [opencode.md](opencode.md) sets one up. What differs:
 - **Its folder** is a `CODEX_HOME` of its own, `~/.codex-opencode` unless `opencode` names another. It
-  needs no login and nothing in it: the provider is in the profile AgentLoop writes before each session. Codex's `shell_snapshot` is off
-  there, since it writes the environment, the key with it, to a file in that folder.
+  needs no login and nothing in it: the provider is in the profile AgentLoop writes before each session.
 - **Signing in** is by an API key alone. `signIn` is `{"apiKey": VARIABLE}`, or absent for the key in
   `OPENCODE_API_KEY`; a session gets it as `OPENCODE_API_KEY` either way. Whether the key does is asked
   of Go's usage address, with no model call. The key is the account: two workers on one variable

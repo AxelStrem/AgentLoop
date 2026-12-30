@@ -79,7 +79,7 @@ def test_its_profile(tmp_path, home):
     CODEX.prepare(given)
     made = tomllib.loads((home / "agentloop-ferry.config.toml").read_text(encoding="utf-8"))
     assert made["developer_instructions"] == text and made["model_reasoning_effort"] == "high"
-    assert "model" not in made and made["features"] == {"hooks": True}
+    assert "model" not in made and made["features"] == {"hooks": True, "shell_snapshot": False}
     assert made["shell_environment_policy"]["inherit"] == "all"
     hook = made["hooks"]["PreToolUse"][0]
     assert hook["matcher"] == "*" and hook["hooks"][0]["command"] == CODEX.guard_command(given)
@@ -88,6 +88,19 @@ def test_its_profile(tmp_path, home):
     once = tomllib.loads(CODEX.profile_text(spec(tmp_path, home, one_turn=True, system_file=None)))
     assert "developer_instructions" not in once and once["features"]["shell_tool"] is False
     assert once["hooks"]["PreToolUse"][0]["hooks"][0]["command"].count("--no-tools") == 1
+
+
+def test_snapshots_left_behind_are_cleared_away(tmp_path, home):
+    """Each holds the environment of a session that was killed, its keys included."""
+    CODEX.prepare(spec(tmp_path, home))  # There is no folder of them.
+    folder = home / "shell_snapshots"
+    # A folder of such a name cannot be unlinked, and stops neither the session nor the rest.
+    (folder / "a.0.sh").mkdir(parents=True)
+    for name in ("b.1.sh", "c.2.sh", "notes.txt"):
+        (folder / name).write_text("export KEY=secret\n")
+    (home / "auth.json").write_text("{}")
+    CODEX.prepare(spec(tmp_path, home))
+    assert {p.name for p in folder.iterdir()} == {"a.0.sh", "notes.txt"} and (home / "auth.json").is_file()
 
 
 def test_the_guards_command_for_each_shell(tmp_path, home, monkeypatch):
@@ -332,3 +345,5 @@ def test_the_installed_codex_with_its_hooks_untrusted_is_ended(tmp_path, home):
         (home / "config.toml").write_text(model.config)
         r = session.run_session(spec(tmp_path, home, Untrusted(), program=CODEX.find_program()))
     assert r.unguarded and r.final["subtype"] == "unguarded"
+    # Killed as it was, it leaves no file with its environment in it.
+    assert not list(home.glob("shell_snapshots/*"))

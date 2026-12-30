@@ -218,7 +218,7 @@ def test_its_profile(tmp_path, go):
     # All that a Codex session's has, too: the guide, the effort and the guard.
     codex = tomllib.loads(engine.CODEX.profile_text(given))
     # But for the file Codex would write the environment to, the key in it.
-    assert codex.pop("features") == {"hooks": True} and profile["features"] == {"hooks": True, "shell_snapshot": False}
+    assert codex.pop("features") == profile["features"] == {"hooks": True, "shell_snapshot": False}
     assert codex.items() <= profile.items() and codex["developer_instructions"] == "The guide.\n"
     catalog = json.loads(Path(profile["model_catalog_json"]).read_text(encoding="utf-8"))
     assert [m["slug"] for m in catalog["models"]] == ["glm-5.3", "plain"]

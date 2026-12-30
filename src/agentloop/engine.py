@@ -813,8 +813,10 @@ class Codex(Engine):
     project_models = False
     routes_setting = "codexRoutes"
     _resume = "codex resume"
-    # Codex's features that no session of the engine has.
-    _features_off: tuple[str, ...] = ()
+    # Codex's features that no session has. With this one Codex writes the shell's whole environment to
+    # a file in its folder, for its commands to start from, and leaves it there when a session is
+    # killed: every key the session was given would be in it.
+    _features_off = ("shell_snapshot",)
     login_file = "auth.json"
     sign_in_names = ("CODEX_API_KEY",)
     reads_stderr = True
@@ -888,13 +890,18 @@ class Codex(Engine):
 
     def prepare(self, spec: SessionSpec) -> None:
         """The profile, and the guard's marks of the session before cleared away: left there, they
-        would stand for calls of this one."""
+        would stand for calls of this one. The shell snapshots left in the folder go too."""
         marks = self.marks(spec)
         if marks.exists():
             shutil.rmtree(marks)
         marks.mkdir(parents=True)
         home = self.home(spec.variables.get(self.home_variable))
         home.mkdir(parents=True, exist_ok=True)
+        # Codex clears old ones away only while the feature is on. One that a session still uses, the
+        # owner's own say, can go as well: its commands run in a login shell from then on (tried).
+        for left in (home / "shell_snapshots").glob("*.sh"):
+            with contextlib.suppress(OSError):
+                left.unlink()
         (home / f"{self.profile(spec)}.config.toml").write_bytes(self.profile_text(spec).encode("utf-8"))
 
     def profile_text(self, spec: SessionSpec, windows: bool | None = None) -> str:
@@ -1181,10 +1188,6 @@ class OpenCode(Codex):
     sign_in_names = ("OPENCODE_API_KEY",)
     key_has_windows = True
     signs_in_by_folder = False
-
-    # Codex writes the shell's whole environment to a file in its folder, for its commands to start
-    # from, and leaves it there when a session is killed: the key would be in it.
-    _features_off = ("shell_snapshot",)
 
     PROVIDER = "opencode-go"
     _resume = f"codex resume -p {PROVIDER}"
