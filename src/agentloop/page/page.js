@@ -461,8 +461,10 @@ function drawSummary() {
 }
 
 // The loops' order and groups (item loop-tree). The server keeps the tree - each entry a loop's name
-// or a group, {name, loops} - and a loop it does not name is drawn after it. A row is known by a key,
-// its loop's name or its group's path of names, since every poll replaces the tree under it.
+// or a group, {name, loops}. A loop it does not name, one no one has placed, is gathered with the
+// others of its tracker at each drawing (item loop-auto-group), and only a move saves where it is. A
+// row is known by a key, its loop's name or its group's path of names, since every poll replaces the
+// tree under it.
 
 const CLOSED_GROUPS = "agentloop.closedGroups";
 let arrangeOn = false;
@@ -476,12 +478,56 @@ function keepClosed() {
   try { localStorage.setItem(CLOSED_GROUPS, JSON.stringify([...closedGroups])); } catch (_) { /* Kept until the page closes. */ }
 }
 
-// The tree with the loops no one has placed after it, and which those are.
-function wholeTree() {
-  const top = copy(state.tree);
-  const placed = new Set(entriesOf(top).map((e) => e.key));
-  const loose = state.loops.map((l) => l.name).filter((name) => !placed.has(loopKey(name)));
-  return { top: [...top, ...loose], loose: new Set(loose) };
+// The tree as it is drawn, with the loops no one has placed in it. Where the placed loops of its tracker
+// are all in one group, such a loop is beside them there; the others come after the tree, two or more
+// of one tracker under a heading, a group like any other. `loose` is those loops and headings, and
+// `headings` gives each heading its tracker's address.
+function wholeTree(tree = state.tree) {
+  const top = copy(tree);
+  const placed = new Map(entriesOf(top).filter((e) => !e.path).map((e) => [e.item, e]));
+  const trackers = new Map();
+  for (const loop of state.loops) {
+    const address = trackerText(loop.tracker);
+    const key = JSON.stringify([loop.server || null, address]);
+    if (!trackers.has(key)) trackers.set(key, { address, placed: [], loose: [] });
+    const its = trackers.get(key);
+    if (placed.has(loop.name)) its.placed.push(placed.get(loop.name));
+    else its.loose.push(loop.name);
+  }
+  const loose = new Set([...trackers.values()].flatMap((t) => t.loose));
+  const rest = [];
+  for (const its of trackers.values()) {
+    if (!its.loose.length) continue;
+    const [first] = its.placed;
+    const shared = first ? first.groups.filter((g, i) => its.placed.every((e) => e.groups[i] === g)) : [];
+    if (!shared.length) {
+      rest.push(its);
+      continue;
+    }
+    const { loops } = shared[shared.length - 1];
+    const last = Math.max(...its.placed.map((e) => loops.indexOf(e.groups[shared.length] || e.item)));
+    loops.splice(last + 1, 0, ...its.loose);
+  }
+  const order = new Map(state.loops.map((l, i) => [l.name, i]));
+  rest.sort((a, b) => order.get(a.loose[0]) - order.get(b.loose[0]));
+  // A group is known by its name, so a heading's is one that no group beside it has.
+  const names = new Set(top.filter((item) => typeof item !== "string").map((g) => g.name));
+  const headings = new Map();
+  for (const its of rest) {
+    if (its.loose.length === 1) {
+      top.push(its.loose[0]);
+      continue;
+    }
+    let name = its.address.split("/").pop().replace(/\.os$/, "");
+    if (names.has(name)) name = its.address;
+    for (let n = 2; names.has(name); n += 1) name = `${its.address} (${n})`;
+    names.add(name);
+    const heading = { name, loops: its.loose };
+    headings.set(heading, its.address);
+    loose.add(heading);
+    top.push(heading);
+  }
+  return { top, loose, headings };
 }
 
 // Every entry of a tree as it is drawn, top to bottom: its key, the list it is in and its place there,
@@ -501,15 +547,15 @@ function entryAt(top, key) {
   return found;
 }
 
-// The entries to draw: all but those in a closed group.
+// The entries to draw: all but those in a closed group. A heading's has its tracker's `address`.
 function shownEntries() {
-  const { top } = wholeTree();
+  const { top, headings } = wholeTree();
   let closed = null;
   return entriesOf(top).filter((e) => {
     if (closed && e.groups.includes(closed)) return false;
     closed = e.path && closedGroups.has(e.key) ? e.item : null;
     return true;
-  });
+  }).map((e) => ({ ...e, address: headings.get(e.item) }));
 }
 
 function loopsIn(group) {
@@ -524,22 +570,54 @@ function rearrange(change) {
   return done;
 }
 
-// `change` alters the tree in place and answers the entry it placed, if any. Loops no one has placed
-// stay out of what is saved, but for those above one that was: its place is after them.
+// What is drawn where, whatever the groups are called.
+const shapeOf = (list) => JSON.stringify(list, (key, value) => (key === "name" ? undefined : value));
+
+// Takes out of a changed tree the loose loops and headings that are drawn in the same place without
+// being saved, so that a move places what was moved and only what would otherwise jump from its place.
+function leaveOut(top, loose) {
+  const wanted = shapeOf(top);
+  const isLoose = (item) => loose.has(item) && (typeof item === "string" || item.loops.every(isLoose));
+  // From the bottom, since a loose one is drawn after all that are placed, and a heading before its
+  // loops. One that has to stay may be let go once another is out.
+  const tries = [...top].reverse().flatMap((item) => [item, ...(item.loops ? entriesOf(item.loops).map((e) => e.item).reverse() : [])]);
+  for (let again = true; again;) {
+    again = false;
+    for (const item of tries) {
+      const at = isLoose(item) && entriesOf(top).find((e) => e.item === item);
+      if (!at) continue;
+      at.list.splice(at.index, 1);
+      if (shapeOf(wholeTree(top).top) === wanted) again = true;
+      else at.list.splice(at.index, 0, item);
+    }
+  }
+}
+
+// `change` alters the tree in place and answers what it placed, if anything: an entry or a list of
+// them. A heading is placed with all its loops.
 async function saveTree(change) {
   const { top, loose } = wholeTree();
   const before = JSON.stringify(top);
   const closed = new Set(entriesOf(top).filter((e) => e.path && closedGroups.has(e.key)).map((e) => e.item));
-  const placed = change(top, loose);
+  const placed = [change(top, loose)].flat();
   if (JSON.stringify(top) === before) return;
+  for (const item of placed) {
+    if (item && item.loops && loose.has(item)) item.loops.forEach((name) => loose.delete(name));
+    loose.delete(item);
+  }
+  // A heading is over two loops at least.
+  for (const item of [...top]) {
+    if (item.loops && loose.has(item) && item.loops.length < 2) top.splice(top.indexOf(item), 1, ...item.loops);
+  }
+  // A closed group stays closed under the key its move or its new name gives it.
+  const nowClosed = entriesOf(top).filter((e) => closed.has(e.item)).map((e) => e.key);
+  leaveOut(top, loose);
+  // Looked for in what is saved: a heading that is not gives way to a group of its name.
   const keys = new Set();
   for (const { key, path } of entriesOf(top)) {
     if (path && keys.has(key)) throw new Error(`There is a group named ${path[path.length - 1]} there already.`);
     keys.add(key);
   }
-  // A closed group stays closed under the key its move or its new name gives it.
-  const nowClosed = entriesOf(top).filter((e) => closed.has(e.item)).map((e) => e.key);
-  while (top.length && loose.has(top[top.length - 1]) && top[top.length - 1] !== placed) top.pop();
   state.treeSaves += 1;
   try {
     const data = await api("PUT", "/api/loop-tree", { version: state.loopsVersion, tree: top });
@@ -589,18 +667,19 @@ function moveTo(key, target, where) {
   });
 }
 
-// A new group in the place of what goes in it. A loop no one has placed leaves the others so: its
-// group comes before them.
+// A new group in the place of what goes in it. What is among the loose ones at the end leaves them so:
+// its group comes before them.
 function groupUp(key, name) {
   return rearrange((top, loose) => {
-    const { list, item } = entryAt(top, key);
+    const { list, item, groups } = entryAt(top, key);
     const group = { name, loops: [item] };
-    if (!loose.has(item)) list[list.indexOf(item)] = group;
+    if (!loose.has(groups[0] || item)) list[list.indexOf(item)] = group;
     else {
       takeOut(top, key);
-      top.splice(top.length - (loose.size - 1), 0, group);
+      const end = top.findIndex((other) => loose.has(other));
+      top.splice(end < 0 ? top.length : end, 0, group);
     }
-    return group;
+    return item;
   });
 }
 
@@ -608,7 +687,7 @@ function ungroup(key) {
   rearrange((top) => {
     const { list, index, item } = entryAt(top, key);
     list.splice(index, 1, ...item.loops);
-    return null;
+    return item.loops;
   }).catch(failed);
 }
 
@@ -619,13 +698,14 @@ function toggleGroup(key) {
 }
 
 function groupRow(entry) {
-  const { key, path, item } = entry;
+  const { key, path, item, address } = entry;
   const closed = closedGroups.has(key);
   const loops = loopsIn(item);
   const row = h("tr", { class: "loop-group" },
     h("td", { colspan: arrangeOn ? "7" : "8" }, dragHandle(key),
       h("button", { type: "button", class: "fold", "aria-expanded": String(!closed), "aria-label": `Loops of group ${path.join(" / ")}`, onclick: () => toggleGroup(key) },
-        h("strong", { text: item.name })),
+        // A heading is told from a group made by hand by its weight.
+        address ? h("span", { text: item.name, title: `The loops of ${address}, gathered by themselves` }) : h("strong", { text: item.name })),
       loops.length ? h("span", { class: "summary" }, stateCounts(loops)) : h("span", { class: "summary", text: "no loops" })),
     arrangeOn ? h("td", { class: "actions" }, arrangeButtons(entry)) : null);
   return row;
@@ -676,7 +756,7 @@ function groupNameForm(label, value, act, save) {
 }
 
 function askWhere(key) {
-  const { top } = wholeTree();
+  const { top, loose } = wholeTree();
   const entries = entriesOf(top);
   const entry = entries.find((e) => e.key === key);
   if (!entry) return;
@@ -689,19 +769,21 @@ function askWhere(key) {
   };
   const places = entries.filter((e) => e.path && e.item !== item && !e.groups.includes(item) && e.item !== parent)
     .map((e) => place(e.item.name, e.groups.length, () => moveTo(key, e.key, "last")));
-  // Out of its groups, it stays beside the one it was in.
-  if (parent) places.unshift(place("Out of every group", 0, () => moveTo(key, groupKey([groups[0].name]), "after")));
+  // Out of its groups, it stays beside the one it was in: before a heading, which is after all that
+  // is placed.
+  if (parent) places.unshift(place("Out of every group", 0, () => moveTo(key, groupKey([groups[0].name]), loose.has(groups[0]) ? "before" : "after")));
   openArrange(`Move ${entry.path ? `the group ${item.name}` : item}`,
     places.length ? h("div", { class: "places" }, places) : null,
     groupNameForm("A new group", "", "Make it", (name) => groupUp(key, name)));
 }
 
 function askGroupName(key) {
-  const entry = entriesOf(state.tree).find((e) => e.key === key);
+  const entry = entriesOf(wholeTree().top).find((e) => e.key === key);
   if (!entry) return;
   openArrange(`Rename the group ${entry.item.name}`, groupNameForm("Name", entry.item.name, "Rename", (name) => rearrange((top) => {
-    entryAt(top, key).item.name = name;
-    return null;
+    const { item } = entryAt(top, key);
+    item.name = name;
+    return item;
   })));
 }
 

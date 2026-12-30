@@ -749,7 +749,11 @@ whose own list may hold groups too, to any depth.
 ```
 
 - Two groups side by side may not have one name. A name no loop has, or one there already, is passed over.
-- A loop the tree does not name is shown after it, in the order of `loops`.
+- A loop the tree does not name is gathered with the others of its tracker (item `loop-auto-group`).
+  When those the tree does name are all in one group, it is shown there, after them: a new copy joins
+  its original. Otherwise it is shown after the tree, in the order of `loops`, two or more of one
+  tracker under a heading with the tracker's name. None of this is written here until a move on the
+  page places it; a move also writes any other loop that would otherwise change its place.
 - It arranges the rows only: `loops` keeps its order, which `serve` and the commands go by. Which
   groups are closed is each browser's own, and not kept here.
 
