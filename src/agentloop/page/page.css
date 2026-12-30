@@ -312,6 +312,9 @@ pre.diff { white-space: pre-wrap; max-height: 40vh; overflow: auto; padding: .5r
 .field .from { color: var(--muted); font-size: 12.5px; }
 .field .problem { grid-column: 2; }
 .group { display: flex; gap: .4rem; align-items: center; }
+/* A group or a select gives way to its field's width, or it would keep its own and widen the page. */
+.field .control { min-width: 0; }
+.field .control .group, .field .control select { max-width: 100%; }
 .field .control .group > .sub:first-child { min-width: 5.5rem; }
 .buttons, .buttons > span { display: flex; justify-content: flex-end; gap: .5rem; }
 .buttons { padding-top: 1rem; }
@@ -334,7 +337,8 @@ dialog::backdrop { background: #0006; }
 
 @media (max-width: 700px) {
   .field { grid-template-columns: 1fr; }
-  .field > *, .field > .label { grid-column: 1; grid-row: auto; }
+  /* Each as specific as the rule above that puts it in the second column. */
+  .field > .label, .field > :not(.label), .field .what, .field .problem { grid-column: 1; grid-row: auto; }
   dialog { padding: 1rem; }
 }
 /* The address of a tracker and its Read button, in the form adding a loop from it. */
