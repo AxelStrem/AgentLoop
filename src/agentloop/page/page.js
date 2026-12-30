@@ -769,9 +769,50 @@ function endDrag(drop) {
   if (drop && where) moveTo(key, target, where).catch(failed);
 }
 
+// A button held down, by the pointer or by Space, in what renderLoops draws anew: the browser clicks
+// only the button that had both the press and the release, so nothing is drawn between them (item
+// lost-press). `timer` ends a press whose release gives no click.
+let press = null;
+const RELEASE_MS = 300;
+
+function startPress(event) {
+  const button = event.target instanceof Element && event.target.closest("button:not(:disabled)");
+  if (!button || !button.closest("#loops, #loop-menu, #standing")) return;
+  if (press) clearTimeout(press.timer);
+  press = { undrawn: !!press && press.undrawn, timer: null };
+}
+
+// A click comes after the release, for a touch as an event of its own a little later. Released off
+// the button, there is none.
+function releasePress() {
+  if (!press) return;
+  clearTimeout(press.timer);
+  press.timer = setTimeout(endPress, RELEASE_MS);
+}
+
+function endPress() {
+  if (!press) return;
+  const { undrawn, timer } = press;
+  press = null;
+  clearTimeout(timer);
+  // Not at once: at a click the button's own handler is still to run, and looks for it on the page.
+  if (undrawn) setTimeout(renderLoops, 0);
+}
+
+document.addEventListener("pointerdown", (event) => { if (event.isPrimary && event.button === 0) startPress(event); }, true);
+document.addEventListener("pointerup", (event) => { if (event.isPrimary) releasePress(); }, true);
+document.addEventListener("pointercancel", (event) => { if (event.isPrimary) endPress(); }, true);
+// Space clicks when it is let go, Enter when it is pressed.
+document.addEventListener("keydown", (event) => { if (event.key === " ") startPress(event); }, true);
+document.addEventListener("keyup", (event) => { if (event.key === " ") releasePress(); }, true);
+document.addEventListener("click", endPress, true);
+// The release may go to another window, and never be told here.
+window.addEventListener("blur", endPress);
+
 function renderLoops() {
-  if (drag) {
-    drag.undrawn = true;
+  const held = drag || press;
+  if (held) {
+    held.undrawn = true;
     return;
   }
   const body = $("loops");
