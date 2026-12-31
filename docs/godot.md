@@ -86,6 +86,9 @@ and sending again sends only what is missing.
 
 - **Keys:** Ctrl+Enter sends, or Cmd+Enter on a Mac. Escape closes, and asks first if something
   would be lost.
+- **The game's own dialogs:** the hotkey works while one is open, and the dialog has the keyboard back
+  afterwards. One that is a window of the system's own is not in the picture, which is of the game's
+  main window.
 - **Exported games:** the plugin does nothing in them.
 - **A crash or a breakpoint:** the overlay is part of the running game, so it cannot open then.
 - **A low-resolution game scaled up** (stretch mode `viewport`): the overlay is a window of its own.

@@ -352,3 +352,20 @@ def test_the_editor_turns_it_on_and_off(game):
     assert on["offered"] and on["microphone"]
     assert "driver/enable_input.editor=true" in file.read_text(encoding="utf-8")
     assert off["autoload"] == ""
+
+
+@pytest.mark.parametrize("hotkey", ["F9", "B"])
+def test_the_hotkey_works_over_the_games_own_dialogs(game, hotkey):
+    settings = game.project / "project.godot"
+    text = settings.read_text(encoding="utf-8")
+    tracker = 'tracker="agent/proj.os"\n'
+    assert tracker in text
+    settings.write_text(text.replace(tracker, f'{tracker}\nhotkey="{hotkey}"\n'), encoding="utf-8")
+    found = _clean(game.run("dialogs"))
+    assert found.pop("unfocused") == {"focused": False, "opened": True}
+    assert found["field"].pop("field").lower() == "y"
+    assert set(found) == {"window", "dialog", "exclusive", "popup", "menu", "field", "nested"}
+    for kind, one in found.items():
+        # The hotkey itself is typed nowhere, and the dialog has the keyboard again afterwards.
+        assert one.pop("typed").lower() == "x", kind
+        assert one == {"focused": True, "opened": True, "stray": "", "closed": True, "back": True, "again": True}, kind

@@ -26,6 +26,7 @@ func _input(event: InputEvent) -> void:
 		keys_seen += 1
 
 
+## As the system gives a key to the game, so that a dialog with the focus gets it.
 func press(key: Key, ctrl: bool = false) -> void:
 	for pressed: bool in [true, false]:
 		var event: InputEventKey = InputEventKey.new()
@@ -33,7 +34,8 @@ func press(key: Key, ctrl: bool = false) -> void:
 		event.unicode = key if key < 128 else 0
 		event.pressed = pressed
 		event.ctrl_pressed = ctrl
-		get_tree().root.push_input(event)
+		Input.parse_input_event(event)
+	Input.flush_buffered_events()
 	await get_tree().process_frame
 
 
@@ -367,8 +369,6 @@ func furnish() -> void:
 	dialog.name = "Dialog"
 	dialog.position = Vector2i(60, 500)
 	dialog.size = Vector2i(200, 100)
-	# A window with the focus would get the hotkey in place of the game.
-	dialog.unfocusable = true
 	dialog.add_child(rectangle("Inside", Rect2(0, 0, 200, 50)))
 	add_child(dialog)
 
@@ -464,4 +464,79 @@ func instances(args: PackedStringArray) -> Dictionary:
 			["not_shown", Vector3(3, 0, -5), 1]]:
 		var hit: Dictionary = finder.nearest_instance(numbers, 3, each[2], many.mesh.get_aabb(), at, Vector3.ZERO, each[1].normalized())
 		found[each[0]] = [hit["instance"], hit["place"].origin.x] if not hit.is_empty() else []
+	return found
+
+
+## One of the game's own dialogs, open and with the focus. Returns the window that has it.
+func dialog_of(kind: String) -> Window:
+	var made: Window
+	match kind:
+		"dialog":
+			made = AcceptDialog.new()
+			made.exclusive = false
+		"exclusive":
+			made = AcceptDialog.new()
+		"popup":
+			made = PopupPanel.new()
+		"menu":
+			made = PopupMenu.new()
+			made.add_item("One")
+		_:
+			made = Window.new()
+	made.hide()
+	add_child(made)
+	made.popup(Rect2i(50, 60, 300, 200))
+	if kind == "field":
+		var field: LineEdit = LineEdit.new()
+		made.add_child(field)
+		field.grab_focus()
+	elif kind == "nested":
+		# Its own dialog is drawn in it, and is exclusive.
+		made.gui_embed_subwindows = true
+		var inner: AcceptDialog = AcceptDialog.new()
+		inner.hide()
+		inner.position = Vector2i(5, 40)
+		made.add_child(inner)
+		inner.show()
+		return inner
+	return made
+
+
+## Opens and closes the overlay over a dialog of each kind, with the hotkey that the project names.
+func dialogs(_args: PackedStringArray) -> Dictionary:
+	var hotkey: Key = OS.find_keycode_from_string(ProjectSettings.get_setting("agentloop_feedback/hotkey", "F9"))
+	var found: Dictionary = {}
+	for kind: String in ["window", "dialog", "exclusive", "popup", "menu", "field", "nested"]:
+		var dialog: Window = dialog_of(kind)
+		var exclusive: bool = dialog.exclusive
+		await get_tree().process_frame
+		var one: Dictionary = {"focused": dialog.has_focus()}
+		await press(hotkey)
+		one["opened"] = feedback.overlay != null
+		found[kind] = one
+		if feedback.overlay == null:
+			return found
+		one["stray"] = feedback.overlay.server_field.text + feedback.overlay.words.text
+		feedback.overlay.words.grab_focus()
+		await press(KEY_X)
+		one["typed"] = feedback.overlay.words.text
+		feedback.overlay.words.text = ""
+		await press(KEY_ESCAPE)
+		one["closed"] = feedback.overlay == null
+		one["back"] = dialog.visible and dialog.has_focus() and dialog.exclusive == exclusive
+		if kind == "field":
+			await press(KEY_Y)
+			one["field"] = dialog.get_child(0).text
+		await press(hotkey)
+		one["again"] = feedback.overlay != null
+		if feedback.overlay != null:
+			feedback.close()
+		(dialog.get_parent() if kind == "nested" else dialog).queue_free()
+		await get_tree().process_frame
+	# An exclusive dialog without the focus: the root's _input() gets nothing then.
+	var left: Window = dialog_of("exclusive")
+	var other: Window = dialog_of("window")
+	other.hide()
+	await press(hotkey)
+	found["unfocused"] = {"focused": left.has_focus(), "opened": feedback.overlay != null}
 	return found
