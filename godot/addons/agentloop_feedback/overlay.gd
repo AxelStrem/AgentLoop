@@ -80,7 +80,7 @@ func _on_input(event: InputEvent) -> void:
 func cancel() -> void:
 	if _sending:
 		return
-	if not _asked and (words.text.strip_edges() != "" or not _feedback.pictures.lines.is_empty() or _said()):
+	if not _asked and (words.text.strip_edges() != "" or _has_work()):
 		_asked = true
 		say("Press Cancel or Escape again to throw this report away.")
 		return
@@ -125,6 +125,10 @@ func is_sending() -> bool:
 
 func _said() -> bool:
 	return _feedback.contributors.any(func(each: Contributor) -> bool: return each.has_words())
+
+
+func _has_work() -> bool:
+	return _feedback.contributors.any(func(each: Contributor) -> bool: return each.has_work())
 
 
 func _keep_settings() -> bool:

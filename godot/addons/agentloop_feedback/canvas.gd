@@ -1,13 +1,25 @@
 extends Control
-## The picture, to draw on. What is drawn is kept in the picture's own pixels, in pictures.gd's `lines`.
+## The picture, to draw on and to point at things in. What is drawn is kept in the picture's own pixels, in pictures.gd's `lines`.
 
 const Pictures = preload("pictures.gd")
 
-enum Tool { PEN, ARROW, CIRCLE }
+enum Tool { PEN, ARROW, CIRCLE, PICK }
+
+## A click with the PICK tool, in the picture's pixels.
+signal picked(at: Vector2)
 
 var tool: Tool = Tool.PEN
 ## Off while a report is being sent.
 var enabled: bool = true
+## Outlines of nodes in the picture's pixels, two points a line. They are shown here alone, and not in the report's picture.
+var chosen: PackedVector2Array = []:
+	set(lines):
+		chosen = lines
+		queue_redraw()
+var hovered: PackedVector2Array = []:
+	set(lines):
+		hovered = lines
+		queue_redraw()
 
 var _pictures: Pictures
 var _texture: ImageTexture
@@ -23,6 +35,10 @@ func setup(pictures: Pictures) -> void:
 		_texture = ImageTexture.create_from_image(pictures.picture)
 	mouse_default_cursor_shape = Control.CURSOR_CROSS
 	resized.connect(queue_redraw)
+
+
+func picture_size() -> Vector2:
+	return _texture.get_size()
 
 
 func undo() -> void:
@@ -53,7 +69,10 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	var button: InputEventMouseButton = event as InputEventMouseButton
 	if button != null and button.button_index == MOUSE_BUTTON_LEFT:
-		if button.pressed and shown().has_point(button.position):
+		if tool == Tool.PICK:
+			if button.pressed and shown().has_point(button.position):
+				picked.emit(_on_picture(button.position))
+		elif button.pressed and shown().has_point(button.position):
 			_from = _on_picture(button.position)
 			_drawing = true
 			_add([PackedVector2Array([_from])])
@@ -107,3 +126,14 @@ func _draw() -> void:
 			draw_polyline(points, Color.RED, width, true)
 		for end: Vector2 in [points[0], points[-1]]:
 			draw_circle(end, width / 2.0, Color.RED)
+	_outline(chosen, Color.CYAN, scaled)
+	_outline(hovered, Color.YELLOW, scaled)
+
+
+## With a dark edge, to be seen over any picture.
+func _outline(lines: PackedVector2Array, color: Color, scaled: float) -> void:
+	if lines.is_empty():
+		return
+	var points: PackedVector2Array = Transform2D.IDENTITY.scaled(Vector2.ONE * scaled) * lines
+	draw_multiline(points, Color(0.0, 0.0, 0.0, 0.6), 5.0)
+	draw_multiline(points, color, 2.0)

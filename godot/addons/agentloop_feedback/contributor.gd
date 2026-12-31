@@ -19,6 +19,11 @@ func has_words() -> bool:
 	return false
 
 
+## Whether closing the overlay would throw something away, so that it asks first.
+func has_work() -> bool:
+	return has_words()
+
+
 ## Its section, when the report is sent - and again if that failed and is tried again. It may await.
 ## `text` is markdown, where {{name}} stands for the path that the tracker keeps the file of that name at. Each of
 ## `files` is {"name", "data": PackedByteArray} for a plain file beside the tracker, and has "mime" too for a picture

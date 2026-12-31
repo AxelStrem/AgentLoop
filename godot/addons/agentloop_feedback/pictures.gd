@@ -15,6 +15,10 @@ func capture(feedback: Node) -> void:
 	picture = feedback.call("take_picture")
 
 
+func has_work() -> bool:
+	return not lines.is_empty()
+
+
 ## The width of a drawn line, in the picture's pixels.
 func line_width() -> float:
 	return maxf(3.0, picture.get_width() / 320.0)

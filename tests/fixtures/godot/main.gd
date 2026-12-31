@@ -53,7 +53,8 @@ func drag(from: Vector2, to: Vector2) -> void:
 		event.position = at
 		event.global_position = at
 		# In the root's own coordinates: a headless window is not of the project's size.
-		get_tree().root.push_input(event, true)
+		var overlay: Window = feedback.overlay
+		(get_tree().root if overlay.is_embedded() else overlay).push_input(event, true)
 		await get_tree().process_frame
 
 
@@ -280,4 +281,187 @@ func look(args: PackedStringArray) -> Dictionary:
 		feedback.overlay.get_texture().get_image().save_png(args[0])
 	feedback.close()
 	found["mouse_back"] = Input.mouse_mode == Input.MOUSE_MODE_HIDDEN
+	return found
+
+
+func block(called: String, size: Vector3, at: Vector3, script: Script = null) -> MeshInstance3D:
+	var made: MeshInstance3D = MeshInstance3D.new()
+	made.set_script(script)
+	made.name = called
+	made.mesh = BoxMesh.new()
+	made.mesh.size = size
+	made.position = at
+	# Under --headless the engine knows no size of a mesh, and finds only what has a box given.
+	if DisplayServer.get_name() == "headless":
+		made.custom_aabb = made.mesh.get_aabb()
+	return made
+
+
+func rectangle(called: String, area: Rect2) -> ColorRect:
+	var made: ColorRect = ColorRect.new()
+	made.name = called
+	made.position = area.position
+	made.size = area.size
+	made.color = Color.DARK_GREEN
+	return made
+
+
+## A crate in front of a wall, in a room that holds the camera, none of them with a collision shape; an interface that
+## covers the screen with a bar in it; a sprite; and a second small view with a ball and a sign of its own.
+func furnish() -> void:
+	var camera: Camera3D = Camera3D.new()
+	camera.name = "Eye"
+	add_child(camera)
+	add_child(block("Room", Vector3(60, 60, 60), Vector3.ZERO))
+	add_child(block("Wall", Vector3(40, 40, 1), Vector3(0, 0, -12)))
+	var crate: MeshInstance3D = block("Crate", Vector3(2, 2, 2), Vector3(0, 0, -6), load("res://crate.gd"))
+	crate.friend = self
+	crate.add_to_group("things")
+	add_child(crate)
+	var hidden: MeshInstance3D = block("Hidden", Vector3.ONE, Vector3(0, 0, -3))
+	hidden.hide()
+	add_child(hidden)
+
+	var layer: CanvasLayer = CanvasLayer.new()
+	layer.name = "Interface"
+	add_child(layer)
+	var whole: Control = Control.new()
+	whole.name = "Whole"
+	whole.size = Vector2(1280, 720)
+	layer.add_child(whole)
+	whole.add_child(rectangle("Bar", Rect2(600, 330, 200, 20)))
+	var faded: ColorRect = rectangle("Faded", Rect2(0, 0, 1280, 720))
+	faded.modulate.a = 0.0
+	whole.add_child(faded)
+	var narrow: Control = Control.new()
+	narrow.name = "Narrow"
+	narrow.size = Vector2(10, 10)
+	narrow.clip_contents = true
+	narrow.add_child(rectangle("Clipped", Rect2(0, 0, 1280, 720)))
+	whole.add_child(narrow)
+
+	var sprite: Sprite2D = Sprite2D.new()
+	sprite.name = "Sprite"
+	sprite.texture = ImageTexture.create_from_image(Image.create_empty(50, 50, false, Image.FORMAT_RGB8))
+	sprite.position = Vector2(200, 200)
+	sprite.rotation = PI / 4.0
+	sprite.scale = Vector2(2, 2)
+	add_child(sprite)
+
+	var container: SubViewportContainer = SubViewportContainer.new()
+	container.name = "Second"
+	container.stretch = true
+	container.stretch_shrink = 2
+	container.position = Vector2(900, 400)
+	container.size = Vector2(300, 200)
+	var view: SubViewport = SubViewport.new()
+	view.name = "View"
+	view.own_world_3d = true
+	container.add_child(view)
+	view.add_child(Camera3D.new())
+	view.add_child(block("Ball", Vector3.ONE, Vector3(0, 0, -4)))
+	view.add_child(rectangle("Sign", Rect2(100, 0, 50, 20)))
+	layer.add_child(container)
+
+	var dialog: Window = Window.new()
+	dialog.name = "Dialog"
+	dialog.position = Vector2i(60, 500)
+	dialog.size = Vector2i(200, 100)
+	# A window with the focus would get the hotkey in place of the game.
+	dialog.unfocusable = true
+	dialog.add_child(rectangle("Inside", Rect2(0, 0, 200, 50)))
+	add_child(dialog)
+
+
+## Clicks at a point of the game's own 1280 x 720. Returns what is listed there, by name.
+func listed_at(at: Vector2) -> Array:
+	await drag(at / Vector2(1280, 720), at / Vector2(1280, 720))
+	return feedback.picks.panel.list.get_children().map(func(box: Button) -> String: return box.text.get_slice(" ", 0))
+
+
+func tick(row: int) -> void:
+	feedback.picks.panel.list.get_child(row).button_pressed = true
+
+
+## Points at things, and makes the engine report errors, from a thread too.
+func pick(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	furnish()
+	for i: int in 3:
+		push_error("The `lamp` is broken")
+	push_warning("It gets dark")
+	var thread: Thread = Thread.new()
+	thread.start(func() -> void: push_error("From a thread"))
+	thread.wait_to_finish()
+	get_node("Crate").break_it()
+	for i: int in 3:
+		await get_tree().process_frame
+	await open()
+	push_error("After it was opened")
+	var overlay: Window = feedback.overlay
+	overlay.tools["PICK"].button_pressed = true
+	overlay.tools["PICK"].pressed.emit()
+	await get_tree().process_frame
+	var found: Dictionary = {"hint": feedback.picks.panel.hint.visible}
+	# Something moves the camera though the game is paused: what counts is where it was in the picture.
+	get_node("Eye").rotation.y = 1.0
+	found["sprite"] = await listed_at(Vector2(200, 232))
+	found["beside_sprite"] = await listed_at(Vector2(240, 240))
+	found["view"] = await listed_at(Vector2(1050, 500))
+	found["sign"] = await listed_at(Vector2(1150, 420))
+	found["dialog"] = await listed_at(Vector2(100, 520))
+	tick(0)
+	found["crate"] = await listed_at(Vector2(640, 400))
+	found["lines_drawn"] = feedback.pictures.lines.size()
+	var rows: Array = feedback.picks.panel.list.get_children()
+	rows[0].mouse_entered.emit()
+	var around: Rect2 = Rect2(overlay.canvas.hovered[0], Vector2.ZERO)
+	for point: Vector2 in overlay.canvas.hovered:
+		around = around.expand(point)
+	found["outline"] = [around.position.x, around.position.y, around.end.x, around.end.y]
+	rows[0].mouse_exited.emit()
+	found["left"] = overlay.canvas.hovered.is_empty()
+	found["bar"] = await listed_at(Vector2(640, 340))
+	tick(0)
+	tick(1)
+	await press(KEY_ESCAPE)
+	found["asked"] = feedback.overlay != null
+	# Taken back: the dialog's, which is still listed though the click was elsewhere.
+	feedback.picks.panel.list.get_child(-1).button_pressed = false
+	if args.size() > 2:
+		feedback.picks.panel.list.get_child(1).mouse_entered.emit()
+		overlay.words.text = "This crate should be bigger."
+		for i: int in 3:
+			await RenderingServer.frame_post_draw
+		get_tree().root.get_texture().get_image().save_png(args[2])
+	overlay.words.text = "These"
+	found["said"] = await submitted()
+	return found
+
+
+## A fence of three posts, turned and tall, whose box together is before the camera though only the second post is.
+## Its numbers are made here, as a MultiMesh keeps none under --headless; `drawn` asks a real one for them.
+func instances(args: PackedStringArray) -> Dictionary:
+	var finder: GDScript = feedback.picks.Finder
+	var numbers: PackedFloat32Array = []
+	var many: MultiMesh = MultiMesh.new()
+	many.transform_format = MultiMesh.TRANSFORM_3D
+	many.use_colors = true
+	many.mesh = BoxMesh.new()
+	many.instance_count = 3
+	for i: int in 3:
+		var post: Transform3D = Transform3D(Basis(Vector3.UP, 0.3).scaled(Vector3(1, 2, 1)), Vector3([-3, 3, 9][i], 0, -4))
+		many.set_instance_transform(i, post)
+		many.set_instance_color(i, Color.RED)
+		for row: int in 3:
+			numbers.append_array([post.basis.x[row], post.basis.y[row], post.basis.z[row], post.origin[row]])
+		numbers.append_array([1.0, 0.0, 0.0, 1.0])
+	if args.size() > 0 and args[0] == "drawn":
+		numbers = finder._instances(many, [10] as Array[int])
+	var at: Transform3D = Transform3D(Basis.IDENTITY, Vector3(0, 0, -1))
+	var found: Dictionary = {}
+	for each: Array in [["post", Vector3(3, 0.9, -5), 3], ["between", Vector3(0, 0, -5), 3], ["over", Vector3(3, 1.4, -5), 3],
+			["not_shown", Vector3(3, 0, -5), 1]]:
+		var hit: Dictionary = finder.nearest_instance(numbers, 3, each[2], many.mesh.get_aabb(), at, Vector3.ZERO, each[1].normalized())
+		found[each[0]] = [hit["instance"], hit["place"].origin.x] if not hit.is_empty() else []
 	return found

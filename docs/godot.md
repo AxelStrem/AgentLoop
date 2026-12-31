@@ -2,8 +2,8 @@
 
 A Godot plugin that files a report into a project's tracker while you play. Press **F9**: the game
 pauses and an overlay opens with a picture of what was on the screen. Say what is wrong, typed or
-as a voice message, draw on the picture with the pen, the arrow or the circle, and press Send. A
-loop then files the report as an item, as it does any quick-add request on the tracker's page.
+as a voice message, draw on the picture with the pen, the arrow or the circle, point at nodes in it,
+and press Send. A loop then files the report as an item, as it does any quick-add request on the tracker's page.
 
 It is plain GDScript, for Godot 4.5 and later. It is kept in `godot/addons/agentloop_feedback` of
 this repository.
@@ -50,10 +50,29 @@ record it again. It stops by itself at eight minutes.
   setting names an engine writes it down before it files the report. Nothing of a recording stays on
   your machine once it is sent or discarded.
 
+## Pointing at nodes
+
+Take the **Pick** tool and click on something in the picture. The overlay lists the nodes at that
+point, the nearest first; the mouse over one outlines it. Tick those you mean, and click elsewhere for
+more: what is ticked stays.
+
+- **What it finds:** 3D things that are drawn, with or without a collision shape; controls, sprites,
+  polygons and tiles; and the same inside a `SubViewportContainer` or a dialog of the game's.
+- **3D goes by the box around each thing,** so an empty corner of a box counts too. Of a `MultiMesh` it
+  finds the single instance. Boxes that hold the camera, as a room's does, come last.
+- **What it leaves out:** what only a script's `_draw()` draws on a `Node2D`, and a viewport shown any
+  other way, such as a screen on a mesh.
+
 ## What is sent
 
 - What you typed, and the voice message.
 - The picture, and the same with your drawing if you drew. Both are WebP, a fifth the size of PNG.
+- Each node you ticked: its path, class, scene file, script, groups, transform and first few script
+  variables. All its script variables, long ones cut short, are in a file, `picked.json.gz`. Reading
+  them runs their getters.
+- The engine's last errors before you pressed the hotkey. A file, `log.txt.gz`, has the last 200
+  different errors and warnings with stack traces, and the last 200 lines that the game printed. A game
+  that prints secrets sends them with it.
 - The scene, the commit the game was started from and whether files had changed since, the engine,
   the system, the graphics card and the window's size.
 

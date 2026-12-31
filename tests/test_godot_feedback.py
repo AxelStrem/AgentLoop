@@ -120,6 +120,58 @@ def test_a_part_adds_a_section_and_a_file_that_fetch_reads(served, game):
     assert Path(done.stdout.strip()).read_text(encoding="utf-8") == "as it was"
 
 
+def _fetched(served, text, name):
+    """A file of the report's, as an agent reads it by the command in the text."""
+    path = re.search(rf"`tracker.py fetch (feedback/[\w-]+/{re.escape(name)})`", text).group(1)
+    done = tool(served, "fetch", path)
+    assert done.returncode == 0, done.stderr
+    return Path(done.stdout.strip()).read_text(encoding="utf-8")
+
+
+def test_nodes_pointed_at_and_the_engines_errors_are_in_the_report(served, game):
+    run = game.run("pick", *_server(served))
+    result = run.result
+    assert "said" in result, run.said
+    assert result["said"] == "" and result["hint"] and result["asked"] and result["lines_drawn"] == 0
+    # What is in front comes first; the room, whose box holds the camera, after the wall; and what draws
+    # nothing itself last. Nothing hidden, faded, clipped or of the plugin's own is there.
+    behind = ["Wall", "Room", "Whole"]
+    assert result["crate"] == ["Crate", *behind, "Inside"]  # the last is still listed, as it was chosen
+    assert result["bar"] == ["Bar", "Crate", *behind, "Inside"]
+    assert result["sprite"] == ["Sprite", *behind]
+    assert result["beside_sprite"] == behind  # in the sprite's upright rectangle, but it is turned
+    assert result["view"] == ["Ball", "Second", *behind]
+    assert result["sign"] == ["Sign", "Second", *behind]
+    assert result["dialog"] == ["Inside", *behind]
+    # The crate's front is 5 away, 2 wide, and the picture 720 high at 75 degrees.
+    assert result["outline"] == pytest.approx([546.2, 266.2, 733.8, 453.8], abs=0.5) and result["left"]
+
+    [request] = _filed(served)
+    text = request["text"]
+    assert "- `/root/Main/Crate` (MeshInstance3D), from `res://main.tscn`, script `res://crate.gd`, in the groups `things`" in text
+    assert "`health = 3.5`" in text and "/Interface/Whole/Bar` (ColorRect)" in text and "Inside" not in text
+    # A backtick in a value would end the code it is in.
+    assert "a 'crate'" in text and "x" * 100 not in text
+    bar, crate = json.loads(_fetched(served, text, "picked.json.gz"))
+    assert bar["path"] == "/root/Main/Interface/Whole/Bar" and bar["variables"] == {}
+    assert crate["variables"]["health"] == 3.5 and crate["variables"]["never"] == "inf"
+    assert len(crate["variables"]["many"]) == 51 and crate["variables"]["label"].endswith("of 1010 characters")
+    assert crate["variables"]["rounds"] == [[[["[... 1 items]"]]]]
+
+    # The script's error is the latest, and what came after the hotkey is not of that moment.
+    errors = text[text.index("The engine's last errors"):]
+    assert errors.index("res://crate.gd:") < errors.index("From a thread") < errors.index("The 'lamp' is broken` 3 times")
+    assert "`res://main.gd:" in errors and "with 1 warning:" in errors
+    log = _fetched(served, text, "log.txt.gz")
+    assert "3 times] ERROR: The `lamp` is broken" in log and "WARNING: It gets dark" in log
+    assert "SCRIPT ERROR: " in log and re.search(r"\[1\] pick \(res://main\.gd:\d+\)", log)
+    assert "After it was opened" not in log + text
+
+
+def test_the_nearest_instance_of_a_multimesh_is_found(game):
+    assert _clean(game.run("instances")) == {"post": [1, 3], "between": [], "over": [], "not_shown": []}
+
+
 def _spoken(served):
     """The sound of the one report filed: its path in the tracker and its bytes."""
     [request] = _filed(served)

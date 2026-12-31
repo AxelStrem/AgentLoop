@@ -10,6 +10,8 @@ const Settings = preload("settings.gd")
 const Contributor = preload("contributor.gd")
 const Voice = preload("voice.gd")
 const Pictures = preload("pictures.gd")
+const Picks = preload("picks.gd")
+const Errors = preload("errors.gd")
 const Facts = preload("facts.gd")
 const Overlay = preload("overlay.gd")
 const Sender = preload("sender.gd")
@@ -17,6 +19,8 @@ const Sender = preload("sender.gd")
 var settings: Settings = Settings.new()
 var voice: Voice = Voice.new()
 var pictures: Pictures = Pictures.new()
+var picks: Picks = Picks.new()
+var errors: Errors = Errors.new()
 ## Null while it is closed.
 var overlay: Overlay
 ## The sections of a report after the typed words, in this order.
@@ -29,6 +33,12 @@ var _was_paused: bool = false
 var _mouse_mode: Input.MouseMode = Input.MOUSE_MODE_VISIBLE
 
 
+func _init() -> void:
+	# As early as can be, so that what goes wrong while the first scene loads is known too.
+	if OS.has_feature("editor"):
+		errors.start()
+
+
 func _ready() -> void:
 	# True for whatever the editor's program runs, and false in an exported game.
 	if not OS.has_feature("editor"):
@@ -38,13 +48,14 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	settings.read()
 	_facts = Facts.new()
-	contributors = [voice, pictures, _facts]
+	contributors = [voice, pictures, picks, errors, _facts]
 	_hotkey = OS.find_keycode_from_string(Settings.of_project(Settings.HOTKEY))
 	if _hotkey == KEY_NONE:
 		push_warning("AgentLoop Feedback: %s names no key, so nothing opens it." % Settings.HOTKEY)
 
 
 func _exit_tree() -> void:
+	errors.finish()
 	if _facts != null:
 		_facts.finish()
 
