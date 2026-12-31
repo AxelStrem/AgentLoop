@@ -1069,13 +1069,16 @@ function stateLines(loop, onWorker) {
   if (s.assignedOnly && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
     add(WAITS, `no item assigned to its account${s.account ? `, ${s.account},` : ""} is free to take${s.unassigned ? `; ${s.unassigned} for no one left to other loops` : ""}`);
   }
-  // Items its workers' tag rules keep from it (item account-tag-rules), or the workers at a
-  // usage limit it waits for, as what is left is only for them.
+  // Items its workers' tag rules and levels keep from it (items account-tag-rules, worker-levels),
+  // or the workers at a usage limit it waits for, as what is left is only for them. A loop of an
+  // older build does not say by which: it knows only tags.
+  const taggedBy = s.taggedBy || ["tags"];
   if (s.state === "idle" && s.awaiting && s.awaiting.length) {
-    add(WAITS, `what is left is only for ${s.awaiting.join(", ")}, by its tags, at a usage limit now`);
+    const by = (s.awaitingBy || ["tags"]).join(" and ");
+    add(WAITS, `what is left is only for ${s.awaiting.join(", ")}, ${by ? `by its ${by}, ` : ""}at a usage limit now`);
   } else if (s.tagged && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
-    add(WAITS, `${s.tagged === 1 ? "1 item is" : `${s.tagged} items are`} kept from ${loop.worker === "auto" ? "every free worker" : "its worker"} by tags`,
-      { title: "As workerTags in this loop's settings says" });
+    add(WAITS, `${s.tagged === 1 ? "1 item is" : `${s.tagged} items are`} kept from ${loop.worker === "auto" ? "every free worker" : "its worker"}${taggedBy.length ? ` by ${taggedBy.join(" and ")}` : ""}`,
+      { title: taggedBy.map((by) => (by === "level" ? "As the levels its worker takes say, in the worker's Edit" : "As workerTags in this loop's settings says")).join("\n") });
   }
   if (s.unheard) {
     const off = s.transcribe === false;
@@ -2851,6 +2854,7 @@ function drawWorkers() {
       routesText(worker) ? h("div", { class: "sub" }, "its own routes: ", h("span", { class: "mono", text: routesText(worker) })) : null,
       worker.manager ? h("div", { class: "sub" }, "manager ", h("span", { class: "mono", text: worker.manager }), ": its loops take their items first") : null,
       worker.assignedOnly ? h("div", { class: "sub", text: "its loops take only the items assigned to its account" }) : null,
+      levelsOf(worker).length < COMPLEXITIES.length ? h("div", { class: "sub" }, "takes only items at level ", h("span", { class: "mono", text: levelsOf(worker).join(", ") })) : null,
       worker.overseer ? h("div", { class: "sub" }, "server ", h("span", { class: "mono", text: overseer.server || "" }),
         ", key file ", h("span", { class: "mono", text: overseer.keyFile || "" }))
         : stranded.length ? h("div", { class: "problem", text: `no server: ${stranded.join(", ")} ${stranded.length === 1 ? "reaches its tracker" : "reach their trackers"} through this worker, and cannot run` })
@@ -2865,6 +2869,9 @@ function drawWorkers() {
       h("button", { type: "button", class: "small", onclick: () => addWorker(f.engine, f[f.engine], f.name) }, `Add as ${f.name}`))));
   fitMore();
 }
+
+// The levels of the items a worker takes (item worker-levels): all of them when it does not say.
+const levelsOf = (worker) => (worker.levels ? COMPLEXITIES.filter((c) => worker.levels.includes(c)) : COMPLEXITIES);
 
 // A worker's own routes, each with what it sets of one.
 function routesText(worker) {
@@ -2994,6 +3001,7 @@ function editWorker(name) {
   const keyFile = h("input", { value: (worker.overseer || {}).keyFile || "", placeholder: "~/.overseer/agent.key" });
   const manager = h("input", { value: worker.manager || "", placeholder: "empty for none" });
   const assignedOnly = h("input", { type: "checkbox", checked: worker.assignedOnly === true });
+  const levels = COMPLEXITIES.map((c) => h("input", { type: "checkbox", value: c, checked: levelsOf(worker).includes(c) }));
   // How it signs in: the folder's login, or a token or key from an environment variable
   // named here - the variable, never the secret.
   const signKind = worker.signIn ? Object.keys(worker.signIn)[0] : "";
@@ -3047,6 +3055,8 @@ function editWorker(name) {
     field("manager", "The Overseer username whose items this worker's loops take first; empty for none.", manager, "manager"),
     field("assigned items only", "Its loops take only the items for the account its key signs in as, by their for column or a mention. Items for no one, quick-add requests and voice messages are left to other loops.",
       h("label", { class: "group" }, assignedOnly, "take only items assigned to its account"), "assignedOnly"),
+    field("levels", "The complexities of the items its loops take, in every project. One with no level yet is unassigned: without it, the worker triages no such item. A triage builds its item only if the level it gave is one of these.",
+      levels.map((box) => h("label", { class: "group" }, box, box.value)), "levels"),
     field("signs in with", `How its sessions sign in to ${program.label}. ${engine === "claude" ? "A token or" : "A"} key is read from an environment variable where agentloop runs, as in a container.`, signIn, "signIn"),
     field("variable", "The name of the environment variable holding the token or key: never the secret itself.", signVariable, "signIn"),
     ...limitInputs.map(([key, label, input]) => field(`${label} limit`,
@@ -3081,6 +3091,10 @@ function editWorker(name) {
       w.manager = manager.value.trim() || null;
       if (assignedOnly.checked) w.assignedOnly = true;
       else delete w.assignedOnly;
+      // All of them is no limit, and not written; none is for the server to refuse.
+      const takes = levels.filter((box) => box.checked).map((box) => box.value);
+      if (takes.length < COMPLEXITIES.length) w.levels = takes;
+      else delete w.levels;
       if (signIn.value) w.signIn = { [signIn.value]: signVariable.value.trim() };
       else delete w.signIn;
       const set = {};

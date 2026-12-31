@@ -80,7 +80,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     run.project_env = None
     run.program = "claude"
     run.worker = SimpleNamespace(name="acct", claude=None, routes={}, prices={}, sign_in=None, sign_in_kind="login", extra_usage=False, manager=None,
-                                 assigned_only=False)
+                                 assigned_only=False, levels=None)
     run.on_start = None
     run.lock = None
     run.iteration = 0

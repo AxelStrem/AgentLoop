@@ -157,10 +157,13 @@ class LoopStatus:
     # no one it left to other loops at its last look.
     assignedOnly: bool = False
     unassigned: int = 0
-    # How many items free to take the tags of its workerTags kept from it at its last look, and the
-    # workers at a usage limit it waits for, as what is left is only for them (item account-tag-rules).
+    # How many items free to take its workerTags and its workers' levels kept from it at its last
+    # look, and the workers at a usage limit it waits for, as what is left is only for them (items
+    # account-tag-rules, worker-levels); and by what of the items, "tags", "level" or both.
     tagged: int = 0
+    taggedBy: list | None = None
     awaiting: list | None = None
+    awaitingBy: list | None = None
     unheard: int = 0
     voiceProblem: str | None = None
     # Why a push or a pull waits, with no item begun until it works (item unpushed-finished).

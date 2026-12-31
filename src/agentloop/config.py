@@ -591,6 +591,9 @@ class Worker:
     # {"gpt-x": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}. Codex says only the tokens.
     prices: dict = field(default_factory=dict)
     opencode: str | None = None
+    # The complexities, out of COMPLEXITIES, of the items its loops may take, an item with none yet
+    # being `unassigned` (item worker-levels). None for all of them.
+    levels: list[str] | None = None
 
     @property
     def enforced_limits(self) -> dict | None:
@@ -862,6 +865,17 @@ def _prices(where: str, at: str, raw: Any, its_engine: str) -> dict:
     return prices
 
 
+def _levels(where: str, at: str, raw: Any) -> list[str] | None:
+    """A worker's `levels`, in the scale's order; None, no limit, when it names every one. An empty
+    list would be a worker that takes nothing, which is said rather than kept."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not raw or any(c not in COMPLEXITIES for c in raw):
+        raise ConfigError(where, at, "one or more of the levels its loops may take: " + ", ".join(COMPLEXITIES) + "; absent or null for all")
+    levels = [c for c in COMPLEXITIES if c in raw]
+    return levels if len(levels) < len(COMPLEXITIES) else None
+
+
 def parse_settings(raw: dict, path: Path) -> Settings:
     where = path.name
     _check_format(where, raw)
@@ -933,7 +947,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             raise ConfigError(where, f"{at}.assignedOnly", "true for its loops to take only the items assigned to its account; false or absent for those for no one too")
         workers.append(Worker(name, claude, overseer, manager, sign_in, limits, extra_usage, assigned_only,
                               its_engine, codex, _worker_routes(where, f"{at}.routes", w.get("routes")),
-                              _prices(where, f"{at}.prices", w.get("prices"), its_engine), opencode))
+                              _prices(where, f"{at}.prices", w.get("prices"), its_engine), opencode,
+                              _levels(where, f"{at}.levels", w.get("levels"))))
 
     # Each loop's own keys checked first, then each copy filled in from the loop it is like, which
     # may come after it in the file.

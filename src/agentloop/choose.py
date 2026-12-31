@@ -34,7 +34,7 @@ folder are one account (`engine.same_account`): they share its usage report, the
 them kept, and its count of loops at work.
 
 Which items a worker may take may be set by their tags too, for each loop (`workerTags`, item
-account-tag-rules). The pick is made before the item is known, so the loop gives `tracker.py next`
+account-tag-rules), and by their level, for each worker (`levels`, item worker-levels). The pick is made before the item is known, so the loop gives `tracker.py next`
 the rules of the workers not blocked, which offers the first item one of them may take; when the
 worker picked is not among those, it picks again, `only` from them (`Run._suit`).
 

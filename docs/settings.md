@@ -458,6 +458,7 @@ Codex pinned with `CODEX_RELEASE` is left alone, and so is a claude where `DISAB
 | `prices` | on a Codex or an OpenCode Go worker, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. See "A Codex worker" below. Refused on a Claude worker, whose sessions say their cost | |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
 | `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
+| `levels` | absent or `null` for all, or the complexities of the items its loops may take, one or more of `trivial`, `low`, `medium`, `high` and `unassigned`: `["trivial", "low"]`. See "Which items a worker may take, by their level" below | |
 | `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself. A Codex and an OpenCode Go worker take only `apiKey` | |
 | `limits` | absent or `null` for none, or the share of each usage window its loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window claude's reports name may be given. `overage`, the extra usage, need not be given: `extraUsage` says whether it is allowed. Settings that still give it `0` load as before. See "A worker's limits" below | |
 | `extraUsage` | absent or `false` (the default): its sessions use no extra usage, billed past the plan's allowance. `true` lets them, as far as the Claude account allows. See "Extra usage" below | |
@@ -681,9 +682,10 @@ loop to a worker on the other engine writes that engine's guide and session sett
 next session. Two workers on one Claude folder are
 one account, judged on the newest usage report either kept.
 
-With tag rules (`workerTags`, see "Which items a worker may take, by their tags" below), the item
-comes first: the loop takes the first item in the queue that a worker not blocked may take, on the
-best of the workers its tags allow, judged as here.
+With tag rules (`workerTags`) or workers limited to some levels (`levels`; see "Which items a worker
+may take" below, by their tags and by their level), the item comes first: the loop takes the first
+item in the queue that a worker not blocked may take, on the best of the workers that may, judged as
+here.
 
 From each account's last usage report, as the page shows it:
 
@@ -736,6 +738,27 @@ tags it gave the item; so does a session cut off and taken up again. An item a s
 to (`NEXT:`) must be one its worker may take. Items at `testing` are finished, voice messages
 transcribed and quick-add requests filed whatever the rules are. A loop already running follows a
 change at its next look.
+
+### Which items a worker may take, by their level
+
+A worker's `levels` (item `worker-levels`) limits its loops to items of those complexities. It is the
+worker's own, not a loop's, since the levels mean the same in every project; the page's worker
+**Edit** has a checkbox for each. All five are no limit, and an empty list is refused.
+
+```json
+"workers": [{"name": "claude-a", "levels": ["high", "unassigned"]}, {"name": "claude-b", "levels": ["trivial", "low", "medium"]}]
+```
+
+- An item with no complexity yet is `unassigned`, at whatever stage: a worker without `unassigned`
+  triages no such item.
+- It works as the tag rules above do, and with them: an item must suit both. Passing over an item,
+  the `auto` pick, waiting for a blocked worker, `NEXT:` and a change under a running loop are the
+  same.
+- One thing differs: a triage goes on to its own build only if its worker takes the level it gave
+  the item. Otherwise the build is left to a new session, so one account can triage what others
+  build. A session cut off is taken up again whatever the level.
+- A level no worker of the loop takes is an item it never works: its row and output say how many
+  there are.
 
 ### Loops
 

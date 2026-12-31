@@ -14,8 +14,9 @@
                                                one for no one is held; with --takers, the workers
                                                the loop may be on and the tags each must have and
                                                must not have, {"<worker>": {"require": [tags],
-                                               "exclude": [tags]}}, only an item one of them may
-                                               take, saying which in `takers`
+                                               "exclude": [tags], "levels": [complexities]}},
+                                               only an item one of them may take, saying which
+                                               in `takers`
     python tracker.py claim <handle> [--worker <name>] [--loop <name>] [--again] [--hold-only] [--assigned-only]
                                                mark an item as an agent loop's to work - refused
                                                if another loop has it, or it is for another
@@ -1153,11 +1154,32 @@ def leave_alone(item, handle):
         sys.exit(f'{handle} is flagged {", ".join(held(item))}, waiting on a person - leave it')
 
 
-def may_take(rule, f):
-    """Whether a worker with this rule may take an item, by its tags (item account-tag-rules): the
-    item has every tag the rule requires, and none it excludes. An empty rule takes anything."""
+def tags_suit(rule, f):
+    """Whether an item has every tag the rule requires, and none it excludes (item account-tag-rules)."""
     tags = set(split(f.get('labels')))
     return tags.issuperset(rule.get('require') or []) and tags.isdisjoint(rule.get('exclude') or [])
+
+
+def level_suits(rule, f):
+    """Whether an item's complexity is one of the rule's `levels` (item worker-levels), one with no
+    complexity yet being unassigned. A rule without `levels` takes any."""
+    return rule.get('levels') is None or (f.get('complexity') or UNASSIGNED) in rule['levels']
+
+
+def may_take(rule, f):
+    """Whether a worker with this rule may take an item, by its tags and its level. An empty rule
+    takes anything."""
+    return tags_suit(rule, f) and level_suits(rule, f)
+
+
+def kept_by(rules, f):
+    """What of an item keeps it from every worker with one of these rules, none of which may take
+    it: ['tags'], ['level'], or both - when each alone would, or only the two together do. Empty
+    with no rules, when it is no worker being free that keeps it."""
+    if not rules:
+        return []
+    by = [what for what, suits in (('tags', tags_suit), ('level', level_suits)) if not any(suits(r, f) for r in rules)]
+    return by or ['tags', 'level']
 
 
 def takers_of(args):
@@ -1170,9 +1192,9 @@ def takers_of(args):
     except ValueError:
         rules = None
     if not isinstance(rules, dict) or not all(
-            isinstance(rule, dict) and all(isinstance(rule.get(k, []), list) for k in ('require', 'exclude'))
+            isinstance(rule, dict) and all(isinstance(rule.get(k, []), list) for k in ('require', 'exclude', 'levels'))
             for rule in rules.values()):
-        sys.exit('--takers is JSON, each worker to its rule: {"<worker>": {"require": ["<tag>"], "exclude": ["<tag>"]}}')
+        sys.exit('--takers is JSON, each worker to its rule: {"<worker>": {"require": ["<tag>"], "exclude": ["<tag>"], "levels": ["<complexity>"]}}')
     return rules
 
 
@@ -1199,8 +1221,8 @@ class Queue:
     With `assigned_only`, for a worker that takes only the items for its own account (item
     assigned-only), one for no one is held too, in `unassigned`, and `me` is always asked.
 
-    With `takers`, the tag rules of the workers the loop may be on (item account-tag-rules), an item
-    none of them may take is held, in `tagged`; `allowed` gives the names of those that may, in the
+    With `takers`, the rules of the workers the loop may be on, by tags (item account-tag-rules) and
+    by level (item worker-levels), an item none of them may take is held, in `tagged`; `allowed` gives the names of those that may, in the
     order given, by the item's handle, for each one free.
 
     An item with a sound in its conversation marked for transcription (REQUESTED) is none of these
@@ -1209,7 +1231,7 @@ class Queue:
     later or parts is not in the queue at all: their sounds wait until the item is back."""
 
     def __init__(self, t, owner=None, assigned_only=False, takers=None):
-        self.owner = owner
+        self.owner, self.takers = owner, takers
         entries = t.items()
         items = [f for _, _, f in entries]
         said = {id(f): (last_said(t, top, bottom) or {}).get('body', '') for top, bottom, f in entries}
@@ -1288,7 +1310,9 @@ def queue(t, args):
     for stage, f in q.unassigned:
         print(f'  no one   {stage:8} {f["handle"]:16} for no one, and only items for this account are taken')
     for stage, f in q.tagged:
-        print(f'  tags     {stage:8} {f["handle"]:16} [{f.get("labels", "")}] no worker given may take it, by its tags')
+        by = kept_by(q.takers.values(), f)
+        print(f'  {"level" if by == ["level"] else "tags":8} {stage:8} {f["handle"]:16} [{f.get("labels", "")}] '
+              f'{f.get("complexity") or UNASSIGNED}: no worker given may take it' + (f', by its {" and ".join(by)}' if by else ''))
     for stage, f in q.unheard:
         print(f'  unheard  {stage:8} {f["handle"]:16} waiting for its sounds to be transcribed')
     if q.me:
@@ -1327,8 +1351,9 @@ def next_item(t, args):
                     for _, f, named in q.others]} if q.others else {}) | (
         # And what --assigned-only held, for the loop to say why it has nothing to take.
         {'unassigned': [f['handle'] for _, f in q.unassigned]} if q.unassigned else {}) | (
-        # And what the tags of --takers held, likewise.
-        {'tagged': [f['handle'] for _, f in q.tagged]} if q.tagged else {}) | (
+        # And what the rules of --takers held, likewise, with what of each item keeps it (`kept_by`).
+        {'tagged': [f['handle'] for _, f in q.tagged],
+         'taggedBy': {f['handle']: kept_by(q.takers.values(), f) for _, f in q.tagged}} if q.tagged else {}) | (
         # And what waits for its sounds to be transcribed, for the loop to transcribe before it
         # takes an item - on the signal too, since those may be all there is.
         {'unheard': [f['handle'] for _, f in q.unheard]} if q.unheard else {}) | (
@@ -1348,11 +1373,14 @@ def next_item(t, args):
     wanted = next(((s, g) for s, g in q.free if g['handle'] == args.prefer), None) if args.prefer else None
     if wanted and q.rank(wanted[1]) == q.rank(f):
         stage, f = wanted
+    # The workers given that may not take it, each with what of the item keeps it from them.
+    barred = {w: kept_by([rule], f) for w, rule in (q.takers or {}).items() if not may_take(rule, f)}
     print(json.dumps({'handle': f['handle'], 'stage': stage, 'complexity': f['complexity'],
                       'flags': f['flags'], 'discuss': flagged(f, 'discuss'),
                       'points': f.get('points', '1'), 'title': f.get('title', ''),
                       'preferred': bool(args.prefer) and f['handle'] == args.prefer}
-                     | ({'takers': q.allowed[f['handle']]} if f['handle'] in q.allowed else {}) | bot))
+                     | ({'takers': q.allowed[f['handle']]} if f['handle'] in q.allowed else {})
+                     | ({'barred': barred} if barred else {}) | bot))
 
 
 #: How many closed parts, and closed siblings, `show` lists - the most recently closed. A large
@@ -2958,7 +2986,7 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     command = lambda name: sub.add_parser(name, parents=[doc])
     p = command('queue'); p.add_argument('--owner'); p.add_argument('--assigned-only', action='store_true')
-    p.add_argument('--takers', metavar='JSON', help='each worker the loop may be on to the tags it requires and excludes')
+    p.add_argument('--takers', metavar='JSON', help='each worker the loop may be on to the tags it requires and excludes, and the levels it takes')
     p = command('next'); p.add_argument('--prefer'); p.add_argument('--owner')
     p.add_argument('--assigned-only', action='store_true'); p.add_argument('--takers', metavar='JSON')
     p = command('claim'); p.add_argument('handle'); p.add_argument('--worker')

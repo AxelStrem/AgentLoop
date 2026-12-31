@@ -14,7 +14,7 @@ def bare_run(tmp_path: Path, answers, engine="whisper") -> loop.Run:
     says, the last again once they run out; each `next`'s arguments and each `transcribe` are
     recorded, and each session too."""
     run = object.__new__(loop.Run)
-    run.worker = SimpleNamespace(assigned_only=False)
+    run.worker = SimpleNamespace(name="w", assigned_only=False, levels=None)
     folder = tmp_path / "loop"
     folder.mkdir()
     run.loop_dir = folder

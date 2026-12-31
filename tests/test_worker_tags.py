@@ -165,8 +165,10 @@ def tag_run(tmp_path, monkeypatch, repo, home, items: list[tuple[str, str]], rul
         free, held = [], []
         for item in left:
             may = None if takers is None else [w for w, rule in takers.items() if tracker.may_take(rule, item)]
-            (held if may == [] else free).append(dict(item, **({"takers": may} if may else {})))
-        more = {"tagged": [i["handle"] for i in held]} if held else {}
+            barred = {w: tracker.kept_by([rule], item) for w, rule in (takers or {}).items() if w not in may}
+            (held if may == [] else free).append(dict(item, **({"takers": may, "barred": barred} if may else {})))
+        more = {"tagged": [i["handle"] for i in held],
+                "taggedBy": {i["handle"]: tracker.kept_by(takers.values(), i) for i in held}} if held else {}
         if not free:
             return {"signal": "Nothing to work.", **more}
         prefer = args[args.index("--prefer") + 1] if "--prefer" in args else None
