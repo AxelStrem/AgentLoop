@@ -489,11 +489,84 @@ def test_an_auto_loop_picks_by_the_loops_autoworkers_over_the_machines(tmp_path,
     assert run._pause() is None and run.worker.name == "w2"
 
 
+def programs(monkeypatch, *missing: str) -> None:
+    """Each engine's program found by its name, but for those `missing`."""
+    def find(its):
+        def find_program(setting=None):
+            if its.name in missing:
+                raise session.SessionError(f"{its.name} not found")
+            return f"/bin/{its.name}"
+        return find_program
+
+    for its in (engine.CLAUDE, engine.CODEX):
+        monkeypatch.setattr(its, "find_program", find(its))
+
+
+def two_engines(tmp_path, monkeypatch, repo, home, sessions=(), picks=()) -> loop.Run:
+    """An auto run on w1, on Claude, that may pick x1, on Codex, too."""
+    (tmp_path / "run").mkdir()
+    run = auto_run(tmp_path, monkeypatch, repo, home, list(sessions), list(picks))
+    f = folders(home, "x1")
+    s = run.machine.settings
+    s.workers[1:] = [worker("x1", engine="codex", codex=f["x1"], overseer=reach(home))]
+    s.defaults = {"autoWorkers": {"x1": "include"}}
+    s.loops = [run.loop]
+    run.overrides = {}
+    run.program = "/bin/claude"
+    return run
+
+
+def test_a_session_runs_on_the_program_of_the_engine_picked(tmp_path, monkeypatch, repo, home):
+    ran = []
+
+    def work(spec):
+        ran.append((spec.engine.name, spec.program))
+        # Its account is used up now, so that the next item goes to the other engine's.
+        accounts.save_usage(run.worker.name, rate(used5=0.1, used7=0.95), NOW)
+        accounts.save_usage("x1" if run.worker.name == "w1" else "w1", rate(used5=0.1, used7=0.1), NOW)
+        return done()
+
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.9), NOW - 60)
+    accounts.save_usage("x1", rate(used5=0.1, used7=0.1), NOW - 60)
+    items = [{"handle": h, "stage": "ready", "complexity": "low", "title": "T"} for h in ("one", "two", "three")]
+    run = two_engines(tmp_path, monkeypatch, repo, home, [work] * 3, items)
+    programs(monkeypatch)
+    assert run._loop() == 0
+    assert ran == [("codex", "/bin/codex"), ("claude", "/bin/claude"), ("codex", "/bin/codex")]
+
+
+def test_a_worker_whose_program_is_missing_is_left_out_until_it_is_there(tmp_path, monkeypatch, repo, home):
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.9), NOW - 60)
+    accounts.save_usage("x1", rate(used5=0.1, used7=0.1), NOW - 60)
+    run = two_engines(tmp_path, monkeypatch, repo, home)
+    programs(monkeypatch, "codex")
+    assert run._choose() is None and run._choose() is None
+    assert (run.worker.name, run.program) == ("w1", "/bin/claude")
+    assert len([line for line in run.lines if "Left out: x1 (codex not found)" in line]) == 1
+    programs(monkeypatch)
+    assert run._choose() is None
+    assert (run.worker.name, run.program) == ("x1", "/bin/codex")
+
+
+def test_a_program_gone_since_the_pick_leaves_the_run_on_its_worker(tmp_path, monkeypatch, repo, home):
+    accounts.save_usage("w1", rate(used5=0.1, used7=0.9), NOW - 60)
+    accounts.save_usage("x1", rate(used5=0.1, used7=0.1), NOW - 60)
+    run = two_engines(tmp_path, monkeypatch, repo, home)
+    programs(monkeypatch, "codex")
+    run._refused_workers = lambda settings, modes: {}
+    assert run._choose() is None
+    assert (run.worker.name, run.program) == ("w1", "/bin/claude")
+    assert any("x1 cannot be used (codex not found); staying on w1" in line for line in run.lines)
+    assert not any("picked x1" in line for line in run.lines)
+    assert choose._read()["loops"]["l"]["worker"] == "w1"
+
+
 def test_a_pick_onto_another_engine_writes_its_guide_again(tmp_path, monkeypatch, repo, home):
     (tmp_path / "run").mkdir()
     run = auto_run(tmp_path, monkeypatch, repo, home, [], [])
     f = folders(home, "x1")
     codex = worker("codex", engine="codex", codex=f["x1"], overseer=reach(home))
+    programs(monkeypatch)
     written = []
     run._write_system = lambda: written.append(run.engine.name)
     run.system_file.write_text("claude's")

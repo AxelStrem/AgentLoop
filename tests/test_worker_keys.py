@@ -95,7 +95,7 @@ def test_an_account_that_may_not_work_the_tracker_is_left_out_until_it_may(two_k
 
 def test_a_server_that_does_not_answer_leaves_no_one_out(two_keys):
     two_keys.answers = [None]
-    assert two_keys._refused_accounts(two_keys.machine.settings, {}) == {}
+    assert two_keys._refused_workers(two_keys.machine.settings, {}) == {}
 
 
 # On a server

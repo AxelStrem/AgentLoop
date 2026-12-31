@@ -1108,7 +1108,8 @@ class Run:
 
     @property
     def engine(self) -> engine.Engine:
-        """The engine the worker's sessions run on. An auto loop picks among the workers of one."""
+        """The engine the worker's sessions run on. An auto loop's pick may change it, and
+        `_take_worker` then changes `program` with it."""
         return engine.of(self.worker)
 
     @property
@@ -1305,7 +1306,7 @@ class Run:
     def _candidates(self, settings: config.Settings) -> tuple[list[str], list[str]]:
         """The workers an auto loop may pick that are not blocked now, best first, and all of them."""
         modes = self._auto_modes(settings)
-        refused = self._refused_accounts(settings, modes)
+        refused = self._refused_workers(settings, modes)
         try:
             judged = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other, now=self.clock.now(),
                                  take=False, modes=modes, refused=refused).judged
@@ -4720,11 +4721,25 @@ class Run:
             return dict(self.overrides["autoWorkers"])
         return config.effective_settings(settings.defaults, found.settings)["autoWorkers"]
 
-    def _refused_accounts(self, settings: config.Settings, modes: dict) -> dict[str, str]:
-        """The workers a pick could take but for their account, which may not work the tracker, and
-        why (item rww3)."""
-        return {w.name: why for w in choose.candidates(settings, self.loop, modes)
-                if (why := self._access_refused(w))}
+    def _refused_workers(self, settings: config.Settings, modes: dict) -> dict[str, str]:
+        """The workers a pick could take but for their account, which may not work the tracker (item
+        rww3), or their engine's program, which is not on this machine (item auto-engine-program),
+        and why. Looked for at each pick, so that a program installed meanwhile is used."""
+        missing: dict[str, str | None] = {}
+        out = {}
+        for w in choose.candidates(settings, self.loop, modes):
+            its = engine.of(w)
+            # The run's own engine has its program already.
+            if its is not self.engine and its.name not in missing:
+                try:
+                    its.find_program(its.setting(settings))
+                    missing[its.name] = None
+                except session.SessionError as error:
+                    missing[its.name] = str(error)
+            why = missing.get(its.name) or self._access_refused(w)
+            if why:
+                out[w.name] = why
+        return out
 
     def _access_refused(self, worker: config.Worker) -> str | None:
         """Why a session on the worker could not record its work, or None: its account may not edit
@@ -4785,9 +4800,18 @@ class Run:
         """The run on another worker from its next session: its sessions' Claude folder, sign-in,
         limits and manager are the worker's, and its last usage the one the worker last reported.
         The loop reaches the tracker as before; a session, with its worker's own key, as
-        `_set_variables` makes its variables (item rww3)."""
+        `_set_variables` makes its variables (item rww3). The run stays on the worker it has when
+        the other's engine has no program here, which a pick has looked for already."""
         changed = worker.name != self.worker.name
         was = self.engine
+        its = engine.of(worker)
+        if its is not was:
+            try:
+                program = its.find_program(its.setting(self._settings_now()))
+            except session.SessionError as error:
+                self.say(f" Auto: {worker.name} cannot be used ({error}); staying on {self.worker.name}.", "DarkYellow")
+                return
+            self.program = program
         self.worker = worker
         # A pick may move the run to a worker on another engine (item auto-select-agent-modes):
         # its sessions then need that engine's guide and settings, written as the run's were.
@@ -4821,7 +4845,7 @@ class Run:
             try:
                 settings = self._settings_now()
                 modes = self._auto_modes(settings)
-                refused = self._refused_accounts(settings, modes)
+                refused = self._refused_workers(settings, modes)
                 picked = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other,
                                      last=self.before_pick, now=self.clock.now(), busy=busy,
                                      modes=modes, only=only, refused=refused)
@@ -4834,8 +4858,11 @@ class Run:
             if picked.worker is not None:
                 before = self.worker.name
                 self._take_worker(picked.worker)
+                if self.worker.name != picked.worker.name:
+                    # Not taken after all, as `_take_worker` said: the pick wrote it in auto.json.
+                    self._note_choice(busy)
                 # Said for each item; while waiting for work, only when it moves to another worker.
-                if busy or picked.worker.name != before:
+                elif busy or picked.worker.name != before:
                     self.say(f" {picked.line()}{self._left_out(picked)}", "Cyan")
                 if paused:
                     self._status(state="running", until=None, limit=None, over=None)
