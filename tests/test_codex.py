@@ -297,6 +297,14 @@ def test_what_the_guard_refuses(tool, given, refused):
     assert code == (2 if refused else 0) and (refused or "") in said
 
 
+def test_the_guard_keeps_the_loops_key_as_it_does_the_sessions():
+    keys = {"OVERSEER_KEY_FILE": "C:/keys/worker.key", "AGENTLOOP_LOOP_KEY_FILE": "C:/keys/shared.key"}
+    for command in ("cat C:/keys/worker.key", "cat C:/keys/shared.key", "cat shared.key", "cat $AGENTLOOP_LOOP_KEY_FILE"):
+        code, said = guarded("Bash", {"command": command}, **keys)
+        assert code == 2 and "key" in said
+    assert guarded("Bash", {"command": "cat notes.md"}, **keys)[0] == 0
+
+
 def test_the_guards_marks(tmp_path):
     marks = ("--marks", str(tmp_path))
     assert guarded("Bash", {"command": "ls"}, *marks)[0] == 0

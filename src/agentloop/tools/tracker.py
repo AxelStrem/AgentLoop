@@ -94,6 +94,10 @@
                                                entry's address
     python tracker.py people                   the people the server keeps an account for, as
                                                JSON: [{"username", "name"}]
+    python tracker.py access                   for a loop: what the account the key acts as may do
+                                               with the tracker, as JSON: {"account": its username,
+                                               or null where the server refuses the key, "edit":
+                                               may it write to it, "text": may it read its text}
     python tracker.py inbox [--fetch]          the quick-add requests waiting to be filed, as
                                                JSON - each with its sounds marked for
                                                transcription; with --fetch, fetched too
@@ -505,6 +509,34 @@ def open_tracker(doc):
     if server is None:
         sys.exit(f'no tracker {doc}: trackers are on an Overseer server, and no OVERSEER_URL names one')
     return Tracker(doc, server)
+
+
+def access(doc):
+    """For a loop: whether the account the key acts as may work the tracker, asked before a session
+    is run as it (item rww3) - as one line of JSON. Asked of the server without reading the tracker,
+    which is refused to an account it is not shared with. A server that cannot be reached, or fails,
+    is no answer, and stops the command as ever."""
+    server = Server.from_environment()
+    if not doc or server is None:
+        sys.exit('no tracker to ask about: --doc names it, and OVERSEER_URL its server')
+    try:
+        me = server.me()
+    except SystemExit as e:
+        # The key itself refused: revoked, or its account gone.
+        if not re.search(r': 40[13]\b', str(e)):
+            raise
+        print(json.dumps({'account': None, 'edit': False, 'text': False}))
+        return
+    try:
+        said = server.bridge(doc, 'access', {})['result']
+    except SystemExit as e:
+        # What is not shared with an account is answered as what is not there.
+        if ': 404 no document' not in str(e):
+            raise
+        said = {'can': None, 'source': None}
+    # A server from before `source` says nothing of the text, which is then left to the session.
+    print(json.dumps({'account': me, 'edit': said.get('can') == 'edit',
+                      'text': 'source' not in said or bool(said['source'])}))
 
 
 def check_template_version(version, name):
@@ -2943,6 +2975,7 @@ def main():
     p = command('heard'); p.add_argument('handle'); p.add_argument('at'); p.add_argument('path')
     p.add_argument('text')
     command('people')
+    command('access')
     p = command('inbox'); p.add_argument('--fetch', action='store_true')
     p = command('inbox-heard'); p.add_argument('added'); p.add_argument('path'); p.add_argument('text')
     p = command('take'); p.add_argument('added'); p.add_argument('handle'); p.add_argument('title')
@@ -2956,6 +2989,9 @@ def main():
     p = command('append'); p.add_argument('list'); p.add_argument('record')
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
     args = parser.parse_args()
+    if args.command == 'access':
+        access(args.doc)
+        return
     run = {'queue': queue, 'next': next_item, 'claim': claim, 'halt': halt, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
            'note': note, 'ask': ask, 'ask-unpushed': ask_unpushed, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,

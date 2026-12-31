@@ -454,7 +454,7 @@ Codex pinned with `CODEX_RELEASE` is left alone, and so is a claude where `DISAB
 | `codex` | on a Codex worker, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on another engine's worker | |
 | `opencode` | on an OpenCode Go worker, the Codex folder its sessions run in, or `null` for `~/.codex-opencode`. Refused on another engine's worker | |
 | `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's, and over `codexRoutes` on a Codex worker, `opencodeRoutes` on an OpenCode Go one; what one leaves out is theirs | |
-| `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null` | `Server`, `KeyFile` |
+| `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null`. Its sessions write to the tracker as this key's account, on an `auto` loop too (see "The auto worker") | `Server`, `KeyFile` |
 | `prices` | on a Codex or an OpenCode Go worker, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. See "A Codex worker" below. Refused on a Claude worker, whose sessions say their cost | |
 | `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
 | `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
@@ -637,18 +637,30 @@ taken up at the next start stay on the worker their session ran on, whose folder
 transcript. Choosing a worker by hand is still there: `auto` is one more choice in the select.
 
 The workers it may pick are those the run setting `autoWorkers` lets take part that reach its
-tracker with the same server and key file - the loop's own `overseer`, else the default worker's
-(the first Claude worker with a server, if the default has none or is a Codex worker; a Codex
-worker only when no Claude worker has one) - whose `assignedOnly` is the same as that worker's,
-and whose sign-in is there: a `signIn` variable set, or a `claude` (or `codex`) folder that exists.
-The bot the claims are made as is so the same whichever it picks.
+tracker on the same server - that of the loop's own `overseer`, else the default worker's (the
+first Claude worker with a server, if the default has none or is a Codex worker; a Codex worker only
+when no Claude worker has one) - whose key file is there, whose `assignedOnly` is the same as that
+worker's, and whose sign-in is there: a `signIn` variable set, or a `claude` (or `codex`) folder that
+exists.
 
-`"include"` in `autoWorkers` is so not enough for a worker with an Overseer key of its own: `auto`
-leaves it out. A worker let take part but left out for any of these reasons is named with it: in the
-loop's output, at the run's first pick and again when it changes ("Left out: ..."), and on the page
-beside the worker's select in `autoWorkers`, as the settings were last saved. To have such a worker
-work, give it the key file of the loop's default worker - its claims and comments are then that
-account's - or choose it by its name on a loop.
+The workers may each have an Overseer key of their own (item `rww3`):
+- **A session is its worker's account.** What it writes to the tracker - comments, questions, moves,
+  new items - is by the account of the worker picked, so that the tracker says who did what.
+- **The loop is one account**, the one above, whichever worker it picks: it reads the queue, claims
+  and releases items, and signs what it says itself. An item's `for` column, set by the claim, so
+  names that account. An item for a worker's own account is not taken by the `auto` loop: only by a
+  loop on that worker by name.
+- **Each account needs the tracker shared with it**, to `edit` and `read_source`. The loop asks the
+  server before it picks a worker with another key, and again every ten minutes, and leaves out one
+  whose account may not work the tracker.
+- Workers with `assignedOnly` take part only with the same key file as the worker above, since the
+  queue holds that account's items.
+- A loop with an `overseer` of its own has that key in its sessions too, whichever the worker.
+
+A worker let take part but left out for any of these reasons is named with it: in the loop's output,
+at the run's first pick and again when it changes ("Left out: ..."), and on the page beside the
+worker's select in `autoWorkers`, as the settings were last saved. What the server says of an
+account's access is in the loop's output only.
 
 `autoWorkers` (item `auto-select-agent-modes`) gives each worker, by its name, one of three modes,
 in the machine's `defaults` and overridden worker by worker in a loop's `settings` - never a

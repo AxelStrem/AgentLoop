@@ -35,14 +35,16 @@ variable's name. The key itself never goes in the settings.
 
 1. **An Overseer account of its own.** Make one for this worker, share the tracker with it to edit,
    and make a key signed in as it. The README's "Being handed a project" says how (steps 2 and 3).
-   Items are assigned to this account, so the account your other loops use will not do.
+   Items are assigned to this account, so for a loop of its own the account your other loops use will
+   not do. The sharing entry needs both `edit` and `read_source` ticked.
 2. **Add the worker.** On **This machine**, under **Workers**: if `~/.codex` is listed as found, press
    **Add as codex**. Otherwise choose **runs on: Codex**, give the folder, and **Add a worker**. In a
    terminal: `agentloop accounts add default --engine codex`.
 3. **Edit** it:
    - **a server**: tick it, give the server's address, paste the new account's key and **Save key**;
    - **assigned items only**: tick it. Its loops then take only the items for its account, by their
-     `for` column or a mention. Without it they take items for no one too;
+     `for` column or a mention. Without it they take items for no one too. Leave it unticked for a
+     worker that `auto` loops are to pick (step 5);
    - **routes**: this worker's own model and effort for each kind of session, offered Codex's models:
      Astra 6.3, Sol 6.2, Terra 6.1 and Luna 6. To set them for every Codex worker at once, use the run
      setting **codexRoutes** instead, under **Run settings for every loop here** on **This machine**, or in a project's or a
@@ -58,10 +60,11 @@ variable's name. The key itself never goes in the settings.
    same project, give this one clones of its own: two loops cannot share a repository's folder.
    A loop whose worker is `auto` leaves a Codex worker out unless the run setting **autoWorkers**
    sets it to `include`, or to `force` to spend its weekly allowance first ([settings.md](settings.md),
-   "The auto worker"). That is not enough for a worker set up as in step 3: `auto` picks only among
-   workers with the same server, key file and **assigned items only**, and the page says beside the
-   worker in **autoWorkers** why it is left out. Choose this worker by its name on the loop, or give
-   it the key file and that setting as your other workers have them; it then works as their account.
+   "The auto worker"). It keeps its own account there: its sessions' comments are by it, while the
+   loop claims the items as the account your other workers have. But `auto` picks only among workers
+   with the same server and the same **assigned items only**, so for that untick it here; the page
+   says beside the worker in **autoWorkers** why it is left out. Or choose this worker by its name on
+   the loop.
 
 An item is this worker's once its `for` column names the worker's account. An item you add on the
 page starts flagged `manual`, which keeps every loop off it: take that flag off. Flag it `review` if

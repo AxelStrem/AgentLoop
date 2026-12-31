@@ -67,6 +67,7 @@ def bare_run(tmp_path: Path, monkeypatch, results, clock=None) -> loop.Run:
     run.tracker = "proj.os"
     run.tracker_env = {}
     run.overseer = None
+    run.loop = SimpleNamespace(name="l", overseer=None)
     run.project_env = {}
     run.on_start = None
     run.project_def = SimpleNamespace(description="A project.")

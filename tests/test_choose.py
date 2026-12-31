@@ -230,11 +230,13 @@ def test_why_each_worker_is_left_out(home, monkeypatch):
     f = folders(home, "c1", "c2")
     monkeypatch.delenv("NO_SUCH_TOKEN", raising=False)
     (home / "secret.key").write_text("ovk-secret")
+    own = {**reach(home), "keyFile": str(home / "secret.key")}
     s = settings_of(home,
                     worker("w1", claude=f["c1"], overseer=reach(home)),
                     worker("fine", claude=f["c2"], overseer=reach(home, "http://127.0.0.1:1/")),
                     worker("server", claude=f["c2"], overseer=reach(home, "http://127.0.0.1:2")),
-                    worker("key", claude=f["c2"], overseer={**reach(home), "keyFile": str(home / "secret.key")}),
+                    worker("key", claude=f["c2"], overseer=own),
+                    worker("keyless", claude=f["c2"], overseer={**own, "keyFile": str(home / "no.key")}),
                     worker("mine", claude=f["c2"], overseer=reach(home), assigned_only=True),
                     worker("gone", claude=str(home / "missing"), overseer=reach(home)),
                     worker("token", claude=None, overseer=reach(home), sign_in={"token": "NO_SUCH_TOKEN"}),
@@ -242,15 +244,28 @@ def test_why_each_worker_is_left_out(home, monkeypatch):
     out = choose.left_out(s, a_loop())
     assert out == {
         "server": "reaches the tracker on another server (http://127.0.0.1:2) than w1 (http://127.0.0.1:1)",
-        "key": f"reaches the tracker with another key file ({home / 'secret.key'}) than w1 ({home / 'agents.key'})",
+        "keyless": f"its key file ({home / 'no.key'}) is not there",
         "mine": "takes only the items assigned to it, and w1 takes any",
         "gone": f"has no sign-in: its folder {home / 'missing'} is missing",
         "token": "has no sign-in: NO_SUCH_TOKEN is not set",
         "none": "names no server to reach the tracker with",
     }
-    assert [w.name for w in choose.candidates(s, a_loop())] == ["w1", "fine"]
+    assert [w.name for w in choose.candidates(s, a_loop())] == ["w1", "fine", "key"]
+    # One whose account the loop found may not work the tracker is no candidate, and says so.
+    assert [w.name for w in choose.candidates(s, a_loop(), refused={"key": "may not"})] == ["w1", "fine"]
+    picked = choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, refused={"key": "may not"})
+    assert picked.left_out["key"] == "may not"
     # A loop with a server of its own is reached alike by them all.
     assert set(choose.left_out(s, a_loop(overseer=reach(home)))) == {"mine", "gone", "token"}
+
+
+def test_workers_for_assigned_items_only_share_the_loops_key(home):
+    f = folders(home, "c1", "c2")
+    (home / "b.key").write_text("k2")
+    s = settings_of(home, worker("w1", claude=f["c1"], overseer=reach(home), assigned_only=True),
+                    worker("w2", claude=f["c2"], overseer={**reach(home), "keyFile": str(home / "b.key")}, assigned_only=True))
+    assert "its own account" in choose.left_out(s, a_loop())["w2"]
+    assert choose.left_out(s, a_loop(overseer=reach(home))) == {}
 
 
 def test_a_pick_names_those_left_out_but_not_the_excluded(home):
@@ -281,7 +296,7 @@ def test_a_run_says_who_is_left_out_once_and_again_when_it_changes(tmp_path, mon
     assert run._choose() is None and len(said()) == 1
     assert run._choose() is None and len(said()) == 1
     w2.overseer = {**reach(home), "keyFile": str(home / "b.key")}
-    assert run._choose() is None and len(said()) == 2 and "another key file" in said()[1]
+    assert run._choose() is None and len(said()) == 2 and "is not there" in said()[1]
     # Back in the pick, then out again for the same reason: news again.
     w2.overseer = reach(home)
     assert run._choose() is None and len(said()) == 2
@@ -292,7 +307,6 @@ def test_a_run_says_who_is_left_out_once_and_again_when_it_changes(tmp_path, mon
 
 def test_the_page_is_given_who_auto_leaves_out(home):
     f = folders(home, "c1", "c2")
-    (home / "b.key").write_text("ovk-secret")
     workers = [{"name": "w1", "claude": f["c1"], "overseer": reach(home)},
                {"name": "w2", "claude": f["c2"], "overseer": {**reach(home), "keyFile": str(home / "b.key")}}]
     loops = [{"name": "l", "tracker": "a/projects/proj.os", "worker": "auto"},
@@ -303,10 +317,11 @@ def test_the_page_is_given_who_auto_leaves_out(home):
     try:
         status, got = call(page, "GET", "/api/settings")
         assert status == 200 and list(got["autoLeftOut"]["l"]) == ["w2"] and got["autoLeftOut"]["own"] == {}
-        assert "another key file" in got["autoLeftOut"]["l"]["w2"] and "ovk-secret" not in json.dumps(got)
-        got["settings"]["workers"][1]["overseer"] = reach(home)
+        assert "is not there" in got["autoLeftOut"]["l"]["w2"]
+        # A key of its own that is there keeps it out no more, and is not in the answer.
+        (home / "b.key").write_text("ovk-secret")
         status, put = call(page, "PUT", "/api/settings", {"version": got["version"], "settings": got["settings"]})
-        assert status == 200 and put["autoLeftOut"] == {"l": {}, "own": {}}
+        assert status == 200 and put["autoLeftOut"] == {"l": {}, "own": {}} and "ovk-secret" not in json.dumps(put)
     finally:
         page.shutdown()
         page.server_close()
@@ -341,7 +356,7 @@ def auto_run(tmp_path, monkeypatch, repo, home, sessions, picks: list[dict]) -> 
     monkeypatch.setattr(config, "load_settings", lambda path=None: s)
     run = bare_run(tmp_path / "run", monkeypatch, repo, sessions, {p["handle"]: dict(p, stage="testing") for p in picks})
     run.auto = run.choosing = True
-    run.told_left_out = {}
+    run.told_left_out, run.access = {}, {}
     run.loop = a_loop(tracker=run.tracker)
     run.machine = SimpleNamespace(settings=s)
     run.worker = s.workers[0]

@@ -178,10 +178,14 @@ def served(tmp_path):
     (root / "agent" / SOUND).write_bytes(b"\x1aE\xdf\xa3 not really a recording")
     key = "osk_quickaddtest"
     (tmp_path / "agent.key").write_text(key, encoding="utf-8")
+    # Another account, `second`, that the tracker is not shared with until a test shares it.
+    (tmp_path / "second.key").write_text("osk_secondtest", encoding="utf-8")
     (tmp_path / "service").write_text("service-token-for-tests", encoding="utf-8")
     (tmp_path / "accounts.json").write_text(json.dumps({"accounts": [
         {"username": "agent", "name": "Agent", "password": "x", "bot": True,
          "keys": [{"name": "tests", "hash": hashlib.sha256(key.encode()).hexdigest(), "made": "2026-01-01T00:00:00Z"}]},
+        {"username": "second", "name": "Second", "password": "x", "bot": True,
+         "keys": [{"name": "tests", "hash": hashlib.sha256(b"osk_secondtest").hexdigest(), "made": "2026-01-01T00:00:00Z"}]},
         {"username": "owner", "name": "Owner", "password": "x"}]}), encoding="utf-8")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -359,6 +363,7 @@ def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
     run.tracker = DOC
     run.tracker_env = dict(served.env)
     run.overseer = None
+    run.loop = SimpleNamespace(name="l", overseer=None)
     run.project_env = {}
     run.on_start = None
     run.project_def = SimpleNamespace(description="A project for tests.")

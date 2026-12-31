@@ -208,6 +208,11 @@ COMMIT_FIXES = 2
 # The pauses before tracker.py is asked again for what the loop cannot go on without, in seconds.
 TRACKER_PAUSES = (5, 15, 60)
 
+# How long what the server said of a worker's account holds before an auto loop asks again whether
+# it may work the tracker, and how long after no answer, in seconds.
+ACCESS_HOLDS = 600
+ACCESS_RETRY = 60
+
 # How long the scratch folder of a session that never came to its commit is kept, in days.
 SCRATCH_DAYS = 14
 
@@ -884,6 +889,9 @@ class Run:
         self.choosing = True
         # The workers left out of its picks and why, as last said (_left_out).
         self.told_left_out: dict[str, str] = {}
+        # What the server said of each other key's access to the tracker: when it is to be asked
+        # again, and why the worker with it may not work (_access_refused).
+        self.access: dict[str, tuple[float, str | None]] = {}
         found = config.loop_worker(machine.settings, loop, worker_name)
         if found is None:
             if self.auto:
@@ -901,7 +909,8 @@ class Run:
 
         # The tracker is a document on an Overseer server, named as it is there, reached at the
         # server the loop names, else its worker (item loop-from-url), with the key of the account
-        # the agents act as.
+        # the loop acts as. An auto loop keeps to it whichever worker it is on, whose sessions have
+        # that worker's own (item rww3, config.session_overseer).
         overseer = config.overseer_for(machine.settings, loop, worker_name)
         key = config.expand(overseer["keyFile"]) if overseer else None
         if not overseer or not key.is_file():
@@ -1245,11 +1254,12 @@ class Run:
     def _candidates(self, settings: config.Settings) -> tuple[list[str], list[str]]:
         """The workers an auto loop may pick that are not blocked now, best first, and all of them."""
         modes = self._auto_modes(settings)
+        refused = self._refused_accounts(settings, modes)
         try:
             judged = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other, now=self.clock.now(),
-                                 take=False, modes=modes).judged
+                                 take=False, modes=modes, refused=refused).judged
         except OSError:
-            every = [w.name for w in choose.candidates(settings, self.loop, modes)]
+            every = [w.name for w in choose.candidates(settings, self.loop, modes, refused)]
             return every, every
         return [j.worker.name for j in judged if not j.blocked], [j.worker.name for j in judged]
 
@@ -2097,7 +2107,8 @@ class Run:
         self.variables = session.session_variables(
             author=author, scratch=self.scratch, tracker=self.tracker,
             item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
-            overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
+            overseer=config.session_overseer(self.loop, self.worker, self.overseer), loop_overseer=self.overseer,
+            sign_in=self.worker.sign_in, project_env=self.project_env,
         )
 
     def settle_session(self, item: dict, kind: str, route: dict, session_id: str,
@@ -2849,7 +2860,8 @@ class Run:
         what the call's OVERSEER_ITEM names, `waits` what the output says while it waits."""
         variables = session.session_variables(
             author=signature(called(route), route), scratch=folder, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item}", engine=self.engine, account=self.account, overseer=self.overseer,
+            item=f"{Path(self.tracker).stem}:{item}", engine=self.engine, account=self.account,
+            overseer=config.session_overseer(self.loop, self.worker, self.overseer), loop_overseer=self.overseer,
             sign_in=self.worker.sign_in, project_env=self.project_env)
         while True:
             spec = session.SessionSpec(
@@ -4073,6 +4085,9 @@ class Run:
     def _may_go_back(self, settings: config.Settings, name: str) -> bool:
         """Whether an auto loop may go back to the worker a cut-off session ran on: one it does not
         pick from is left to its own limits, looked at before the session."""
+        on = settings.worker(name)
+        if on is not None and self._access_refused(on):
+            return False
         free, every = self._candidates(settings)
         return name in free or name not in every
 
@@ -4427,6 +4442,44 @@ class Run:
             return dict(self.overrides["autoWorkers"])
         return config.effective_settings(settings.defaults, found.settings)["autoWorkers"]
 
+    def _refused_accounts(self, settings: config.Settings, modes: dict) -> dict[str, str]:
+        """The workers a pick could take but for their account, which may not work the tracker, and
+        why (item rww3)."""
+        return {w.name: why for w in choose.candidates(settings, self.loop, modes)
+                if (why := self._access_refused(w))}
+
+    def _access_refused(self, worker: config.Worker) -> str | None:
+        """Why a session on the worker could not record its work, or None: its account may not edit
+        the tracker, or read its text. Asked of the server for a key other than the loop's own, and
+        again after ACCESS_HOLDS, so that a tracker shared meanwhile is worked without a restart.
+        No answer is no refusal: what was last said stands, and it is asked again sooner."""
+        theirs = config.session_overseer(self.loop, worker, self.overseer)
+        if not theirs or choose.same_key(theirs, self.overseer):
+            return None
+        key = str(config.expand(theirs["keyFile"]).resolve())
+        now = self.clock.now()
+        until, why = self.access.get(key, (0.0, None))
+        if now < until:
+            return why
+        done = _run_tracker(self.tracker, {**self.tracker_env, "OVERSEER_KEY_FILE": key}, "access")
+        try:
+            said = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else None
+        except ValueError:
+            said = None
+        if not isinstance(said, dict):
+            self.access[key] = (now + ACCESS_RETRY, why)
+            return why
+        if not said.get("account"):
+            why = "the server refuses its key"
+        elif not said.get("edit"):
+            why = f"its account, {said['account']}, cannot edit this tracker"
+        elif not said.get("text"):
+            why = f"its account, {said['account']}, cannot read this tracker's text"
+        else:
+            why = None
+        self.access[key] = (now + ACCESS_HOLDS, why)
+        return why
+
     def _alive_other(self, name: str, entry: dict) -> bool:
         """Whether another loop's line in auto.json is of a loop still running: its run lock held."""
         project = str(entry.get("project") or "")
@@ -4453,7 +4506,8 @@ class Run:
     def _take_worker(self, worker: config.Worker) -> None:
         """The run on another worker from its next session: its sessions' Claude folder, sign-in,
         limits and manager are the worker's, and its last usage the one the worker last reported.
-        The tracker is reached as before: every worker a pick may take reaches it so."""
+        The loop reaches the tracker as before; a session, with its worker's own key, as
+        `_set_variables` makes its variables (item rww3)."""
         changed = worker.name != self.worker.name
         was = self.engine
         self.worker = worker
@@ -4488,9 +4542,11 @@ class Run:
         while True:
             try:
                 settings = self._settings_now()
+                modes = self._auto_modes(settings)
+                refused = self._refused_accounts(settings, modes)
                 picked = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other,
                                      last=self.before_pick, now=self.clock.now(), busy=busy,
-                                     modes=self._auto_modes(settings), only=only)
+                                     modes=modes, only=only, refused=refused)
             except OSError as error:
                 on = settings.worker(only[0]) if only else None
                 if on is not None:
@@ -4710,7 +4766,8 @@ class Run:
         self.variables = session.session_variables(
             author=signature(called(plan.route), plan.route), scratch=self.scratch, tracker=self.tracker,
             item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
-            overseer=self.overseer, sign_in=self.worker.sign_in, project_env=self.project_env,
+            overseer=config.session_overseer(self.loop, self.worker, self.overseer), loop_overseer=self.overseer,
+            sign_in=self.worker.sign_in, project_env=self.project_env,
         )
         prompt_file = dry / "prompt.md"
         prompt_file.write_bytes(self.prompt(plan.kind, item, None).encode("utf-8"))

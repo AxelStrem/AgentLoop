@@ -15,20 +15,23 @@ What it reads, each read whole when a pick is made:
 Only this machine's loops are seen. Another machine's use of a shared account shows only in the
 usage that account's sessions report.
 
-The candidates are the workers that reach the loop's tracker with the server and key file it is
-reached with: the loop's own, else those of its base worker (`config.auto_base`). The bot the
-claims are made as is so the same whichever worker is picked; only the Claude half changes. They
-also have the base worker's `assignedOnly` (item assigned-only), so that which items the loop may
-take does not change from one to the next. Which workers take part is the run setting
-`autoWorkers` (item auto-select-agent-modes), the machine's defaults and then the loop's own, worker
-by worker: "exclude" leaves a worker out, "include" judges it with the rest, and "force" picks it
-before the others whatever weekly usage it has left - its week is to be spent first - as long as
-its 5-hour window has room (FORCE_ROOM5); with less, it is judged with the rest on its score, the
-week still not counted against it. A worker the setting does not name is "include" on Claude and
-"exclude" on Codex and OpenCode Go, so that work planned for Claude's models goes to another company's only when
-the owner says so. Two
-workers on one Claude folder are one account (`engine.same_account`): they share its usage
-report, the newest either of them kept, and its count of loops at work.
+The candidates are the workers that reach the loop's tracker on the server it is reached on: the
+loop's own, else that of its base worker (`config.auto_base`). The loop itself goes on as that one
+account whichever worker is picked - the queue, the claims, its own comments - while a session has
+its worker's key, so that what it writes is by its worker's account (item rww3,
+`config.session_overseer`). An account that may not edit the tracker is found out by the loop, which
+gives its worker as `refused`. The candidates also have the base worker's `assignedOnly` (item
+assigned-only), so that which items the loop may take does not change from one to the next; when
+that is set, they have its key file too, since the items are those of the loop's account. Which
+workers take part is the run setting `autoWorkers` (item auto-select-agent-modes), the machine's
+defaults and then the loop's own, worker by worker: "exclude" leaves a worker out, "include" judges
+it with the rest, and "force" picks it before the others whatever weekly usage it has left - its
+week is to be spent first - as long as its 5-hour window has room (FORCE_ROOM5); with less, it is
+judged with the rest on its score, the week still not counted against it. A worker the setting does
+not name is "include" on Claude and "exclude" on Codex and OpenCode Go, so that work planned for
+Claude's models goes to another company's only when the owner says so. Two workers on one Claude
+folder are one account (`engine.same_account`): they share its usage report, the newest either of
+them kept, and its count of loops at work.
 
 Which items a worker may take may be set by their tags too, for each loop (`workerTags`, item
 account-tag-rules). The pick is made before the item is known, so the loop gives `tracker.py next`
@@ -201,12 +204,14 @@ def mode(worker: config.Worker, modes: dict | None) -> str:
     return "include" if engine.of(worker) is engine.CLAUDE else "exclude"
 
 
-def candidates(settings: config.Settings, loop: config.Loop, modes: dict | None = None) -> list[config.Worker]:
+def candidates(settings: config.Settings, loop: config.Loop, modes: dict | None = None,
+               refused: dict[str, str] | None = None) -> list[config.Worker]:
     """The workers an auto loop may be on: those `autoWorkers` (`modes`) does not exclude, that
-    reach its tracker with the server and key file it is reached with, whose sign-in is there to
-    use - a token or key variable set, or the folder of a login - in the settings' order, and that
-    take only assigned items if its base worker does, and any if it does not."""
-    out = left_out(settings, loop)
+    reach its tracker on the server it is reached on, with a key file that is there, whose sign-in
+    is there to use - a token or key variable set, or the folder of a login - in the settings'
+    order, and that take only assigned items if its base worker does, and any if it does not. Not
+    one `refused` names, whose account may not work the tracker."""
+    out = {**(refused or {}), **left_out(settings, loop)}
     return [w for w in settings.workers if mode(w, modes) != "exclude" and w.name not in out]
 
 
@@ -218,7 +223,7 @@ def left_out(settings: config.Settings, loop: config.Loop) -> dict[str, str]:
     base = config.auto_base(settings, loop)
     out = {}
     for w in settings.workers:
-        why = _unreached(settings, loop, w, reach, base) or _other_items(w, base) or _no_sign_in(w)
+        why = _unreached(settings, loop, w, reach, base) or _other_items(settings, loop, w, reach, base) or _no_sign_in(w)
         if why:
             out[w.name] = why
     return out
@@ -231,14 +236,20 @@ def _unreached(settings: config.Settings, loop: config.Loop, w: config.Worker, r
         return "names no server to reach the tracker with"
     if _server(theirs) != _server(reach):
         return f"reaches the tracker on another server ({_server(theirs)}) than {base.name} ({_server(reach)})"
-    if _key_path(theirs) != _key_path(reach):
-        return (f"reaches the tracker with another key file ({theirs.get('keyFile')}) "
-                f"than {base.name} ({reach.get('keyFile')})")
+    # The loop's own key file, when it is that one, is looked for before the loop starts.
+    if not same_key(theirs, reach) and not config.expand(str(theirs.get("keyFile") or "")).is_file():
+        return f"its key file ({theirs.get('keyFile')}) is not there"
     return None
 
 
-def _other_items(w: config.Worker, base: config.Worker | None) -> str | None:
-    if base is None or w.assigned_only == base.assigned_only:
+def _other_items(settings: config.Settings, loop: config.Loop, w: config.Worker, reach: dict | None,
+                 base: config.Worker | None) -> str | None:
+    if base is None:
+        return None
+    if w.assigned_only == base.assigned_only:
+        # The loop's queue is its own account's, which would give this one another's items.
+        if w.assigned_only and not same_key(config.overseer_for(settings, loop, w.name), reach):
+            return f"takes only the items assigned to its own account, and the loop takes those of {base.name}'s"
         return None
     if w.assigned_only:
         return f"takes only the items assigned to it, and {base.name} takes any"
@@ -273,6 +284,11 @@ def _key_path(o: dict) -> str:
         return str(config.expand(str(o.get("keyFile") or "")).resolve()).lower()
     except OSError:
         return str(o.get("keyFile") or "")
+
+
+def same_key(a: dict | None, b: dict | None) -> bool:
+    """Whether two `overseer` settings name one key file, however each writes its path."""
+    return _key_path(a or {}) == _key_path(b or {})
 
 
 def _account(settings: config.Settings, worker: config.Worker) -> str:
@@ -375,17 +391,19 @@ def judge(worker: config.Worker, report: tuple[float, dict] | None, approved: di
 
 def pick(settings: config.Settings, loop: config.Loop, tracker: str, *, alive: Callable[[str, dict], bool],
          last: str | None = None, now: float | None = None, take: bool = True, busy: bool = True,
-         modes: dict | None = None, only: list[str] | None = None) -> Picked:
+         modes: dict | None = None, only: list[str] | None = None,
+         refused: dict[str, str] | None = None) -> Picked:
     """The worker an auto loop takes for its next item, judged as the module says; with `take`, the
     loop's line in auto.json is set to it - `busy`, unless it is picked while waiting for work -
     under the lock the judging read under. `alive`
     says whether another loop's line, by its name, is of a loop still running. `last` is the worker
     this loop was on for its last item. `modes` is the loop's `autoWorkers`.
-    `only` names the workers the item to take is for, by its tags; without it, any candidate."""
+    `only` names the workers the item to take is for, by its tags; without it, any candidate.
+    `refused` says why each worker whose account may not work the tracker may not, by its name."""
     now = time.time() if now is None else now
-    found = [w for w in candidates(settings, loop, modes) if only is None or w.name in only]
+    found = [w for w in candidates(settings, loop, modes, refused) if only is None or w.name in only]
     # One excluded was left out by the owner, who needs no telling.
-    left = {name: why for name, why in left_out(settings, loop).items()
+    left = {name: why for name, why in {**(refused or {}), **left_out(settings, loop)}.items()
             if mode(settings.worker(name), modes) != "exclude"}
     with commits._file_lock(_lock_file()):
         data = _read()

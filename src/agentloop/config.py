@@ -685,6 +685,19 @@ def overseer_for(settings: "Settings", loop: Loop, worker: str | None = None) ->
     return found.overseer if found else None
 
 
+def session_overseer(loop: Loop, worker: "Worker", reach: dict | None) -> dict | None:
+    """The server and key file a session on `worker` reaches the tracker with, so that what it writes
+    there is by that worker's account (item rww3): the loop's own, when it names one, else the
+    worker's. `reach` is what the loop itself reaches the tracker with, and is the session's too when
+    the worker names none on that server: settings changed under a running loop never send a session
+    to another server than the loop's."""
+    if not reach or loop.overseer or not worker.overseer:
+        return reach
+    theirs = worker.overseer
+    same = str(theirs.get("server") or "").rstrip("/") == str(reach.get("server") or "").rstrip("/")
+    return theirs if same else reach
+
+
 def parse_address(text: str) -> tuple[str | None, str]:
     """A tracker's address as a person copies it, made (server, document): Overseer's page at a
     document, `https://host[:port][/prefix]/doc/<document>` or `...?doc=<document>`, as its

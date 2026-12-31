@@ -6,7 +6,8 @@ reason - which blocks the call and tells the agent why - when it would:
   - push or commit with git: the loop commits each session itself, and nothing is pushed;
   - read a .env file (.env.example is allowed): it holds a project's secrets;
   - read the key the agents reach the server with - the file OVERSEER_KEY_FILE names - or reach
-    for it through that variable: tracker.py reads it, and nothing else needs it;
+    for it through that variable: tracker.py reads it, and nothing else needs it. The same for
+    the loop's own, where the session has its worker's instead: AGENTLOOP_LOOP_KEY_FILE names it;
   - where AGENTLOOP_BREW is 1, change what Homebrew has installed other than through the project's
     Brewfile, which is the one record of a project's tools (item brew-tools).
 
@@ -36,18 +37,21 @@ ENV = re.compile(r'(?<![\w$])\.env(?!\.example\b)(?:\.[\w-]+)?(?![\w-])', re.I)
 BREW = re.compile(r'\bbrew\s+(install|reinstall|upgrade|uninstall|remove|rm|tap|untap|link|unlink)(?![\w-])')
 # The files a patch names: `*** Update File: <path>`, and `*** Move to: <path>`.
 PATCHED = re.compile(r'^\*\*\* (?:(?:Add|Update|Delete) File|Move to):\s*(.+?)\s*$', re.M)
+# The variables naming a key file: the session's own, and the loop's where that is another.
+KEY_FILES = ('OVERSEER_KEY_FILE', 'AGENTLOOP_LOOP_KEY_FILE')
 # What stands between the words of a command given as a list: `["git", "push"]`.
 LISTED = re.compile(r'''[\s"',\[\]()]+''')
 
 
 def names_the_key(text):
-    """Whether text names the agents' key: its file, by its path or its name, or the variable that
+    """Whether text names an agents' key: its file, by its path or its name, or the variable that
     says where it is - which a shell would turn into the path past any check of the path itself."""
     text = str(text).replace('\\', '/').lower()
-    if 'overseer_key_file' in text:
-        return True
-    key = os.environ.get('OVERSEER_KEY_FILE', '').replace('\\', '/').lower()
-    return bool(key) and (key in text or key.rsplit('/', 1)[-1] in text)
+    for name in KEY_FILES:
+        key = os.environ.get(name, '').replace('\\', '/').lower()
+        if name.lower() in text or key and (key in text or key.rsplit('/', 1)[-1] in text):
+            return True
+    return False
 
 
 def check_command(command):
