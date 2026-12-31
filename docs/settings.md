@@ -950,6 +950,30 @@ it made or changed is committed with the rest, and a file that was the owner's b
 left. The cut-off session gets a line `interrupted` in attempts.jsonl; what it used before it was
 cut off is not known, and is in no work record.
 
+### A session whose item waits on its parts
+
+A session may split its item into parts and leave it at `ready` or `planning`, waiting on them. Such a
+session is kept, its transcript and its scratch folder both, and carried on once the parts are done
+and the queue gives the same loop the item again, in this run or a later one (item split-resume). It
+is told that others have worked since, and to read the item, its parts and the files again; then it
+triages or builds, as the item's stage says. The loop keeps which sessions these are in
+`kept-sessions.json` in its folder.
+
+Nothing is held for it. Another loop may take the item first, with a new session, and no worker is
+waited for. The loop itself begins a new session, and its output says why, when:
+
+- the session ran on another worker; an `auto` loop goes back to that one if it is free, is on the
+  same engine and may take the item;
+- the item is now for a higher model than the session's, or on Codex for any other (a higher effort
+  is only raised, as for a triage's build);
+- its context is over `chainContextUpTo`: after a long wait it is read again at its full price;
+- its transcript is gone, or it is older than 14 days;
+- another session has worked on the item meanwhile.
+
+The kept session is cleared once it was carried on and finished, a new one took its place, the item
+was closed or worked by others, or it is older than 14 days. One that is cut off after it was carried
+on is a session cut off like any other.
+
 ### An item stays its loop's
 
 An item belongs to the loop that claimed it until its work is upstream, whatever becomes of the

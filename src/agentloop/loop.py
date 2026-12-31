@@ -177,6 +177,12 @@ Differences from the script, each deliberate:
   person may ask for a new session in its place, as they kill the loop or start it (item
   start-afresh, `mark_fresh`): its conversation is dropped then, and its work kept as above. The
   script never knows a session was cut off: the next session takes its changes for the owner's.
+- A session that left its item waiting on parts it split it into is kept, and carried on once the queue
+  gives this loop the item again (item split-resume, `take_kept`): kept-sessions.json beside status.json
+  names it, its worker, route, scratch folder and context. A new session is begun as ever where it
+  cannot be: on another worker, for a higher model, past `chainContextUpTo`, or after `SCRATCH_DAYS`.
+  The loop neither holds the item meanwhile nor waits for a worker for it. The script clears every
+  session once its work is committed.
 - Only Windows has been tried: this machine is Windows.
 """
 
@@ -194,7 +200,7 @@ import sys
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
@@ -216,7 +222,8 @@ TRACKER_PAUSES = (5, 15, 60)
 ACCESS_HOLDS = 600
 ACCESS_RETRY = 60
 
-# How long the scratch folder of a session that never came to its commit is kept, in days.
+# How long the scratch folder of a session that never came to its commit is kept, in days, and a
+# session kept until the parts of its item are done.
 SCRATCH_DAYS = 14
 
 # With less than this free on a drive, in gigabytes, a session that failed is taken to have failed for it.
@@ -365,6 +372,17 @@ def _split(item: dict | None) -> bool:
     return any(r.get("relation") == "part" and r.get("handle") in waiting for r in (item or {}).get("related") or [])
 
 
+def kind_of(item: dict) -> str:
+    """The kind of session an item gets where it stands."""
+    return "discuss" if item.get("discuss") else "build" if item.get("stage") == "ready" else "triage"
+
+
+def _sessions_on(item: dict | None) -> int:
+    """How many sessions have worked an item, by its work records: a voice message transcribed is none."""
+    work = (item or {}).get("work")
+    return sum(isinstance(r, dict) and r.get("kind") != "voice" for r in (work if isinstance(work, list) else []))
+
+
 def _slashes(path) -> str:
     return str(path).replace("\\", "/")
 
@@ -446,6 +464,12 @@ def interrupted_path(folder: Path) -> Path:
     what a start finds when the run before it was cut off - or stopped - in the middle of one, and
     takes up again (item smart-resume)."""
     return folder / "interrupted.json"
+
+
+def kept_sessions_path(folder: Path) -> Path:
+    """The sessions the loop in `folder` keeps to carry on, by the handle of the item each split into
+    parts and left waiting on them (item split-resume)."""
+    return folder / "kept-sessions.json"
 
 
 def read_record(path: Path) -> dict | None:
@@ -1464,7 +1488,12 @@ class Run:
             return self.refused_prompt(h)
         if kind == "resume":
             return self.resume_prompt(h)
-        if from_:
+        # The session that split the item, carried on with it as its stage says.
+        parted = kind == "parts"
+        if parted:
+            kind = kind_of(item)
+            picked = self.parts_done_paragraph(item)
+        elif from_:
             picked = (f"Your work on {from_} has been committed. As you asked, go on in this same session with {h}, "
                       f"at {item.get('stage')}, in the tracker {self.tracker}: work that item and no other now.")
         else:
@@ -1475,7 +1504,7 @@ class Run:
                 f"For files of your own, use the scratch folder {self.variables.get('AGENT_SCRATCH')}, also in AGENT_SCRATCH. "
                 "Work that item and no other."
             )
-        beside = self.beside()
+        beside = self.beside() if not parted else []
         if beside and not from_:
             picked += (f" The other projects' trackers beside this one: {', '.join(beside)}. An item of one is named <project>:<handle>: "
                        "tracker.py show reads it, after waits on it, and file --into <project> files an item there - as AUTOTASK.md says under Other projects.")
@@ -1602,13 +1631,31 @@ class Run:
         """What a cut-off session is told as it is carried on (item smart-resume). Its engine keeps
         the system prompt it began with, which names the tools of the build it began on: after an
         update those may refuse the tracker, or be gone, so it is told where they are now."""
-        folder = _slashes(tools.path("tracker.py").parent)
-        return (self.cut_off_paragraph(h, saved=True) + " "
-                f"AgentLoop may have been updated since: its tools are in {folder} now. Run tracker.py as `{session.python_command()} {folder}/tracker.py`, and the others from that folder too, "
-                "not from a path your system prompt or this conversation named before; what an older tracker.py refused, this one may do. "
+        return (self.cut_off_paragraph(h, saved=True) + " " + self.tools_now() +
                 f"Read where {h} stands now with tracker.py show {h}: you may have moved it, commented on it or asked about it already. "
                 "Then go on from where you stopped: finish the work you were asked for, check it, and record it in the tracker as you were asked to. "
                 "If it is all done and recorded already, only make sure the working tree holds what you recorded, and move nothing again. " + self.close_prompt(h))
+
+    @staticmethod
+    def tools_now() -> str:
+        """Where the app's tools are now, for a session whose system prompt may name an older build's."""
+        folder = _slashes(tools.path("tracker.py").parent)
+        return (f"AgentLoop may have been updated since: its tools are in {folder} now. Run tracker.py as `{session.python_command()} {folder}/tracker.py`, and the others from that folder too, "
+                "not from a path your system prompt or this conversation named before; what an older tracker.py refused, this one may do. ")
+
+    def parts_done_paragraph(self, item: dict) -> str:
+        """What the session that split an item is told first as it is carried on with it (item
+        split-resume): unlike one cut off, its own work is committed, and others have worked since."""
+        h = item["handle"]
+        return (
+            f"You split {h} into parts in this session and left it waiting on them. None of them is open any more, so the loop carries this same session on "
+            f"with {h}, at {item.get('stage')}, in the tracker {self.tracker}: work that item and no other now. "
+            "What you did before is committed, and so is the work on the parts, which other sessions did. Time has passed: the item, its comments and the files may have changed since you read them. "
+            f"So before you rely on what you remember, read the item again - it is below as it is now, and tracker.py show {h} prints it - "
+            "read each part with tracker.py show to see what was done and whether it was finished or cancelled, and look at the files as they are now. "
+            f"The repositories you may change, which the loop commits, are {', '.join(_slashes(r) for r in self.repos)} - run git in those folders and no others. "
+            f"Your scratch folder is still {self.variables.get('AGENT_SCRATCH')}, also in AGENT_SCRATCH. " + self.tools_now().rstrip()
+        )
 
     def merge_prompt(self, h: str) -> str:
         """What a session is told when its commit conflicts with what was pushed since (item
@@ -2092,6 +2139,8 @@ class Run:
             **({"handed": handed} if handed else {}),
         }
         self._write_interrupted(record)
+        # The session kept for the item is this one, or is not to be carried on any more.
+        self._drop_kept(item["handle"])
         if handed and kind == "build" and not handed.get("brought"):
             handed = dict(handed, brought=self.bring_back(handed))
             self._write_interrupted(dict(record, handed=handed))
@@ -2221,6 +2270,7 @@ class Run:
                 # commit to the next one to push, and the item claimed until it has.
                 self.kept.add(item["handle"])
                 self._write_claims()
+            self._keep_session(item, now, route, session_id)
             remove(self.interrupted_file)
             if self.handed is not None and kind == "build":
                 # Gone on from, and committed: the branch stays in the clone it was made in.
@@ -2547,12 +2597,15 @@ class Run:
         return why
 
     def invoke_item(self, item: dict, kind: str, route: dict, session_id: str, from_: str | None,
-                    resumed: Resume | None = None) -> bool:
+                    resumed: Resume | None = None, parted: bool = False) -> bool:
         """One item's work in a session, and the build a triage that leaves the item ready may go
         straight on to (`Invoke-Item`). True when the loop can go on. `resumed` is the cut-off
-        session this one takes up again (item smart-resume)."""
+        session this one takes up again (item smart-resume); `parted` is that it is the session that
+        split the item, carried on now that its parts are done (item split-resume)."""
         if resumed is not None:
             done = self.complete_session(resumed.prompt_kind, kind, item, route, session_id, resumed.resume, None, resumed)
+        elif parted:
+            done = self.complete_session("parts", kind, item, route, session_id, True, None)
         else:
             done = self.complete_session(kind, kind, item, route, session_id, bool(from_), from_)
         if not done:
@@ -3402,6 +3455,8 @@ class Run:
             self.say(f" Iteration {self.iteration}...", "Yellow")
             self.say("----------------------------------------", "Yellow")
 
+            # The session that split the item, where it is carried on with it.
+            parted: dict | None = None
             if resumed is not None:
                 # The cut-off session first, before an item at testing it may have left there is
                 # finished without its changes, or a pick: it is the work in hand.
@@ -3410,6 +3465,7 @@ class Run:
                 # Items at testing are finished first, so that a parent they bring to testing
                 # is too; then voice messages are transcribed, so that the items they held can be taken.
                 self.finish_tested()
+                self._look_over_kept()
                 item = self.hear(self.spawn_due(self.patiently(self.read_next, "say what comes next")))
                 self._clear_seat()
                 if not item:
@@ -3458,7 +3514,7 @@ class Run:
                     # Blocked since the look: looked at again, on whoever is free then.
                     self.clock.sleep(COOLDOWN)
                     continue
-                plan = self.plan(item)
+                plan, parted = self.take_kept(item)
                 kind, route = plan.kind, plan.route
                 # Picked again at the stage sessions on the same model left it at, an item would get
                 # the same session again - once more is allowed, as a session may say what the next
@@ -3472,10 +3528,15 @@ class Run:
             self.say(f" {item['handle']} - {item.get('title')}", "Cyan")
             self.say(f"  {kind}, at {item.get('stage')}, complexity {item.get('complexity')}: {route_name(route)}", "Cyan")
 
-            session_id = resumed.session if resumed is not None else str(uuid.uuid4())
-            self.scratch = resumed.scratch if resumed is not None else self.scratch_of(session_id)
+            if resumed is not None:
+                session_id, self.scratch = resumed.session, resumed.scratch
+            elif parted is not None:
+                session_id, self.scratch = parted["session"], Path(parted["scratch"])
+            else:
+                session_id = str(uuid.uuid4())
+                self.scratch = self.scratch_of(session_id)
             self.scratch.mkdir(parents=True, exist_ok=True)
-            self.session_context = 0
+            self.session_context = parted["context"] if parted is not None else 0
             from_ = None
             chained = 0
             stopping = False
@@ -3483,10 +3544,10 @@ class Run:
             # effort raised for one item is not carried to the next.
             on = route
             while True:
-                if not self.invoke_item(item, kind, on, session_id, from_, resumed):
+                if not self.invoke_item(item, kind, on, session_id, from_, resumed, parted is not None):
                     stopping = True
                     break
-                resumed = None
+                resumed = parted = None
                 # Going on, in the same session, to the item it asked for - on the model it has,
                 # since another could not carry its cache.
                 going = self.next_in_session(route, chained)
@@ -3496,7 +3557,7 @@ class Run:
                 chained += 1
                 from_ = item["handle"]
                 item, on = going
-                kind = "discuss" if item.get("discuss") else "build" if item.get("stage") == "ready" else "triage"
+                kind = kind_of(item)
                 self.out("")
                 self.say(f" {item['handle']} - {item.get('title')}", "Cyan")
                 self.say(f"  {kind}, at {item.get('stage')}, in the same session, as it asked, on {route_name(on)} (item {self.iteration})", "Cyan")
@@ -3515,7 +3576,7 @@ class Run:
             if stopping:
                 status = 0 if self._stopped_cleanly() else 1
                 break
-            session.clear_session(self.engine, self.engine_id(session_id), self.scratch, self.account)
+            self._leave_session(session_id)
             self.usage_line()
             # A brief pause between clean iterations.
             self.clock.sleep(COOLDOWN)
@@ -4257,6 +4318,175 @@ class Run:
         ])
         return self._note(handle, "cut-off.md", text, "The question", "ask-unpushed")
 
+    # The session that split an item, kept until its parts are done (item split-resume)
+
+    def _kept_sessions(self) -> dict[str, dict]:
+        """The sessions kept, by the handle of the item each is kept for. One whose record does not
+        say what carrying it on takes is left out."""
+        def whole(r) -> bool:
+            return (isinstance(r, dict) and all(isinstance(r.get(key), str) and r[key] for key in ("session", "scratch", "worker"))
+                    and r.get("engine") in engine.ENGINES and isinstance(r.get("route"), dict) and isinstance(r["route"].get("model"), str)
+                    and all(isinstance(r.get(key), (int, float)) for key in ("context", "at", "sessions")))
+
+        return {handle: r for handle, r in (read_record(kept_sessions_path(self.loop_dir)) or {}).items() if whole(r)}
+
+    def _write_kept(self, records: dict[str, dict]) -> None:
+        path = kept_sessions_path(self.loop_dir)
+        if records:
+            self._when_room(lambda: write_json(path, records), "which sessions are kept")
+        else:
+            remove(path)
+
+    def _keep_session(self, item: dict, now: dict | None, route: dict, session_id: str) -> None:
+        """Notes a session whose item it leaves waiting on open parts of its own, so that it is kept
+        and carried on once they are done. Before the record of the session at work goes, so that a run
+        cut off in between leaves one of the two."""
+        if not now or now.get("stage") not in ("planning", "ready") or not _split(now):
+            return
+        name = self.engine_id(session_id)
+        spent = self.session_spent.get(name)
+        self._write_kept({**self._kept_sessions(), item["handle"]: {
+            "session": name, "worker": self.worker.name, "engine": self.engine.name, "account": self.account, "route": route,
+            "scratch": _slashes(self.scratch), "context": self.session_context, "at": self.clock.now(),
+            # The sessions that have worked the item, this one's record included, which was written
+            # after `now` was read: more of them later are another's, which this one knows nothing of.
+            "sessions": _sessions_on(now) + 1,
+            # What it has used, so that a later run counts only what it uses from there on.
+            "spent": asdict(spent) if spent else None,
+        }})
+
+    def _leave_session(self, session_id: str) -> None:
+        """What a session that ended well leaves behind, cleared (`Clear-Session`) - unless an item is
+        waiting on its parts for it, when both its transcript and its scratch folder are kept."""
+        name = self.engine_id(session_id)
+        records = self._kept_sessions()
+        waiting = [handle for handle, r in records.items() if r["session"] == name]
+        if not waiting:
+            session.clear_session(self.engine, name, self.scratch, self.account)
+            return
+        # It may have gone on to other items since it was noted.
+        spent = self.session_spent.get(name)
+        for handle in waiting:
+            records[handle].update(context=self.session_context, **({"spent": asdict(spent)} if spent else {}))
+        self._write_kept(records)
+        self.say(f"  The session is kept, to go on with {' and '.join(waiting)} once the parts are done.", "DarkGray")
+
+    def _drop_kept(self, handle: str) -> None:
+        """No session is kept for the item any more. The one that was is cleared, on the account it ran
+        on, unless it is kept for another item too or is the one at work - or cut off - now."""
+        records = self._kept_sessions()
+        dropped = records.pop(handle, None)
+        if dropped is None:
+            return
+        self._write_kept(records)
+        at_work = (self._read_interrupted() or {}).get("session")
+        if dropped["session"] == at_work or any(r["session"] == dropped["session"] for r in records.values()):
+            return
+        try:
+            session.clear_session(engine.ENGINES[dropped["engine"]], dropped["session"], Path(dropped["scratch"]), dropped.get("account"))
+        except OSError as error:
+            # Only a file left behind: no reason to end the loop.
+            self.say(f"  What the session kept for {handle} left could not all be cleared ({type(error).__name__}).", "DarkYellow")
+
+    def _kept_too_old(self, record: dict) -> bool:
+        return self.clock.now() - record["at"] > SCRATCH_DAYS * 86400
+
+    def _worked_since(self, handle: str, record: dict) -> str | None:
+        """Why the session kept for an item is of no more use, as the tracker has the item now, or
+        None - also when the tracker cannot be read just now."""
+        now = self.read_tracker("show", handle, "--json")
+        if now is None:
+            return "the item is no longer in the tracker" if self.tracker_said.startswith("no item, topic or feature") else None
+        if now.get("closed"):
+            return "the item is closed"
+        if now.get("stage") in ("testing", "parts"):
+            return f"the item is at {now['stage']}"
+        if self._who_has(handle, now) is not None:
+            return "another loop is working on the item"
+        if _sessions_on(now) > record["sessions"]:
+            return "another session has worked on the item since"
+        return None
+
+    def _look_over_kept(self) -> None:
+        """Clears the sessions kept for items that will not come back to them."""
+        for handle, record in self._kept_sessions().items():
+            why = f"it is older than {SCRATCH_DAYS} days" if self._kept_too_old(record) else self._worked_since(handle, record)
+            if why:
+                self.say(f" The session kept for {handle} is let go of: {why}.", "DarkGray")
+                self._drop_kept(handle)
+
+    def take_kept(self, item: dict) -> tuple[Plan, dict | None]:
+        """The plan for an item picked, and the record of the session that split it when that one is to
+        be carried on with it, now that its parts are done: on the route `carried_route` gives it, and
+        an auto loop back on the worker it ran on. None for a new session, as for any item, which is
+        said with why where one had been kept; that one is cleared as the new one begins."""
+        handle = item["handle"]
+        record = self._kept_sessions().get(handle)
+        if record is None:
+            return self.plan(item), None
+        picked = self.worker
+        why = self._not_carried(item, record)
+        plan = self.plan(item)
+        if why is None:
+            route = carried_route(record["route"], plan.route)
+            if route is None:
+                why = f"the item is for {route_name(plan.route)}, and it was on {route_name(record['route'])}"
+                if self.worker is not picked:
+                    self._take_worker(picked)
+                    self._note_choice(busy=True)
+                    plan = self.plan(item)
+            else:
+                plan.route = route
+        if why is not None:
+            self.say(f" {handle}: the session that split it is not carried on, as {why}; a new session takes the item.", "Cyan")
+            return plan, None
+        self.say(f" {handle}: its parts are done; carrying on the session that split it.", "Cyan")
+        if isinstance(record.get("spent"), dict):
+            with contextlib.suppress(TypeError):
+                self.session_spent.setdefault(record["session"], session.Spent(**record["spent"]))
+        return plan, record
+
+    def _not_carried(self, item: dict, record: dict) -> str | None:
+        """Why the session kept for an item cannot be carried on with it, or None, with an auto loop
+        then on the worker the session ran on. No worker is waited for."""
+        if self._kept_too_old(record):
+            return f"it is older than {SCRATCH_DAYS} days"
+        if record["context"] > self._s("chainContextUpTo"):
+            return f"its context is {round(record['context'] / 1000)}k tokens"
+        why = self._worked_since(item["handle"], record)
+        if why:
+            return why
+        name = record["worker"]
+        on = self.worker
+        if name != on.name:
+            elsewhere = f"it ran on {name}, and this loop is on {on.name} now"
+            if not self.auto:
+                return elsewhere
+            settings = self._settings_now()
+            on = settings.worker(name)
+            # Never onto another engine, as for a session cut off (`take_interrupted`).
+            if on is None or engine.of(on) is not self.engine:
+                return elsewhere
+            takers = item.get("takers")
+            if takers is not None and name not in takers:
+                return f"it ran on {name}, which may not take the item now"
+            if not self._may_go_back(settings, name):
+                return f"it ran on {name}, which is not free"
+        if self.engine.name != record["engine"]:
+            return f"it ran on {record['engine']}, and {on.name} is on {self.engine.name} now"
+        if not self.engine.find_transcript(record["session"], self.engine.account(on)):
+            return f"{self.engine.name} has no transcript of it any more"
+        if on.name != self.worker.name:
+            picked = self.worker
+            self._take_worker(on)
+            # One auto does not pick from is held to its own limits, which `_may_go_back` leaves out.
+            if self._over() is not None or self._refused() is not None or self._login_lost():
+                self._take_worker(picked)
+                return f"it ran on {name}, which is not free"
+            self.say(f" Auto: back on {name}, which the session that split {item['handle']} ran on.", "Cyan")
+            self._note_choice(busy=True)
+        return None
+
     # Room on the drives (item held-items)
 
     def scratch_of(self, session_id: str) -> Path:
@@ -4284,9 +4514,9 @@ class Run:
     def _clear_scratch(self) -> None:
         """The scratch folders of sessions that ended without their commit, once nobody has looked
         at them for `SCRATCH_DAYS`: a film or a build in one can be gigabytes. Never the one of the
-        session to be taken up."""
-        kept = (self._read_interrupted() or {}).get("scratch")
-        kept = Path(kept).name if kept else None
+        session to be taken up, nor of one kept for its item, which goes with it (`_drop_kept`)."""
+        scratches = [(self._read_interrupted() or {}).get("scratch"), *(r["scratch"] for r in self._kept_sessions().values())]
+        kept = {Path(scratch).name for scratch in scratches if scratch}
         old = self.clock.now() - SCRATCH_DAYS * 86400
         for home in self._scratch_homes():
             for folder in home.iterdir() if home.is_dir() else ():
@@ -4295,7 +4525,7 @@ class Run:
                     last = max([folder.stat().st_mtime, *(entry.stat().st_mtime for entry in folder.iterdir())])
                 except (ValueError, OSError):
                     continue
-                if folder.name != kept and last < old:
+                if folder.name not in kept and last < old:
                     shutil.rmtree(folder, ignore_errors=True)
 
     def _drives(self) -> list[Path]:

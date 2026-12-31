@@ -216,8 +216,9 @@ one session does as easily, or parts that only make sense together.
      are done, and no agent works it again. Give it no complexity.
    - to `ready`, when something is still to do on it once its parts are done - putting them
      together, say - with the complexity of what is left; or to `planning`, when that is still to be
-     worked out. It waits on its parts, and is offered again once the last of them closes. The
-     comment says what is left on it.
+     worked out. It waits on its parts, and is offered again once the last of them closes: to this
+     session, carried on, where the loop can, and otherwise to a new one. So the comment says all
+     that is left on it, for one that has read nothing of this.
 3. **End the session.** Build none of the parts yourself.
 
 File the parts last, when anything you changed yourself is finished: another loop may take a part
