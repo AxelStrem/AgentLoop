@@ -81,6 +81,9 @@
     python tracker.py attach <file>            keep a picture or a sound on the server, and print
                                                the path a comment shows or plays it by:
                                                ![what it is](path)
+    python tracker.py fetch <path>             a plain file kept beside the tracker - a feedback
+                                               report's state or log - saved in the scratch folder,
+                                               a .gz one unpacked; prints where
     python tracker.py projects                 the other projects beside this one, a line each
     python tracker.py sounds [--fetch]         the sounds on open items marked for transcription,
                                                as JSON - with --fetch, each fetched into the
@@ -466,6 +469,30 @@ class Server:
                 found.append((me['username'], me.get('name') or ''))
             self._people = found
         return self._people
+
+    def kept_file(self, name, path):
+        """The bytes of a plain file kept beside a document (overseer:definition-files). Asked for
+        without call's Accept-Encoding, so that a file which is gzip itself comes as it is kept."""
+        import urllib.parse
+        request = urllib.request.Request(
+            f'{self.url}/v1/file?{urllib.parse.urlencode({"doc": name, "path": path})}',
+            headers={'Authorization': f'Bearer {self._key}'})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as answer:
+                return answer.read()
+        except urllib.error.HTTPError as e:
+            try:
+                said = json.loads(e.read().decode('utf-8'))['error']
+            except (ValueError, OSError, KeyError, TypeError):
+                said = None
+            # Overseer's own refusal is JSON; a bare 404 is a server that has no such route.
+            if e.code == 404 and said is None:
+                sys.exit(f'the server has no /v1/file to give {path}: it is too old to keep files beside a tracker')
+            if e.code == 404:
+                sys.exit(f'the server keeps no file {path} beside {name}')
+            sys.exit(f'the server would not give {path}: {e.code} {said or ""}'.rstrip())
+        except (urllib.error.URLError, OSError) as e:
+            sys.exit(f'the server at {self.url} cannot be reached: {getattr(e, "reason", e)}')
 
     def bridge(self, name, command, args):
         """One of the page's own commands - the images, which the document API has no route for."""
@@ -2834,6 +2861,41 @@ def attach(t, args):
     print(where)
 
 
+#: The most a fetched .gz may unpack to: a few kilobytes of gzip can hold gigabytes.
+UNPACKED_MOST_BYTES = 64 * 1024 * 1024
+
+
+def fetch(t, args):
+    """A plain file kept beside the tracker, such as a feedback report's state (item
+    feedback-files), saved under the scratch folder - or the temporary one - by its own path, and
+    where it is printed. A .gz file is unpacked, and only the unpacked one kept. Fetched anew each
+    time, as a file can be replaced under its path."""
+    import gzip
+    import io
+    import zlib
+    path = args.path
+    if any(p in ('', '.', '..') for p in path.split('/')) or re.search(r'[\\:\x00-\x1f]', path):
+        sys.exit(f'no path of a file beside the tracker: {path!r} - give plain names separated by /, as the comment has it')
+    data = t.server.kept_file(t.name, path)
+    folder = Path(os.environ.get('AGENT_SCRATCH') or tempfile.gettempdir()) / 'tracker-files' / t.project
+    here = folder.joinpath(*path.split('/'))
+    if here.suffix.lower() == '.gz':
+        here = here.with_suffix('')
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as packed:
+                data = packed.read(UNPACKED_MOST_BYTES + 1)
+        except (OSError, EOFError, zlib.error):
+            sys.exit(f'{path} cannot be unpacked: it is not whole gzip')
+        if len(data) > UNPACKED_MOST_BYTES:
+            sys.exit(f'{path} is too large to unpack: more than {UNPACKED_MOST_BYTES / 2**20:.0f} MB')
+    try:
+        here.parent.mkdir(parents=True, exist_ok=True)
+        here.write_bytes(data)
+    except OSError as e:
+        sys.exit(f'{path} cannot be saved in the scratch folder: {e.strerror}')
+    print(here.resolve().as_posix())
+
+
 def seat_key(seat):
     """A seat as the key step of an address, `[...]`: a `/` in it escaped, as the server splits an
     address at its last unescaped `/` (overseer:benchdiv), and so a `\\` too."""
@@ -3023,6 +3085,7 @@ def main():
     p.add_argument('--minutes', type=float, default=0.0)
     command('check')
     p = command('attach'); p.add_argument('file')
+    p = command('fetch'); p.add_argument('path')
     p = command('sounds'); p.add_argument('--fetch', action='store_true')
     p = command('heard'); p.add_argument('handle'); p.add_argument('at'); p.add_argument('path')
     p.add_argument('text')
@@ -3046,7 +3109,7 @@ def main():
         return
     run = {'queue': queue, 'next': next_item, 'claim': claim, 'halt': halt, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
            'note': note, 'ask': ask, 'ask-unpushed': ask_unpushed, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
-           'check': check, 'attach': attach, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
+           'check': check, 'attach': attach, 'fetch': fetch, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
            'append': append, 'inbox': inbox, 'inbox-heard': inbox_heard, 'take': take, 'inbox-drop': inbox_drop,
            'inbox-claim': inbox_claim, 'inbox-release': inbox_release, 'spawn': spawn,
            'projects': lambda t, a: print('\n'.join(t.neighbours()))}[args.command]
