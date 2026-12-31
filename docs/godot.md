@@ -1,9 +1,9 @@
 # Feedback from inside a Godot game
 
 A Godot plugin that files a report into a project's tracker while you play. Press **F9**: the game
-pauses and an overlay opens with a picture of what was on the screen. Say what is wrong, draw on
-the picture with the pen, the arrow or the circle, and press Send. A loop then files the report as
-an item, as it does any quick-add request on the tracker's page.
+pauses and an overlay opens with a picture of what was on the screen. Say what is wrong, typed or
+as a voice message, draw on the picture with the pen, the arrow or the circle, and press Send. A
+loop then files the report as an item, as it does any quick-add request on the tracker's page.
 
 It is plain GDScript, for Godot 4.5 and later. It is kept in `godot/addons/agentloop_feedback` of
 this repository.
@@ -19,6 +19,7 @@ this repository.
    keeps for every project on this machine:
    - the Overseer server's address;
    - the full path of a file that holds your key, and nothing else.
+5. For voice messages, see below: the project has to allow the microphone.
 
 The first two settings are the project's, and are committed with it. The last two are yours, and
 are kept outside it, in `agentloop-feedback/settings.cfg` in your user's configuration folder.
@@ -31,9 +32,27 @@ use an `https://` address: over `http://` the key can be read on the way.
 A key can do whatever its account can. An account that shares only the trackers, with the right to
 edit them, is safer than your own. The report is filed as from the key's account.
 
+## Voice messages
+
+Press **Record voice**, speak, and press **Stop**, or Send at once. You can listen to it, discard it or
+record it again. It stops by itself at eight minutes.
+
+- **The microphone:** Godot opens it only where the project says so. The editor offers that when you
+  turn the plugin on, and later under Project > Tools > AgentLoop Feedback: Turn On Voice Messages. It
+  sets `audio/driver/enable_input.editor` in `project.godot`, which holds for games started from the
+  editor's program and not for exported ones. Start the game again after it.
+- **On a Mac,** the system may ask for the microphone as soon as the game starts.
+- **ffmpeg:** install it. With it a recording is Opus in WebM, about 230 KB a minute; without it, WAV
+  at about 1.9 MB a minute. The tracker's folder is usually kept in git, so that size stays for good.
+  The plugin looks for `ffmpeg` on the `PATH`, then in `/opt/homebrew/bin` and `/usr/local/bin`; for
+  another place, give its full path in the overlay's Settings.
+- **What becomes of it:** the report marks the sound for transcription, and a loop whose `transcribe`
+  setting names an engine writes it down before it files the report. Nothing of a recording stays on
+  your machine once it is sent or discarded.
+
 ## What is sent
 
-- What you typed.
+- What you typed, and the voice message.
 - The picture, and the same with your drawing if you drew. Both are WebP, a fifth the size of PNG.
 - The scene, the commit the game was started from and whether files had changed since, the engine,
   the system, the graphics card and the window's size.
@@ -64,5 +83,5 @@ AgentLoopFeedback.add_contributor(preload("res://my_part.gd").new())
 ## Its tests
 
 `tests/test_godot_feedback.py` runs the plugin in a small project, `tests/fixtures/godot`. It needs
-`AGENTLOOP_GODOT`, the path of a Godot program, beside `AGENTLOOP_OVERSEER_SERVER`. CI runs it on
-the official builds of Godot 4.5 and of the newest stable version.
+`AGENTLOOP_GODOT`, the path of a Godot program, beside `AGENTLOOP_OVERSEER_SERVER`, and `ffmpeg` for
+one of them. CI runs it on the official builds of Godot 4.5 and of the newest stable version.

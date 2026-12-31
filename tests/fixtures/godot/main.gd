@@ -124,6 +124,108 @@ func contributor(args: PackedStringArray) -> Dictionary:
 	return {"said": await submitted()}
 
 
+## A sound for the overlay to record: three seconds of a tone in the left channel alone, over and over, at the rate
+## and in the form that a sound file might have.
+func tone() -> AudioStreamWAV:
+	var made: AudioStreamWAV = AudioStreamWAV.new()
+	made.format = AudioStreamWAV.FORMAT_16_BITS
+	made.stereo = true
+	made.mix_rate = 44100
+	made.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	made.loop_end = 44100 * 3
+	var data: PackedByteArray = PackedByteArray()
+	data.resize(made.loop_end * 4)
+	for i: int in made.loop_end:
+		data.encode_s16(i * 4, roundi(sin(TAU * 500.0 * i / 44100.0) * 16000.0))
+	made.data = data
+	return made
+
+
+func left_files() -> Array:
+	var folder: String = "user://agentloop_feedback"
+	return Array(DirAccess.get_files_at(folder)) if DirAccess.dir_exists_absolute(folder) else []
+
+
+func seconds(count: float) -> void:
+	await get_tree().create_timer(count).timeout
+
+
+## Records, throws away, records again, listens and sends, all with the game paused.
+func voice(args: PackedStringArray) -> Dictionary:
+	var ffmpeg: String = args[2] if args.size() > 2 else ""
+	var wrong: String = feedback.settings.keep(args[0], args[1], ffmpeg)
+	var buses: int = AudioServer.bus_count
+	await open()
+	feedback.voice.panel.recorder.source = tone()
+	var panel: Control = feedback.voice.panel
+	panel.record_button.pressed.emit()
+	await seconds(0.5)
+	var found: Dictionary = {"wrong": wrong, "paused": get_tree().paused, "level": panel.meter.value,
+		"muted": AudioServer.is_bus_mute(AudioServer.get_bus_index("AgentLoopFeedbackVoice"))}
+	panel.record_button.pressed.emit()
+	found["short"] = feedback.voice.sound.get_length()
+	panel.discard_button.pressed.emit()
+	found["discarded"] = feedback.voice.sound == null and not feedback.voice.has_words()
+	panel.record_button.pressed.emit()
+	await seconds(2.0)
+	await press(KEY_ESCAPE)
+	found["asked"] = feedback.overlay != null
+	panel.record_button.pressed.emit()
+	while feedback.voice._encoder != null:
+		await get_tree().process_frame
+	await get_tree().process_frame
+	found["length"] = feedback.voice.sound.get_length()
+	found["time"] = panel.time.text
+	found["note"] = panel.message.text
+	panel.listen_button.pressed.emit()
+	await seconds(0.3)
+	found["listening"] = panel._player.get_playback_position() > 0.0
+	await seconds(0.2)
+	found["buses_added"] = AudioServer.bus_count - buses
+	found["said"] = await submitted()
+	found["files"] = left_files()
+	return found
+
+
+## Sent while it still records, and closed while another is being made smaller.
+func voice_at_once(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	await open()
+	feedback.voice.panel.recorder.source = tone()
+	feedback.voice.panel.record_button.pressed.emit()
+	await seconds(1.0)
+	var found: Dictionary = {"said": await submitted()}
+	await open()
+	feedback.voice.panel.recorder.source = tone()
+	feedback.voice.panel.record_button.pressed.emit()
+	await seconds(0.5)
+	feedback.voice.panel.record_button.pressed.emit()
+	await get_tree().process_frame
+	found["encoding"] = feedback.voice._encoder != null
+	feedback.close()
+	await seconds(0.5)
+	found["left"] = feedback.voice.sound != null or feedback.voice._encoder != null
+	found["files"] = left_files()
+	found["bus"] = AudioServer.get_bus_index("AgentLoopFeedbackVoice")
+	return found
+
+
+## With the real microphone's stream, of which a machine without sound has none.
+func voice_silent(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	await open()
+	var panel: Control = feedback.voice.panel
+	var found: Dictionary = {"off": panel.record_button.disabled, "at_first": panel.message.text}
+	if found["off"]:
+		return found
+	panel.record_button.pressed.emit()
+	await seconds(2.5)
+	found["while"] = panel.message.text
+	found["said"] = await submitted()
+	found["again"] = await submitted()
+	return found
+
+
 func cancel(_args: PackedStringArray) -> Dictionary:
 	get_tree().paused = true
 	await open()
@@ -150,6 +252,13 @@ func look(args: PackedStringArray) -> Dictionary:
 		await get_tree().process_frame
 	await open()
 	feedback.overlay.words.text = "The sun is too big. Make it smaller."
+	if args.size() > 1:
+		feedback.voice.panel.recorder.source = tone()
+		feedback.voice.panel.record_button.pressed.emit()
+		await seconds(1.5)
+		if args[1] == "recorded":
+			feedback.voice.panel.record_button.pressed.emit()
+			await seconds(1.5)
 	feedback.overlay.settings_box.hide()
 	feedback.overlay.tools["CIRCLE"].button_pressed = true
 	feedback.overlay.tools["CIRCLE"].pressed.emit()

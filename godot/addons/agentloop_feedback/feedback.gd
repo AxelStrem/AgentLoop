@@ -8,12 +8,14 @@ signal sent
 
 const Settings = preload("settings.gd")
 const Contributor = preload("contributor.gd")
+const Voice = preload("voice.gd")
 const Pictures = preload("pictures.gd")
 const Facts = preload("facts.gd")
 const Overlay = preload("overlay.gd")
 const Sender = preload("sender.gd")
 
 var settings: Settings = Settings.new()
+var voice: Voice = Voice.new()
 var pictures: Pictures = Pictures.new()
 ## Null while it is closed.
 var overlay: Overlay
@@ -36,7 +38,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	settings.read()
 	_facts = Facts.new()
-	contributors = [pictures, _facts]
+	contributors = [voice, pictures, _facts]
 	_hotkey = OS.find_keycode_from_string(Settings.of_project(Settings.HOTKEY))
 	if _hotkey == KEY_NONE:
 		push_warning("AgentLoop Feedback: %s names no key, so nothing opens it." % Settings.HOTKEY)
@@ -95,7 +97,10 @@ func close() -> void:
 func send(words: String) -> String:
 	var sections: Array[Dictionary] = [{"text": words, "files": []}]
 	for contributor: Contributor in contributors:
-		sections.append(await contributor.collect())
+		var section: Dictionary = await contributor.collect()
+		if section.has("error"):
+			return section["error"]
+		sections.append(section)
 	var error: String = await _sender.send(settings, sections)
 	if error == "":
 		sent.emit()

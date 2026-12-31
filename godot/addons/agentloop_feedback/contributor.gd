@@ -23,5 +23,6 @@ func has_words() -> bool:
 ## `text` is markdown, where {{name}} stands for the path that the tracker keeps the file of that name at. Each of
 ## `files` is {"name", "data": PackedByteArray} for a plain file beside the tracker, and has "mime" too for a picture
 ## (image/...) or a sound (audio/...), which a comment can show.
+## {"error": a sentence} instead holds the report back, and the overlay says why.
 func collect() -> Dictionary:
 	return {"text": "", "files": []}

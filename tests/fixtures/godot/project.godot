@@ -13,6 +13,10 @@ AgentLoopFeedback="*res://addons/agentloop_feedback/feedback.gd"
 
 tracker="agent/proj.os"
 
+[audio]
+
+driver/enable_input.editor=true
+
 [display]
 
 window/size/viewport_width=1280

@@ -3,15 +3,19 @@ godot/addons/agentloop_feedback): Godot runs a small project of its own, fixture
 --headless, whose script presses the overlay's keys and buttons, and the report goes to
 overseer-server on loopback, as test_quick_add serves it. Skipped where no Godot is found:
 AGENTLOOP_GODOT names it, else PATH. CI has a job that runs these on the official builds."""
+import array
 import http.server
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -116,6 +120,111 @@ def test_a_part_adds_a_section_and_a_file_that_fetch_reads(served, game):
     assert Path(done.stdout.strip()).read_text(encoding="utf-8") == "as it was"
 
 
+def _spoken(served):
+    """The sound of the one report filed: its path in the tracker and its bytes."""
+    [request] = _filed(served)
+    [path] = re.findall(r"!\[transcribe\]\((sounds/proj/[^)]+)\)", request["text"])
+    # First, so that what was said leads the item; and tracker.py names it for the loop to transcribe.
+    assert request["text"].startswith("![transcribe](")
+    assert [s["path"] if isinstance(s, dict) else s for s in request["sounds"]] == [path]
+    return path, (served.root / "agent" / path).read_bytes()
+
+
+def _recorded(result):
+    assert result["wrong"] == "" and result["said"] == ""
+    # The game stays paused, its own buses untouched, and nothing recorded is left on the disk.
+    assert result["paused"] and result["muted"] and result["buses_added"] == 0 and result["files"] == []
+    assert result["level"] > 0.5 and result["discarded"] and result["asked"] and result["listening"]
+    assert 0.3 < result["short"] < 1.5 and 1.7 < result["length"] < 4
+    assert result["time"] == f"0:0{int(result['length'])}"
+
+
+def _wav(raw):
+    with wave.open(io.BytesIO(raw)) as sound:
+        assert (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) == (1, 2, 16000)
+        samples = array.array("h", sound.readframes(sound.getnframes()))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples
+
+
+def _is_the_tone(samples, rate):
+    """500 Hz, at half of the left channel's loudness, as the right one is silent."""
+    middle = samples[rate // 2:rate * 3 // 2]
+    crossings = sum((a < 0) != (b < 0) for a, b in zip(middle, middle[1:]))
+    assert abs(crossings - 1000) < 60 and 6500 < max(middle) < 9500
+
+
+def test_a_voice_message_without_ffmpeg_is_a_small_wav(served, game):
+    result = _clean(game.run("voice", *_server(served), PATH=""))
+    if "WEBM" in result["note"]:
+        pytest.skip("ffmpeg is in a folder where the plugin looks beside the PATH")
+    _recorded(result)
+    assert result["note"].startswith("WAV, ") and "With ffmpeg installed" in result["note"]
+    path, raw = _spoken(served)
+    samples = _wav(raw)
+    assert path.endswith(".wav") and abs(len(samples) / 16000 - result["length"]) < 0.01
+    _is_the_tone(samples, 16000)
+
+
+def test_a_voice_message_with_ffmpeg_is_opus_in_webm(served, game, tmp_path):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("no ffmpeg")
+    result = _clean(game.run("voice", *_server(served)))
+    _recorded(result)
+    assert result["note"].startswith("WEBM, ")
+    path, raw = _spoken(served)
+    assert path.endswith(".webm") and raw[:4] == b"\x1aE\xdf\xa3" and b"OpusHead" in raw
+    # 32 kbit/s, and what a file has around it.
+    assert len(raw) < 6000 * result["length"]
+    said = subprocess.run([ffmpeg, "-hide_banner", "-i", str(served.root / "agent" / path)],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL).stderr
+    assert re.search(r"Audio: opus.*mono", said), said
+    plain = tmp_path / "plain.wav"
+    subprocess.run([ffmpeg, "-loglevel", "error", "-i", str(served.root / "agent" / path), "-ar", "16000", str(plain)],
+                   check=True, stdin=subprocess.DEVNULL)
+    samples = _wav(plain.read_bytes())
+    assert abs(len(samples) / 16000 - result["length"]) < 0.1
+    _is_the_tone(samples, 16000)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="its ffmpeg is a shell script")
+def test_an_ffmpeg_that_fails_leaves_a_wav(served, game, tmp_path):
+    broken = tmp_path / "ffmpeg"
+    broken.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    broken.chmod(0o755)
+    result = _clean(game.run("voice", *_server(served), str(broken)))
+    _recorded(result)
+    assert "ffmpeg could not compress it" in result["note"]
+    path, raw = _spoken(served)
+    assert path.endswith(".wav")
+    _is_the_tone(_wav(raw), 16000)
+
+
+def test_sending_ends_a_recording_and_closing_leaves_nothing_of_one(served, game):
+    result = _clean(game.run("voice_at_once", *_server(served)))
+    assert result == {"said": "", "encoding": True, "left": False, "files": [], "bus": -1}
+    _spoken(served)
+
+
+def test_a_microphone_that_gives_nothing_is_said(served, game):
+    result = game.run("voice_silent", *_server(served)).result
+    assert not result["off"] and result["at_first"] == ""
+    assert "No sound comes from the microphone" in result["while"]
+    # Nor is an empty recording sent for a report.
+    assert "No sound comes from the microphone" in result["said"]
+    assert result["again"] == "Say what it is about first."
+    assert _filed(served) == []
+
+
+def test_a_project_without_the_microphone_says_how_to_turn_it_on(served, game):
+    file = game.project / "project.godot"
+    file.write_text(file.read_text(encoding="utf-8").replace("driver/enable_input.editor=true", ""), encoding="utf-8")
+    result = _clean(game.run("voice_silent", *_server(served)))
+    assert result["off"] and "Turn On Voice Messages" in result["at_first"]
+
+
 @pytest.fixture
 def losing(served):
     """A way to the server that passes everything on, but drops its answer to the first append.
@@ -180,10 +289,14 @@ def test_closing_puts_the_game_back_and_asks_before_losing_words(game):
 def test_the_editor_turns_it_on_and_off(game):
     file = game.project / "project.godot"
     text = file.read_text(encoding="utf-8")
+    text = text.replace("driver/enable_input.editor=true", "")
     text = re.sub(r"\[autoload\]\n\n.*\n", '[editor_plugins]\n\nenabled=PackedStringArray("res://addons/tester/plugin.cfg")\n', text)
     file.write_text(text, encoding="utf-8")
     run = game.run(engine=("--editor",))
     assert "SCRIPT ERROR" not in run.said, run.said
     on, off = run.results
     assert on["autoload"].endswith("addons/agentloop_feedback/feedback.gd") and on["hotkey"] == "F9"
+    # Turning it on offers the microphone, which the tester accepts: for games run from the editor alone.
+    assert on["offered"] and on["microphone"]
+    assert "driver/enable_input.editor=true" in file.read_text(encoding="utf-8")
     assert off["autoload"] == ""

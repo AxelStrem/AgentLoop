@@ -1,7 +1,7 @@
 extends RefCounted
 ## Where reports go. The project says which tracker and which hotkey, for everyone who works on it. The server's
-## address and the path of the key file are each developer's own, in a file outside the project. The key itself is
-## read when a report is sent, and never stored, printed or shown.
+## address, the path of the key file and that of ffmpeg are each developer's own, in a file outside the
+## project. The key itself is read when a report is sent, and never stored, printed or shown.
 
 const TRACKER: String = "agentloop_feedback/tracker"
 const HOTKEY: String = "agentloop_feedback/hotkey"
@@ -11,6 +11,8 @@ const HINTS: Dictionary = {TRACKER: "alice/projects/game.os", HOTKEY: "F9, or Ct
 
 var server: String = ""
 var key_file: String = ""
+## Where ffmpeg is, or "" to look for it.
+var ffmpeg: String = ""
 
 
 ## In the editor: shows the project's settings, with their defaults.
@@ -38,26 +40,32 @@ func read() -> void:
 	if file.load(path()) == OK:
 		server = str(file.get_value("server", "url", ""))
 		key_file = str(file.get_value("server", "key_file", ""))
+		ffmpeg = str(file.get_value("voice", "ffmpeg", ""))
 
 
-## Keeps both for every project on this machine. Returns what is wrong with them, or "" once they are kept.
-func keep(new_server: String, new_key_file: String) -> String:
+## Keeps them for every project on this machine. Returns what is wrong with them, or "" once they are kept.
+func keep(new_server: String, new_key_file: String, new_ffmpeg: String = ffmpeg) -> String:
 	new_server = new_server.strip_edges().rstrip("/")
 	new_key_file = new_key_file.strip_edges()
+	new_ffmpeg = new_ffmpeg.strip_edges()
 	if not (new_server.begins_with("https://") or new_server.begins_with("http://")):
 		return "The server's address begins with https:// or http://."
 	# Somebody will paste the key itself here, and it must not end up in the settings.
 	if not new_key_file.is_absolute_path() or not FileAccess.file_exists(new_key_file):
 		return "Give the full path of a file that holds the key, not the key itself."
+	if new_ffmpeg != "" and not (new_ffmpeg.is_absolute_path() and FileAccess.file_exists(new_ffmpeg)):
+		return "Give the full path of the ffmpeg program, or leave it empty."
 	var file: ConfigFile = ConfigFile.new()
 	file.load(path())
 	file.set_value("server", "url", new_server)
 	file.set_value("server", "key_file", new_key_file)
+	file.set_value("voice", "ffmpeg", new_ffmpeg)
 	DirAccess.make_dir_recursive_absolute(path().get_base_dir())
 	if file.save(path()) != OK:
 		return "The settings could not be saved."
 	server = new_server
 	key_file = new_key_file
+	ffmpeg = new_ffmpeg
 	return ""
 
 

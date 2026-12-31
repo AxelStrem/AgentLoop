@@ -14,6 +14,7 @@ var cancel_button: Button = Button.new()
 var status: Label = Label.new()
 var server_field: LineEdit = LineEdit.new()
 var key_file_field: LineEdit = LineEdit.new()
+var ffmpeg_field: LineEdit = LineEdit.new()
 var settings_box: VBoxContainer = VBoxContainer.new()
 var tools: Dictionary[String, Button] = {}
 
@@ -113,12 +114,21 @@ func say(message: String, wrong: bool = true) -> void:
 	status.modulate = Color("ffb86b") if wrong else Color.WHITE
 
 
+## The report is not what it was when Escape asked: it asks anew.
+func changed() -> void:
+	_asked = false
+
+
+func is_sending() -> bool:
+	return _sending
+
+
 func _said() -> bool:
 	return _feedback.contributors.any(func(each: Contributor) -> bool: return each.has_words())
 
 
 func _keep_settings() -> bool:
-	var error: String = _feedback.settings.keep(server_field.text, key_file_field.text)
+	var error: String = _feedback.settings.keep(server_field.text, key_file_field.text, ffmpeg_field.text)
 	if error != "":
 		say(error)
 		return false
@@ -177,7 +187,7 @@ func _build() -> void:
 	words.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	words.custom_minimum_size.y = 140
 	words.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	words.text_changed.connect(func() -> void: _asked = false)
+	words.text_changed.connect(changed)
 	parts.add_child(words)
 	for contributor: Contributor in _feedback.contributors:
 		var control: Control = contributor.controls(self)
@@ -231,7 +241,12 @@ func _build_settings() -> void:
 	server_field.placeholder_text = "https://..."
 	key_file_field.text = _feedback.settings.key_file
 	key_file_field.placeholder_text = "the full path of a file"
-	for field: Array in [["The Overseer server's address", server_field], ["The file that holds your key", key_file_field]]:
+	ffmpeg_field.text = _feedback.settings.ffmpeg
+	ffmpeg_field.placeholder_text = "found by itself in the usual places"
+	for field: Array in [
+		["The Overseer server's address", server_field], ["The file that holds your key", key_file_field],
+		["The ffmpeg program, for voice messages", ffmpeg_field],
+	]:
 		var label: Label = Label.new()
 		label.text = field[0]
 		settings_box.add_child(label)

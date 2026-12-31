@@ -196,6 +196,10 @@ jobs:
           "./Godot_v${tag}_linux.x86_64" --version
           echo "AGENTLOOP_GODOT=$PWD/Godot_v${tag}_linux.x86_64" >> "$GITHUB_ENV"
 
+      # It compresses the plugin's voice messages.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       # -rs says why a test was skipped, which none should be here.
       - name: Run the plugin's tests
         run: python -m pytest -q -rsfE -o faulthandler_timeout=120 tests/test_godot_feedback.py
