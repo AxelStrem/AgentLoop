@@ -1,0 +1,24 @@
+config_version=5
+
+[application]
+
+config/name="Feedback fixture"
+run/main_scene="res://main.tscn"
+
+[autoload]
+
+AgentLoopFeedback="*res://addons/agentloop_feedback/feedback.gd"
+
+[agentloop_feedback]
+
+tracker="agent/proj.os"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"

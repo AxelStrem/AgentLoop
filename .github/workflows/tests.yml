@@ -138,3 +138,64 @@ jobs:
       # its stack is printed, and the job's timeout ends the run.
       - name: Run the tests
         run: python -m pytest -q -rsfE -o faulthandler_timeout=120
+
+  # The Godot plugin (item godot-overlay, docs/godot.md) on Godot's official builds: the oldest it
+  # supports and the newest stable. It is developed on a fork, so this is what shows that it needs
+  # nothing of the fork's. Linux alone: the plugin is GDScript, and a build is large to fetch.
+  godot:
+    name: godot plugin (${{ matrix.godot }})
+    strategy:
+      fail-fast: false
+      matrix:
+        godot: ["4.5-stable", "newest"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out AgentLoop
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install AgentLoop
+        run: python -m pip install -e ".[test]"
+
+      # As the job above fetches it, for Linux alone.
+      - name: Fetch overseer-server
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=AxelStrem/Overseer
+          tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)"
+          mkdir -p "$RUNNER_TEMP/overseer/source"
+          cd "$RUNNER_TEMP/overseer"
+          gh release download "$tag" --repo "$repo" --pattern "overseer-server-*-x86_64-unknown-linux-gnu.*" --dir .
+          gh release download "$tag" --repo "$repo" --archive tar.gz --output source.tar.gz
+          tar -xzf overseer-server-*.tar.gz -C .
+          tar -xzf source.tar.gz -C source --strip-components=1
+          mv source/library library
+          chmod +x overseer-server
+          echo "AGENTLOOP_OVERSEER_SERVER=$PWD/overseer-server" >> "$GITHUB_ENV"
+
+      - name: Fetch Godot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ matrix.godot }}
+        run: |
+          repo=godotengine/godot
+          tag="$WANTED"
+          if [ "$tag" = newest ]; then
+            tag="$(gh release view --repo "$repo" --json tagName --jq .tagName)"
+          fi
+          mkdir -p "$RUNNER_TEMP/godot"
+          cd "$RUNNER_TEMP/godot"
+          gh release download "$tag" --repo "$repo" --pattern "Godot_v${tag}_linux.x86_64.zip" --dir .
+          unzip -q "Godot_v${tag}_linux.x86_64.zip"
+          "./Godot_v${tag}_linux.x86_64" --version
+          echo "AGENTLOOP_GODOT=$PWD/Godot_v${tag}_linux.x86_64" >> "$GITHUB_ENV"
+
+      # -rs says why a test was skipped, which none should be here.
+      - name: Run the plugin's tests
+        run: python -m pytest -q -rsfE -o faulthandler_timeout=120 tests/test_godot_feedback.py

@@ -1,0 +1,27 @@
+extends RefCounted
+## One part of a report. feedback.gd holds an ordered list of these, and each gives a section of the text and any
+## files. To add a part, extend this and hand it to feedback.gd's add_contributor().
+
+
+## The hotkey was pressed: take from the game what must be of this moment. The overlay is not there yet, and the
+## game is not paused yet. Forget whatever an earlier report held.
+func capture(_feedback: Node) -> void:
+	pass
+
+
+## A control for the overlay's side column, or null. It is freed with the overlay.
+func controls(_overlay: Window) -> Control:
+	return null
+
+
+## Whether it says enough for a report without typed words, as a recording does.
+func has_words() -> bool:
+	return false
+
+
+## Its section, when the report is sent - and again if that failed and is tried again. It may await.
+## `text` is markdown, where {{name}} stands for the path that the tracker keeps the file of that name at. Each of
+## `files` is {"name", "data": PackedByteArray} for a plain file beside the tracker, and has "mime" too for a picture
+## (image/...) or a sound (audio/...), which a comment can show.
+func collect() -> Dictionary:
+	return {"text": "", "files": []}
