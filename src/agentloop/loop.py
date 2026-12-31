@@ -346,6 +346,12 @@ def _free(item: dict | None) -> bool:
             and not any(f in ("manual", "asked") for f in _flags(item)))
 
 
+def _split(item: dict | None) -> bool:
+    """Whether an item as `show --json` gives it is left waiting on open parts of its own."""
+    waiting = (item or {}).get("waiting") or []
+    return any(r.get("relation") == "part" and r.get("handle") in waiting for r in (item or {}).get("related") or [])
+
+
 def _slashes(path) -> str:
     return str(path).replace("\\", "/")
 
@@ -1463,18 +1469,20 @@ class Run:
             picked += commits.repo_status(self.repos)
         close = self.close_prompt(h)
         ask = "if something needs a decision, ask with tracker.py ask, which moves it to planning and flags it asked"
+        split = ("If it is complex and has parts that can each be done on their own, split it boldly, as AUTOTASK.md says under Splitting an item: "
+                 "file each part with its complexity and its plan, and leave building them to other sessions. ")
         if kind == "triage":
             # A complexity the item came with is kept (item cmap): tracker.py refuses another.
             set_already = item.get("complexity") not in (None, "", "unassigned")
             rated = (f" - its complexity, {item['complexity']}, was set already and stays -" if set_already
                      else " with its complexity,")
             return (picked + f"Triage it: investigate, then move it to ready{rated} and its points as your plan puts them - or, {ask} - or,if it has to wait for another item first, add that to its after list and leave it where it is. "
-                    "Do not start building it: the loop decides who builds it, and may ask you to go on in this same conversation. " + close)
+                    + split + "Do not start building it: the loop decides who builds it, and may ask you to go on in this same conversation. " + close)
         if kind == "build":
-            return picked + f"Build it as its plan says, check it, and move it to testing - or, {ask}. " + close
+            return picked + f"Build it as its plan says, check it, and move it to testing - or, {ask}. " + split + close
         if kind == "continue":
             handed = self.handed_paragraph(h) + " " if self.handed is not None else ""
-            return f"Your triage of {h} has been committed. {handed}Now build it as your plan says, check it, and move it to testing - or, {ask}. " + close
+            return f"Your triage of {h} has been committed. {handed}Now build it as your plan says, check it, and move it to testing - or, {ask}. " + split + close
         if kind == "discuss":
             return (picked + f"It is flagged discuss: only your thoughts are wanted. Investigate, then give your analysis and a recommendation with tracker.py ask, which moves it to planning and flags it asked. "
                     "Do not move it to ready, and build nothing. " + close)
@@ -1682,7 +1690,8 @@ class Run:
         """Whether a model has had a go at building an item, in this run or an earlier one
         (`Test-Tried`). The item's work records on the server are read first, so that a build on
         another PC counts too - the script reads only attempts.jsonl, which is one PC's - and
-        attempts.jsonl after them, for the sessions that left no record."""
+        attempts.jsonl after them, for the sessions that left no record. A session that split the
+        item into parts instead is recorded as `split`, and is no go at building it."""
         shown = self.read_tracker("show", handle, "--json")
         work = shown.get("work") if isinstance(shown, dict) else None
         for record in work if isinstance(work, list) else []:
@@ -2177,7 +2186,10 @@ class Run:
         message = message.replace('"', "'") + f" [{route_name(route)}]"
         # The item it would go on to, given what it has read: taken up by the loop if it can be.
         self.suggested = lines.next
-        self.add_work_record(before, item, kind, route, now)
+        # An item with open parts is not offered, so any it has now this session filed: it split the
+        # item, and what is left to build is still to have its first go (`tried`).
+        recorded = "split" if kind == "build" and _split(now) else kind
+        self.add_work_record(before, item, recorded, route, now)
         done = self.commit(before, message, item, route, session_id)
         if done.ok:
             if self._s("push"):
@@ -2195,7 +2207,7 @@ class Run:
             self.last_shown = now
         self.keep_left(item, done)
         self.commits = done.commits
-        self.add_attempt(item, kind, route, session_id, outcome, now)
+        self.add_attempt(item, recorded, route, session_id, outcome, now)
         self.note_outcome(item, route, now)
         if not done.ok:
             if self.killed:

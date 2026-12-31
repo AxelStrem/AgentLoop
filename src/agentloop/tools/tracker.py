@@ -60,6 +60,8 @@
     python tracker.py after <handle> <h> ...   add items it waits on
     python tracker.py file <handle> <title> [--labels a,b] [--points N] [--parent h]
                                          [--after a,b] [--note text]   a new item, at filed
+                           [--complexity c]    ... at ready, that hard to build, the note its
+                                               plan: it is built with no triage before it
                            [--ask question]    ... at planning, flagged asked, the question asked
                            [--review]          ... flagged review, the note saying what a person
                                                is to check at testing
@@ -2467,6 +2469,22 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
     question = text_of(args.ask) if args.ask is not None else None
     if args.ask is not None and not question:
         sys.exit('--ask with no question: never a flag without its question')
+    # Filed with its level, an item is ready: whoever splits an item has planned its parts, and a
+    # triage of each would only read the plan again (item split-parts).
+    complexity = getattr(args, 'complexity', None)
+    if complexity is not None:
+        levels = [c for c in t.complexities() if c != UNASSIGNED]
+        if complexity not in levels:
+            sys.exit(f'no complexity {complexity} to file an item with; the scale is {", ".join(levels)} - '
+                     f'without --complexity it is filed to be planned')
+        if into:
+            sys.exit('--complexity files an item ready to build, and another project\'s is planned there: '
+                     'file it without')
+        if question:
+            sys.exit('--complexity files an item ready to build, and --ask one that waits for an answer: '
+                     'give one of them')
+        if not args.note or not text_of(args.note):
+            sys.exit('--complexity with no --note: the note is the plan the item is built from')
     if getattr(args, 'review', False):
         review_allowed(t, args, args.handle)
     # The `for` column: an account the server keeps, as the page's picker offers them, so a slip
@@ -2502,6 +2520,8 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
     if flags:
         fields['flags'] = quoted(', '.join(flags))
     fields['points'] = str(int(args.points))
+    if complexity:
+        fields['complexity'] = quoted(complexity)
     t.append_entry('Items', fields)
     note_ = text_of(args.note) if args.note else ''
     if origin:
@@ -2509,10 +2529,13 @@ def file_in(t, args, origin=None, into=False, owner=None, auto=None):
     said = [add_comment(t, args.handle, note_, literal=True)] if note_ else []
     if question:
         said.append(add_comment(t, args.handle, question, literal=True))
+    if complexity:
+        # Only once its plan is written: another loop may take it the moment it is ready.
+        t.set_field(args.handle, 'stage', quoted('ready'))
     where = f' in {t.project}' if into else ''
     print(f'filed {args.handle}{where}' + (f' for {assignee}' if assignee else '')
           + (f', flagged {", ".join(flags)}' if flags else '')
-          + (' at planning' if question else '') + ''.join(f'; {s}' for s in said))
+          + (' at planning' if question else f' at ready, {complexity}' if complexity else '') + ''.join(f'; {s}' for s in said))
 
 
 def topic(t, args):
@@ -2959,6 +2982,7 @@ def main():
     p = command('file'); p.add_argument('handle'); p.add_argument('title')
     p.add_argument('--labels'); p.add_argument('--milestones'); p.add_argument('--points', default=1); p.add_argument('--parent')
     p.add_argument('--after'); p.add_argument('--note'); p.add_argument('--ask'); p.add_argument('--into')
+    p.add_argument('--complexity', help='how hard it is to build: filed at ready with it, the --note its plan, and built with no triage')
     p.add_argument('--for', dest='for_', metavar='USERNAME', help='the account the item is for, its assignee - only when told to')
     p.add_argument('--review', action='store_true',
                    help='flag it review: a person checks it at testing before it closes - with a --note saying what')

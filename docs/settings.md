@@ -855,6 +855,11 @@ effort for such a build. An item at `ready` that a session asks to go on to is t
 Current Claude models keep their cache when the effort changes; older ones (before Opus 5.5, Sonnet
 5.5, Haiku 5.5 and Fable 5.1) read the conversation again at its full price.
 
+A model that has had its go at building an item, and left it to be built, is followed by the
+`escalation` route. A build that splits its item into parts instead is recorded as a session of kind
+`split`, which is no such go (item split-parts): once the parts are done, the item is built on its own
+route.
+
 A run has no limit on how many items it works, and items flagged `asked` never stop it, however
 many there are (item no-limits): it goes on until nothing on its tracker can be worked, or a stop,
 a kill, a failed session or an item left at the same stage `repeatUpTo` times ends it; a worker's

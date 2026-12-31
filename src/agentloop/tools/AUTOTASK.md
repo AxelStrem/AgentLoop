@@ -117,14 +117,6 @@ through `tracker.py attach`.
 - **finished, cancelled** - Only a person finishes, cancels or drops an item. Never pick
   `finished` or `cancelled`, never remove an item from the list, never touch History.
 
-An item you leave with open parts - after splitting it into sub-items filed with `--parent`, say -
-goes one of two ways:
-- to `parts`, when nothing is left to do on the item itself: it goes to `testing` once its parts
-  are done, and no agent works it again. Give it no complexity.
-- to `planning` or `ready`, when something is still to do on it once its parts are done - putting
-  them together, say: it waits on them, and is offered again once the last of them closes. The
-  move's comment says what is left on it.
-
 Whenever something needs a person's decision - at any of the stages you work, a build included -
 ask: `tracker.py ask <handle> <question>` adds the question as a comment, moves the item to
 `planning` and flags it `asked`, in one step. The item waits there until the person answers: with a
@@ -192,7 +184,8 @@ Rate what building it will take, not how short the plan reads: a plan that says 
 too low sends the item to a smaller model. The brief gives items already built, for scale.
 
 It stays `unassigned` until then; `tracker.py move --complexity` sets it, and refuses a move to
-`ready` without one.
+`ready` without one. `tracker.py file --complexity` files a new item with it, at `ready`, when its
+`--note` is a plan that leaves nothing to decide.
 
 An item that comes to you with a complexity already - the owner's, filed with it, or an earlier
 plan's - keeps it: move it to `ready` without `--complexity`, which `tracker.py` refuses to
@@ -203,6 +196,32 @@ much work it is, and are only a guess when it is filed, before anyone has looked
 you move an item to `ready`, estimate them again from your plan and give them with the move,
 `--points <n>`. They are what the item is worth in the task history once it is finished, so say in
 the comment why they changed.
+
+## Splitting an item
+
+When an item is complex and has parts that can each be done and checked entirely on their own,
+split it, boldly: at a triage, or in a build that turns out larger than its plan. It is worth it
+above all when there are several such parts, or when they are simpler than the whole: each is then
+built by a model of its own level, and other loops can work them at the same time. Do not split what
+one session does as easily, or parts that only make sense together.
+
+1. **File each part** with its level, its points and its plan:
+   `tracker.py file <handle> <title> --parent <your item> --complexity <level> --points <n> --note @<path>`.
+   It goes straight to `ready` and is built with no triage, by a session that has read nothing of
+   what you have: the plan says what to change, where, what was decided, and how to check it. A part
+   that comes after another has `--after <its handle>`. Leave `--complexity` out only for a part
+   that still needs planning: it is filed at `filed`, and triaged.
+2. **Move your own item**, with a comment naming the parts:
+   - to `parts`, when nothing is left to do on the item itself: it goes to `testing` once its parts
+     are done, and no agent works it again. Give it no complexity.
+   - to `ready`, when something is still to do on it once its parts are done - putting them
+     together, say - with the complexity of what is left; or to `planning`, when that is still to be
+     worked out. It waits on its parts, and is offered again once the last of them closes. The
+     comment says what is left on it.
+3. **End the session.** Build none of the parts yourself.
+
+File the parts last, when anything you changed yourself is finished: another loop may take a part
+the moment it is filed, before the loop has committed your changes.
 
 ## Execution constraints
 
@@ -215,7 +234,8 @@ the comment why they changed.
    (an entry of Items) - its own project's, or another's named `<project>:<handle>`. A handle found only in History, or nowhere, does not hold it back.
    An item also waits, without naming them, while any of its parts - the items whose `parent` it
    is - is open. So never add a part to its parent's `after` list, nor a parent to its part's -
-   `tracker.py` refuses both: filing parts with `--parent` is all a split needs.
+   `tracker.py` refuses both: filing parts with `--parent` is all a split needs (see "Splitting an
+   item").
 
 ## Other projects
 
