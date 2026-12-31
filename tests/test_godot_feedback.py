@@ -228,8 +228,9 @@ def test_a_voice_message_with_ffmpeg_is_opus_in_webm(served, game, tmp_path):
     assert result["note"].startswith("WEBM, ")
     path, raw = _spoken(served)
     assert path.endswith(".webm") and raw[:4] == b"\x1aE\xdf\xa3" and b"OpusHead" in raw
-    # 32 kbit/s, and what a file has around it.
-    assert len(raw) < 6000 * result["length"]
+    # 32 kbit/s is what Opus aims at, not a cap: on a pure tone, as this is, it spends up to about 7000 bytes a second.
+    # At the rate it takes when given none, the file would be over this.
+    assert len(raw) < 7500 * result["length"]
     said = subprocess.run([ffmpeg, "-hide_banner", "-i", str(served.root / "agent" / path)],
                           capture_output=True, text=True, stdin=subprocess.DEVNULL).stderr
     assert re.search(r"Audio: opus.*mono", said), said
