@@ -121,6 +121,11 @@ that command to whoever works on it; the plugin itself never runs it.
 - The scene, the commit the game was started from and whether files had changed since, the engine,
   the system, the graphics card and the window's size.
 
+The row **Attach**, above Send, has a checkbox for the screenshot, the drawing, the engine log, the scene tree
+and the game's own state, where the game gives one. What you untick is not sent. The choices are kept as you
+make them, for every project on your machine. The moment is still taken whole at the hotkey, so that you can
+change your mind in the overlay: unticking the scene tree does not make the overlay open sooner.
+
 The commit is read with `git` as the game starts. A script that starts the game can give it instead,
 in the environment variable `GAME_REVISION`: `<commit>`, or `<commit> + local changes`.
 
@@ -146,6 +151,9 @@ whose comments say what each function is for, and give it to the autoload:
 ```gdscript
 AgentLoopFeedback.add_contributor(preload("res://my_part.gd").new())
 ```
+
+To let it be unticked under Attach, return a key and a label from its `choices()`, and leave it out of
+`collect()` when the autoload's `settings.attaches(key)` is false.
 
 ## Its tests
 

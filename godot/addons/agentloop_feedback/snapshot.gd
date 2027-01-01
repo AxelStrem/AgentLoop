@@ -25,6 +25,7 @@ var written: int = 0
 var left_out: int = 0
 
 var _errors: Errors
+var _settings: Settings
 ## The engine's own value of each property, by class.
 var _defaults: Dictionary[String, Dictionary] = {}
 
@@ -34,15 +35,25 @@ func _init(errors: Errors) -> void:
 
 
 func capture(feedback: Node) -> void:
+	_settings = feedback.get("settings")
 	# The state first: reading the tree runs the getters of the game's variables, which may change something.
 	_take_state(feedback.get_tree().current_scene)
 	_take_tree(feedback)
 
 
+func choices() -> Dictionary[String, String]:
+	var all: Dictionary[String, String] = {"tree": "Scene tree"}
+	# Most games give none, and a box for it would only puzzle.
+	if state != "" or trouble != "":
+		all["state"] = "Game state"
+	return all
+
+
 func collect() -> Dictionary:
 	var texts: Array[String] = []
 	var files: Array[Dictionary] = []
-	if state != "":
+	var with_state: bool = _settings.attaches("state")
+	if with_state and state != "":
 		var zipped: PackedByteArray = state.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)
 		if zipped.size() > LARGEST_FILE:
 			texts.append("The game's own state is too large to send: %s zipped." % String.humanize_size(zipped.size()))
@@ -52,9 +63,9 @@ func collect() -> Dictionary:
 			var command: String = Settings.of_project(Settings.RESTORE)
 			if command != "":
 				texts.append("This opens it again, with the fetched file for the state:\n\n```\n%s\n```" % command)
-	if trouble != "":
+	if with_state and trouble != "":
 		texts.append(trouble)
-	if tree != "":
+	if _settings.attaches("tree") and tree != "":
 		files.append({"name": "tree.json.gz", "data": tree.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)})
 		texts.append("The scene tree at that moment, %d nodes with their variables, one a line%s: `tracker.py fetch {{tree.json.gz}}`" % [
 			written, " (%d more were cut)" % left_out if left_out > 0 else ""])

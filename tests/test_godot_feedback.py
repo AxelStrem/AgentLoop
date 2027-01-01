@@ -245,6 +245,47 @@ def test_a_state_that_fails_is_said_and_the_report_goes(served, game, function, 
     assert json.loads(_fetched(served, text, "tree.json.gz"))["nodes"]
 
 
+def test_what_is_unticked_is_not_attached_and_stays_unticked(served, game):
+    _setting(game, 'state_function="res://moment.gd:state_of"', 'restore_command="tools/replay.sh <state>"')
+
+    def sent(*ticks):
+        """The boxes as the overlay opened, and the request."""
+        before = {r["added"] for r in _filed(served)}
+        run = game.run("attach", *_server(served), *ticks)
+        assert "SCRIPT ERROR" not in run.said and run.result["said"] == "", run.said
+        [request] = [r for r in _filed(served) if r["added"] not in before]
+        return run.result["boxes"], request["text"]
+
+    def has(text):
+        return {"screenshot": "![the game](" in text, "drawing": "what I drew on it](" in text,
+                "log": "The lamp is broken" in text and "log.txt.gz" in text,
+                "tree": "tree.json.gz" in text, "state": "state.json.gz" in text and "tools/replay.sh" in text}
+
+    every = dict.fromkeys(("screenshot", "drawing", "log", "tree", "state"), True)
+    # Each run is the game started anew. The first choice is made before there is a settings file, and setting the
+    # server afterwards keeps it.
+    boxes, text = sent("screenshot=off", "state=off")
+    left = {**every, "screenshot": False, "state": False}
+    assert boxes == every and has(text) == left
+    assert text.count("](images/proj/") == 1 and "Without the drawing" not in text and "replay" not in text
+
+    boxes, text = sent("screenshot=on", "drawing=off", "log=off", "tree=off")
+    assert boxes == left and has(text) == {**dict.fromkeys(every, False), "screenshot": True}
+    assert text.count("](images/proj/") == 1
+
+    boxes, text = sent("screenshot=off")
+    assert boxes == {**dict.fromkeys(every, False), "screenshot": True}
+    assert text.startswith("Only this\n\nSent from inside the game:")
+
+
+def test_the_trouble_of_a_state_goes_with_its_box(served, game):
+    _setting(game, 'state_function="res://moment.gd:no_such_function"')
+    run = game.run("attach", *_server(served), "state=off")
+    assert run.result["boxes"]["state"] and run.result["said"] == "", run.said
+    [request] = _filed(served)
+    assert "own state" not in request["text"] and "tree.json.gz" in request["text"]
+
+
 def test_a_dump_that_grows_too_long_is_cut_and_says_so(game):
     result = _clean(game.run("crowd"))
     assert result["written"] == result["said"] and result["cut"] > 0 and result["last"]

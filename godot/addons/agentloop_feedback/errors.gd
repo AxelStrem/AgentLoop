@@ -3,6 +3,7 @@ extends "contributor.gd"
 ## remembered of them, with stack traces and what the game printed, in a file.
 
 const ErrorLog = preload("error_log.gd")
+const Settings = preload("settings.gd")
 ## In the text.
 const SHOWN: int = 5
 
@@ -12,6 +13,7 @@ var error_log: ErrorLog
 var _taken: Dictionary = {"errors": [], "printed": []}
 ## Milliseconds since the game started, as the log's own times are.
 var _at: int = 0
+var _settings: Settings
 
 
 func start() -> void:
@@ -25,15 +27,20 @@ func finish() -> void:
 		error_log = null
 
 
-func capture(_feedback: Node) -> void:
+func capture(feedback: Node) -> void:
+	_settings = feedback.get("settings")
 	_at = Time.get_ticks_msec()
 	if error_log != null:
 		_taken = error_log.taken()
 
 
+func choices() -> Dictionary[String, String]:
+	return {"log": "Engine log"}
+
+
 func collect() -> Dictionary:
 	var entries: Array = _taken["errors"]
-	if entries.is_empty() and _taken["printed"].is_empty():
+	if not _settings.attaches("log") or (entries.is_empty() and _taken["printed"].is_empty()):
 		return {"text": "", "files": []}
 	var errors: Array = entries.filter(func(each: Dictionary) -> bool: return each["kind"] != "WARNING")
 	errors.reverse()

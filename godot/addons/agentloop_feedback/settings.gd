@@ -20,6 +20,8 @@ var server: String = ""
 var key_file: String = ""
 ## Where ffmpeg is, or "" to look for it.
 var ffmpeg: String = ""
+## What a report attaches, by contributor.gd's keys, as the person last ticked it. What is not here is attached.
+var attached: Dictionary[String, bool] = {}
 
 
 ## In the editor: shows the project's settings, with their defaults.
@@ -48,6 +50,9 @@ func read() -> void:
 		server = str(file.get_value("server", "url", ""))
 		key_file = str(file.get_value("server", "key_file", ""))
 		ffmpeg = str(file.get_value("voice", "ffmpeg", ""))
+		if file.has_section("attach"):
+			for key: String in file.get_section_keys("attach"):
+				attached[key] = bool(file.get_value("attach", key))
 
 
 ## Keeps them for every project on this machine. Returns what is wrong with them, or "" once they are kept.
@@ -74,6 +79,20 @@ func keep(new_server: String, new_key_file: String, new_ffmpeg: String = ffmpeg)
 	key_file = new_key_file
 	ffmpeg = new_ffmpeg
 	return ""
+
+
+func attaches(key: String) -> bool:
+	return attached.get(key, true)
+
+
+## Kept at once, so that it holds for the next report even if this one is cancelled. Returns what went wrong, or "".
+func attach(key: String, on: bool) -> String:
+	attached[key] = on
+	var file: ConfigFile = ConfigFile.new()
+	file.load(path())
+	file.set_value("attach", key, on)
+	DirAccess.make_dir_recursive_absolute(path().get_base_dir())
+	return "" if file.save(path()) == OK else "This choice could not be saved, and holds until the game ends."
 
 
 func complete() -> bool:

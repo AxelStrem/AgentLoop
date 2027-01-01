@@ -17,6 +17,8 @@ var key_file_field: LineEdit = LineEdit.new()
 var ffmpeg_field: LineEdit = LineEdit.new()
 var settings_box: VBoxContainer = VBoxContainer.new()
 var tools: Dictionary[String, Button] = {}
+## What the report attaches, by contributor.gd's keys.
+var boxes: Dictionary[String, CheckBox] = {}
 
 var _feedback: Node
 var _sending: bool = false
@@ -146,6 +148,8 @@ func _set_sending(on: bool) -> void:
 	cancel_button.disabled = on
 	words.editable = not on
 	canvas.enabled = not on
+	for key: String in boxes:
+		boxes[key].disabled = on
 
 
 func _build() -> void:
@@ -200,6 +204,7 @@ func _build() -> void:
 	_build_settings()
 	parts.add_child(settings_box)
 
+	side_column.add_child(_attached())
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	side_column.add_child(status)
 	var buttons: HBoxContainer = HBoxContainer.new()
@@ -216,6 +221,31 @@ func _build() -> void:
 	send_button.tooltip_text = "Ctrl+Enter"
 	send_button.pressed.connect(submit)
 	buttons.add_child(send_button)
+
+
+## A checkbox for each thing that a report attaches by itself.
+func _attached() -> HFlowContainer:
+	var row: HFlowContainer = HFlowContainer.new()
+	var label: Label = Label.new()
+	label.text = "Attach:"
+	row.add_child(label)
+	for contributor: Contributor in _feedback.contributors:
+		var choices: Dictionary[String, String] = contributor.choices()
+		for key: String in choices:
+			var box: CheckBox = CheckBox.new()
+			box.text = choices[key]
+			box.button_pressed = _feedback.settings.attaches(key)
+			box.toggled.connect(_on_attached.bind(key))
+			boxes[key] = box
+			row.add_child(box)
+	row.visible = not boxes.is_empty()
+	return row
+
+
+func _on_attached(on: bool, key: String) -> void:
+	var error: String = _feedback.settings.attach(key, on)
+	if error != "":
+		say(error)
 
 
 func _toolbar() -> HBoxContainer:

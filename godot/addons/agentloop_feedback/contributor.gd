@@ -14,6 +14,12 @@ func controls(_overlay: Window) -> Control:
 	return null
 
 
+## What of it the person may leave out, each with a checkbox in the overlay: a key of its own among all parts, and its
+## label. The choice is kept between reports. collect() asks the settings' attaches(key) and leaves out what is off.
+func choices() -> Dictionary[String, String]:
+	return {}
+
+
 ## Whether it says enough for a report without typed words, as a recording does.
 func has_words() -> bool:
 	return false

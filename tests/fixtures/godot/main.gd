@@ -563,6 +563,26 @@ func snapshot(args: PackedStringArray) -> Dictionary:
 	return {"said": await submitted(), "open": feedback.overlay != null}
 
 
+## Ticks and unticks what is attached (`drawing=off`), before the server is set, draws, and sends. Returns the boxes as
+## they were when the overlay opened.
+func attach(args: PackedStringArray) -> Dictionary:
+	push_error("The lamp is broken")
+	await get_tree().process_frame
+	await open()
+	var overlay: Window = feedback.overlay
+	var found: Dictionary = {"boxes": {}}
+	for key: String in overlay.boxes:
+		found["boxes"][key] = overlay.boxes[key].button_pressed
+	for arg: String in args.slice(2):
+		overlay.boxes[arg.get_slice("=", 0)].button_pressed = arg.get_slice("=", 1) == "on"
+	await drag(Vector2(0.2, 0.2), Vector2(0.4, 0.5))
+	overlay.words.text = "Only this"
+	overlay.server_field.text = args[0]
+	overlay.key_file_field.text = args[1]
+	found["said"] = await submitted()
+	return found
+
+
 ## More nodes than the dump holds: how long it takes and what it keeps.
 func crowd(_args: PackedStringArray) -> Dictionary:
 	var branch: Node = Node.new()

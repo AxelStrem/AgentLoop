@@ -2,6 +2,7 @@ extends "contributor.gd"
 ## The game's picture as the hotkey was pressed, and the same with what was drawn on it.
 
 const Background = preload("background.gd")
+const Settings = preload("settings.gd")
 const QUALITY: float = 0.9
 
 ## The clean picture, or null where the game draws none, as under --headless.
@@ -9,10 +10,19 @@ var picture: Image
 ## Lines drawn over it, each a PackedVector2Array in the picture's own pixels.
 var lines: Array[PackedVector2Array] = []
 
+var _settings: Settings
+
 
 func capture(feedback: Node) -> void:
+	_settings = feedback.get("settings")
 	lines.clear()
 	picture = feedback.call("take_picture")
+
+
+func choices() -> Dictionary[String, String]:
+	if picture == null:
+		return {}
+	return {"screenshot": "Screenshot", "drawing": "Drawing"}
 
 
 func has_work() -> bool:
@@ -27,21 +37,34 @@ func line_width() -> float:
 func collect() -> Dictionary:
 	if picture == null:
 		return {"text": "There is no picture: the game drew none.", "files": []}
+	var clean: bool = _settings.attaches("screenshot")
+	var marked: bool = _settings.attaches("drawing") and not lines.is_empty()
+	if not clean and not marked:
+		return {"text": "", "files": []}
 	# Encoding takes a fifth of a second. The thread has copies, as the overlay goes on drawing.
-	var webp: Array = await Background.run(encoded.bind(picture.duplicate(), lines.duplicate(), line_width()))
-	var files: Array = [{"name": "screenshot.webp", "mime": "image/webp", "data": webp[0]}]
-	var text: String = "![the game]({{screenshot.webp}})"
-	if webp.size() > 1:
-		files.push_front({"name": "marked.webp", "mime": "image/webp", "data": webp[1]})
-		text = "![the game, with what I drew on it]({{marked.webp}})\n\nWithout the drawing:\n\n" + text
-	return {"text": text, "files": files}
+	var webp: Dictionary = await Background.run(
+			encoded.bind(picture.duplicate(), lines.duplicate(), line_width(), clean, marked))
+	var texts: Array[String] = []
+	var files: Array = []
+	if marked:
+		files.append({"name": "marked.webp", "mime": "image/webp", "data": webp["marked"]})
+		texts.append("![the game, with what I drew on it]({{marked.webp}})")
+	if clean:
+		files.append({"name": "screenshot.webp", "mime": "image/webp", "data": webp["clean"]})
+		if marked:
+			texts.append("Without the drawing:")
+		texts.append("![the game]({{screenshot.webp}})")
+	return {"text": "\n\n".join(texts), "files": files}
 
 
-static func encoded(clean: Image, drawn: Array[PackedVector2Array], width: float) -> Array:
-	var all: Array = [clean.save_webp_to_buffer(true, QUALITY)]
-	if not drawn.is_empty():
-		mark(clean, drawn, width)
-		all.append(clean.save_webp_to_buffer(true, QUALITY))
+## The pictures that are asked for, as "clean" and "marked". It draws on the image it is given.
+static func encoded(image: Image, drawn: Array[PackedVector2Array], width: float, clean: bool, marked: bool) -> Dictionary:
+	var all: Dictionary = {}
+	if clean:
+		all["clean"] = image.save_webp_to_buffer(true, QUALITY)
+	if marked:
+		mark(image, drawn, width)
+		all["marked"] = image.save_webp_to_buffer(true, QUALITY)
 	return all
 
 
