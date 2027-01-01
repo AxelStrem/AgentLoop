@@ -1081,9 +1081,10 @@ mutex while it waits, as a running loop does. An item that comes up begins a new
 repeats counted afresh. A stop or a kill ends the wait at once, and so does turning the setting off,
 which a running loop reads from this file; everything else that ends a loop still ends it.
 
-**Rules** (item tracker-rules). A project's Rules tab holds rules, each an item to be made again and
+**Rules** (items tracker-rules, flagged-workflow-rules). A project's Rules tab holds rules, each an item to be made again and
 again: a rule is spawned by its button in the page, or, with its "every" above 0, by a loop once its
-next date has passed. A loop looks for due rules each time it looks for an item to take - between
+next date has passed, or by a loop once it is marked as needed and no item is being worked. A loop
+looks for such rules each time it looks for an item to take - between
 items, and while idle every `autoStartMinutes` and as the tracker changes - and spawns them before it
 picks, which costs no session. So:
 
@@ -1091,6 +1092,15 @@ picks, which costs no session. So:
   with `assignedOnly` and one with `transcribeOnly` too. A loop in a session, or waiting out a usage
   limit, does it when it next looks.
 - Of two loops looking at once, one spawns the rule: the server refuses the other.
+- A rule is marked as needed by the bell on its row, or by an agent with `tracker.py require <rule>
+  --note <why>`. However many ask, it is spawned once, its item carrying every note, and the mark
+  comes off. Say in the project's description when each rule is to be required, such as "the full
+  test suite is run through the rule `full-tests`: require it when a change needs it", and write what
+  the run is to do as the rule's first comment: a rule without one cannot be required by an agent.
+- A needed rule waits until no loop, on any machine, is working an item of the tracker. An item whose
+  loop was stopped or cut off does not hold it back. Loops do not stop taking items to make room, so
+  with several busy loops it may wait until the queue is nearly empty. A rule due by its date does
+  not wait, and its spawn answers the mark too.
 - A rule missed while no loop ran is spawned once, not once for each interval missed, and the next
   interval counts from then.
 - It is spawned whether or not the item it made last is still open.

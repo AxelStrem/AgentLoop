@@ -74,6 +74,11 @@
                                                a new topic on the Discussion tab, for something to
                                                talk over that is neither an item nor a feature; the
                                                note, if any, its first comment
+    python tracker.py rule [<rule>]            the project's rules, a line each - or one in full,
+                                               its conversation too
+    python tracker.py require <rule> --note text
+                                               mark a rule as needed, the note saying why: a loop
+                                               files one item from it once no item is being worked
     python tracker.py work <handle> --kind k --model m [--moved 'a > b'] [--points n] [--cost $]
                          [--read k] [--written k] [--output k] [--turns n] [--minutes m] [--lines n]
                                                the loop's record of a session on an item
@@ -119,8 +124,8 @@
     python tracker.py inbox-claim <added>      the request of <added> marked as this loop's while
                                                it files it, as claim marks an item; as JSON
     python tracker.py inbox-release <added>    a request claimed let go of again
-    python tracker.py spawn <rule>             a rule that is due spawned into the open items, as
-                                               JSON
+    python tracker.py spawn <rule>             a rule that is due or needed spawned into the open
+                                               items, as JSON
 
 A sound in a comment marked for transcription - ![transcribe](sounds/<doc>/<time>.webm), the
 page's box ticked on its player, as it is on a recording made there - holds its item back until
@@ -180,7 +185,11 @@ again. The template spawns it - copies it with its comments into Items, and leav
 comment on it. One with `every` above 0 is due once its `next_at` has passed: next names those in
 `rules`, and a loop spawns each with spawn, which presses the template's hidden button for it. That
 button refuses a rule not due and sets the next time in the same write, so two loops pressing at
-once spawn one item. A rule is no item: no stage or flag of one is read, and nothing waits on it.
+once spawn one item. A rule can also be needed (item flagged-workflow-rules): its `wanted`, which
+require sets for an agent and a button on its row for a person, and which the template clears as it
+spawns the rule. next names such a rule only while no item is worked by a running loop - a halted one
+does not count - so that several who need the same run, a full test suite say, get one, made after
+all their work. Each says why in a comment on the rule, which goes to the item. A rule is no item: no stage or flag of one is read, and nothing waits on it.
 Its handle is from the same pool as the items' and topics', so none of those may be given it.
 
 A comment names an item as <#handle>, which the page draws as the item's chip; show adds the
@@ -510,7 +519,8 @@ def written(node):
 # anything not named is text.
 TYPES = {'added': 'Timestamp', 'at': 'Timestamp', 'finished_at': 'Timestamp', 'touched_at': 'Timestamp',
          'points': 'Integer', 'read': 'Integer', 'written': 'Integer', 'output': 'Integer', 'turns': 'Integer',
-         'lines': 'Integer', 'cost': 'Float', 'minutes': 'Float', 'x': 'Float', 'y': 'Float', 'working': 'Boolean', 'pinned': 'Boolean'}
+         'lines': 'Integer', 'cost': 'Float', 'minutes': 'Float', 'x': 'Float', 'y': 'Float', 'working': 'Boolean', 'pinned': 'Boolean',
+         'wanted': 'Boolean'}
 # What a field is when it says nothing of its own - the template's - written to take a value out.
 DEFAULTS = {'stage': 'filed', 'complexity': UNASSIGNED, 'standing': 'proposed'}
 
@@ -1941,11 +1951,19 @@ def inbox_release(t, args):
 NOT_DUE = 'not due yet'
 
 
+def needed(rule):
+    """Whether a rule is marked as needed: the template's `wanted`, which a spawn leaves as false."""
+    return rule.get('wanted') == 'true'
+
+
 def rules_due(t):
-    """The handles of the rules to spawn now, by what the tracker's text says of their schedule: one
-    with no `every` written, or 0, is spawned by hand only, and one with no `next_at` that can be
-    read is due, as the template's default is long past. The template's button has the last word."""
+    """The handles of the rules to spawn now, by what the tracker's text says of them. By its
+    schedule, whatever is being worked: one with no `every` written, or 0, has none, and one with no
+    `next_at` that can be read is due, as the template's default is long past. Or as needed, once no
+    item is being worked: a halted one does not count, as no session runs on it and it can stay so
+    for days. The template's button has the last word."""
     moment = datetime.now(timezone.utc)
+    idle = not any(claimed(f) and not f.get('halted') for *_, f in t.items())
     due = []
     for *_, f in t.rules():
         try:
@@ -1955,16 +1973,17 @@ def rules_due(t):
         at = instant(f.get('next_at'))
         if at is not None and at.tzinfo is None:
             at = at.replace(tzinfo=timezone.utc)
-        if f.get('handle') and every > 0 and (at is None or at <= moment):
+        scheduled = every > 0 and (at is None or at <= moment)
+        if f.get('handle') and (scheduled or idle and needed(f)):
             due.append(f['handle'])
     return due
 
 
 def spawn(t, args):
-    """For a loop: a rule that is due spawned into the open items, as one line of JSON - spawned, with
+    """For a loop: a rule that is due or needed spawned into the open items, as one line of JSON - spawned, with
     the new item's handle, or refused, with the template's words. It is the template's hidden button
-    on the rule pressed, which checks that the rule is due, copies it and sets its next time in one
-    write: of two loops pressing at once, one is refused. The new item's handle is the template's to
+    on the rule pressed, which checks that the rule is to be spawned, copies it, sets its next time
+    and clears its mark in one write: of two loops pressing at once, one is refused. The new item's handle is the template's to
     choose, so it is found by reading the items again, and left out where it cannot be told from
     another filed at that moment."""
     found = next(((top, f) for top, _, f in t.rules() if f.get('handle') == args.rule), None)
@@ -1981,6 +2000,75 @@ def spawn(t, args):
     t.reload()
     new = [f for *_, f in t.items() if f.get('handle') not in before and f.get('title', '') == rule.get('title', '')]
     print(json.dumps({'rule': args.rule, 'spawned': True} | ({'handle': new[0]['handle']} if len(new) == 1 else {})))
+
+
+def rule_entry(t, handle):
+    """A rule by its handle, as (first line, last line, fields)."""
+    found = next((e for e in t.rules() if e[2].get('handle') == handle), None)
+    if found is None:
+        known = ', '.join(f.get('handle', '') for *_, f in t.rules())
+        sys.exit(f'no rule {handle} in {t.project}; ' + (f'the rules are {known}' if known else 'it has none'))
+    return found
+
+
+def rule_schedule(f):
+    """When a rule is spawned, in words."""
+    every = f.get('every') or '0'
+    timed = f'every {every} {f.get("unit") or "days"}, next {(f.get("next_at") or "at once")[:10]}' if every != '0' else 'no schedule'
+    return timed + (', needed: to be spawned once no item is being worked' if needed(f) else '')
+
+
+def rule(t, args):
+    """The project's rules, a line each, or one in full: what its items are made with, and its
+    conversation - the first comment what is to be done every time, the rest for its next item."""
+    if not args.rule:
+        rows = [f for *_, f in t.rules()]
+        width = max((len(f.get('handle', '')) for f in rows), default=0)
+        for f in rows:
+            print(f'{f.get("handle", ""):{width}}  {f.get("title", "")} ({rule_schedule(f)})')
+        if not rows:
+            print(f'{t.project} has no rules')
+        return
+    top, bottom, f = rule_entry(t, args.rule)
+    for name in ORDER:
+        if f.get(name):
+            print(f'{name:10} {f[name]}')
+    print(f'spawned    {rule_schedule(f)}')
+    said = t.nested(top, bottom, TALK)
+    print(f'\nconversation, oldest first: {len(said) or "nothing said yet"}')
+    for c in said:
+        print(f'\n--- {c.get("at", "")[:16].replace("T", " ")}  {c.get("author", "")}\n{with_titles(t, c.get("body", ""))}')
+
+
+def require(t, args):
+    """A rule marked as needed, with a comment saying why: a loop spawns it once no item is being
+    worked, one item however many asked, and the comment goes to that item. The mark is written
+    first, so that a template without it refuses before anything is said. In a session no loop can
+    spawn the rule between the two writes, as the session's own item is still being worked."""
+    top, bottom, f = rule_entry(t, args.rule)
+    why = text_of(args.note)
+    if not why:
+        sys.exit('say in the --note why the rule is needed: the session that does the work reads it')
+    if not t.nested(top, bottom, TALK):
+        sys.exit(f'the rule {args.rule} has no comment yet, and its first is what it says to do every time: '
+                 'the note would be taken for that. Its instructions are to be written first')
+    already = needed(f)
+    if not already:
+        try:
+            t.server.set(t.name, f'{t.address_at(top)}/wanted', typed('wanted', 'true'))
+        except SystemExit as e:
+            sys.exit(f'{args.rule} could not be marked as needed, and nothing was written: {e}\nA project '
+                     "template from before rules could be marked has no such field: the server's Overseer then needs updating")
+        t.reload()
+        top, bottom, _ = rule_entry(t, args.rule)
+    item = os.environ.get('OVERSEER_ITEM')
+    if item:
+        # The item is of the tracker the loop is on, which --doc may not name.
+        home = Path(DEFAULT).stem if DEFAULT else t.project
+        why = (f'<#{item}>' if home == t.project else f'{home}:{item}') + f': {why}'
+    said = add_comment(t, args.rule, why, literal=True, entry=(top, bottom))
+    print(f'{args.rule}: {"was marked as needed already" if already else "marked as needed"}; {said}. '
+          'A loop files one item from it once no item is being worked')
 
 
 def find_any(t, handle):
@@ -2000,6 +2088,8 @@ def find_any(t, handle):
         hits = [e for e in entries() if e[2].get('handle') == handle]
         if hits:
             return (kind, t, *hits[0], False)
+    if any(f.get('handle') == handle for *_, f in t.rules()):
+        sys.exit(f'{handle} is a rule: tracker.py rule {handle} shows it')
     sys.exit(f'no item, topic or feature {handle}'
              + (" - a feature's handle is in capitals" if handle.upper() in {f.get('handle') for *_, f in t.features()} else ''))
 
@@ -3100,6 +3190,9 @@ def main():
     p = command('inbox-claim'); p.add_argument('added')
     p = command('inbox-release'); p.add_argument('added')
     p = command('spawn'); p.add_argument('rule')
+    p = command('rule'); p.add_argument('rule', nargs='?')
+    p = command('require'); p.add_argument('rule')
+    p.add_argument('--note', required=True, help='why it is needed: kept on the rule, and given to the item made from it')
     command('projects')
     p = command('append'); p.add_argument('list'); p.add_argument('record')
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
@@ -3112,6 +3205,7 @@ def main():
            'check': check, 'attach': attach, 'fetch': fetch, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,
            'append': append, 'inbox': inbox, 'inbox-heard': inbox_heard, 'take': take, 'inbox-drop': inbox_drop,
            'inbox-claim': inbox_claim, 'inbox-release': inbox_release, 'spawn': spawn,
+           'rule': rule, 'require': require,
            'projects': lambda t, a: print('\n'.join(t.neighbours()))}[args.command]
     run(open_tracker(args.doc), args)
 

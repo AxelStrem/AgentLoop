@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,8 +20,8 @@ from test_transcribe_only import bare_run as transcribing_run
 
 PAST = "2026-01-02T00:00:00+00:00"
 
-# What a loop needs of the template's rule: the schedule in days alone, and the press that checks it,
-# copies the rule and sets its next time in one write. `broken` is a rule whose button refuses for
+# What a loop needs of the template's rule: the schedule in days alone, the mark that it is needed, and
+# the press that checks them, copies the rule, sets its next time and clears the mark in one write. `broken` is a rule whose button refuses for
 # another reason.
 RULE = '''        div RuleOfTests (layout="vertical") {
             timestamp added = "2026-01-01T00:00:00Z"
@@ -32,6 +33,7 @@ RULE = '''        div RuleOfTests (layout="vertical") {
             timestamp next_at = "2026-01-01T00:00:00Z"
             int spawned = 0
             bool broken = false
+            bool wanted = false
             div Talk {
                 list Comments (entry=<Comment>) { }
             }
@@ -41,7 +43,8 @@ RULE = '''        div RuleOfTests (layout="vertical") {
                     if (cond=$(../broken == true)) {
                         refuse = "this rule is broken"
                     }
-                    if (cond=$(../every <= 0 || now() < ../next_at)) {
+                    if (cond=$((../every <= 0 || now() < ../next_at)
+                               && (../wanted == false || /project/Items.filter(|x| x/working == true && x/halted == "").count() > 0))) {
                         refuse = "not due yet"
                     }
                     inc (path="../spawned") = 1
@@ -55,7 +58,12 @@ RULE = '''        div RuleOfTests (layout="vertical") {
                             remove (path="../Talk/Comments[-1]")
                         }
                     }
-                    set (path="../next_at") = $(date_add_days(now(), ../every))
+                    if (cond=$(../wanted == true)) {
+                        set (path="../wanted") = false
+                    }
+                    if (cond=$(../every > 0)) {
+                        set (path="../next_at") = $(date_add_days(now(), ../every))
+                    }
                 }
             }
         }
@@ -169,9 +177,128 @@ def test_no_item_or_topic_is_given_a_rules_handle(served):
     assert "weekly" in json.loads(tool(served, "inbox").stdout)["taken"]
 
 
-def _shipped_rules() -> bool:
+# Rules marked as needed (item flagged-workflow-rules)
+
+TESTS = rule("full-tests", comments=("Run every test",))
+
+
+def require(served, handle, note, **env):
+    return tool(SimpleNamespace(**{**vars(served), "env": {**served.env, **env}}), "require", handle, "--note", note)
+
+
+def working(served, *fields):
+    """alpha as a loop working it leaves it, with these fields besides, or free again without any."""
+    text = served.doc.read_text(encoding="utf-8")
+    text = "".join(line for line in text.splitlines(True) if not line.strip().startswith(("- working =", "- halted =")))
+    more = "".join(f"            - {f}\n" for f in fields)
+    named = '            - handle = "alpha"\n'
+    assert text.count(named) == 1
+    served.doc.write_text(text.replace(named, named + more), encoding="utf-8")
+    time.sleep(0.3)
+
+
+def test_a_needed_rule_waits_until_nothing_is_worked_and_carries_every_note(served, tmp_path):
+    with_rules(served, TESTS, WEEKLY.replace(PAST, "2099-01-01T00:00:00+00:00"))
+    working(served, "working = true")
+    first = require(served, "full-tests", "the parser changed", OVERSEER_ITEM="alpha")
+    assert first.returncode == 0 and "full-tests: marked as needed" in first.stdout, first.stderr
+    why = tmp_path / "why.md"
+    why.write_text("so did `the page`", encoding="utf-8")
+    second = require(served, "full-tests", f"@{why}")
+    assert second.returncode == 0 and "marked as needed already" in second.stdout, second.stderr
+    # Held while alpha is worked, by next and by the button alike.
+    assert "rules" not in nexts(served)
+    assert spawned(served, "full-tests")["refused"] == "not due yet"
+    working(served)
+    assert nexts(served)["rules"] == ["full-tests"]
+    assert spawned(served, "full-tests") == {"rule": "full-tests", "spawned": True, "handle": "full-tests-1"}
+    assert bodies(shown(served, "full-tests-1")) == ["Run every test", "<#alpha>: the parser changed", "so did `the page`"]
+    # The mark is off, and the rule keeps only what is to be done every time.
+    assert "rules" not in nexts(served)
+    assert spawned(served, "full-tests")["refused"] == "not due yet"
+    listed = tool(served, "rule", "full-tests").stdout
+    assert "Run every test" in listed and "parser" not in listed and "needed" not in listed
+
+
+def test_an_item_whose_loop_stopped_does_not_hold_a_needed_rule(served):
+    with_rules(served, TESTS)
+    working(served, "working = true", 'halted = "2026-12-01T00:00:00+00:00"')
+    assert require(served, "full-tests", "why").returncode == 0
+    assert nexts(served)["rules"] == ["full-tests"]
+    assert spawned(served, "full-tests")["spawned"] is True
+
+
+def test_a_rule_due_by_its_date_does_not_wait_and_answers_the_mark(served):
+    with_rules(served, WEEKLY)
+    working(served, "working = true")
+    assert require(served, "weekly", "why").returncode == 0
+    assert nexts(served)["rules"] == ["weekly"]
+    assert spawned(served, "weekly")["spawned"] is True
+    working(served)
+    assert "rules" not in nexts(served)
+
+
+def test_two_presses_at_once_spawn_a_needed_rule_once(served):
+    with_rules(served, TESTS)
+    assert require(served, "full-tests", "why").returncode == 0
+    env = {**os.environ, **served.env}
+    both = [subprocess.Popen([sys.executable, str(TOOL), "--doc", DOC, "spawn", "full-tests"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=env) for _ in range(2)]
+    ended = [child.communicate(timeout=60) for child in both]
+    assert sorted(json.loads(out)["spawned"] for out, _ in ended) == [False, True], ended
+
+
+def test_require_refuses_what_it_cannot_mark_and_writes_nothing(served):
+    with_rules(served, TESTS, rule("bare"))
+    before = served.doc.read_text(encoding="utf-8")
+    for handle, note, said in (("nothing", "why", "the rules are full-tests, bare"), ("bare", "why", "has no comment yet"),
+                               ("full-tests", "  ", "why the rule is needed")):
+        done = require(served, handle, note)
+        assert done.returncode != 0 and said in done.stderr, done.stderr
+    assert served.doc.read_text(encoding="utf-8") == before
+
+
+def test_require_on_a_template_without_the_mark_says_so_and_writes_nothing(served, monkeypatch):
+    older = RULE.replace("            bool wanted = false\n", "").replace("../wanted == false", "true").replace(
+        """                    if (cond=$(../wanted == true)) {
+                        set (path="../wanted") = false
+                    }
+""", "")
+    assert "wanted" not in older
+    monkeypatch.setitem(globals(), "RULE", older)
+    with_rules(served, TESTS)
+    before = served.doc.read_text(encoding="utf-8")
+    done = require(served, "full-tests", "why")
+    assert done.returncode != 0 and "needs updating" in done.stderr, done.stdout
+    assert served.doc.read_text(encoding="utf-8") == before
+
+
+def test_rule_lists_the_rules_and_show_points_to_it(served):
+    assert "has no rules" in tool(served, "rule").stdout
+    with_rules(served, TESTS, WEEKLY)
+    require(served, "full-tests", "why")
+    lines = tool(served, "rule").stdout.splitlines()
+    assert len(lines) == 2
+    assert "Do full-tests (no schedule, needed" in lines[0] and "Do weekly (every 7 days, next 2026-01-02)" in lines[1]
+    assert "tracker.py rule weekly" in tool(served, "show", "weekly").stderr
+
+
+def _shipped_rules(field="        list Rules (") -> bool:
     template = _server_template()
-    return template is not None and "        list Rules (" in template.read_text(encoding="utf-8")
+    return template is not None and field in template.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(not _shipped_rules("            bool wanted ("), reason="the server's template has no mark on a rule "
+                                                                    "(overseer:rule-wanted): not in the Overseer the tests are given yet")
+def test_the_shipped_templates_needed_rule_is_spawned_once_nothing_is_worked(served):
+    with_rules(served, TESTS, own=False)
+    working(served, "working = true")
+    assert require(served, "full-tests", "why").returncode == 0
+    assert "rules" not in nexts(served) and spawned(served, "full-tests")["refused"] == "not due yet"
+    working(served)
+    assert nexts(served)["rules"] == ["full-tests"]
+    assert bodies(shown(served, spawned(served, "full-tests")["handle"])) == ["Run every test", "why"]
+    assert "rules" not in nexts(served) and spawned(served, "full-tests")["refused"] == "not due yet"
 
 
 @pytest.mark.skipif(not _shipped_rules(), reason="the server's template has no Rules tab (overseer:tracker-rules): "
@@ -206,7 +333,7 @@ def test_the_loop_spawns_what_is_due_and_looks_again(served, monkeypatch, assign
     said = run.spawn_due(run.read_next())
     assert "rules" not in said and not run.rules_failed
     assert shown(served, "weekly-1") and shown(served, "mine-1")
-    assert any("The rule weekly was due: spawned weekly-1" in line for line in run.lines)
+    assert any("The rule weekly spawned weekly-1" in line for line in run.lines)
 
 
 def test_a_rule_another_loop_spawned_first_is_passed_over_quietly(served, monkeypatch):
@@ -218,13 +345,28 @@ def test_a_rule_another_loop_spawned_first_is_passed_over_quietly(served, monkey
     assert run.lines == [] and not run.rules_failed
 
 
+def test_a_needed_rule_is_left_while_another_loop_holds_an_item(served, monkeypatch):
+    with_rules(served, TESTS)
+    assert require(served, "full-tests", "why").returncode == 0
+    run = looping(served, monkeypatch)
+    before = run.read_next()
+    assert before["rules"] == ["full-tests"]
+    # Another loop takes alpha between this one's look and its press.
+    assert json.loads(tool(served, "claim", "alpha").stdout)["claimed"] is True
+    assert run.spawn_due(before) is before and run.lines == [] and not run.rules_failed
+    assert "rules" not in run.read_next()
+    assert tool(served, "release", "alpha").returncode == 0
+    run.spawn_due(run.read_next())
+    assert shown(served, "full-tests-1") and any("The rule full-tests spawned" in line for line in run.lines)
+
+
 def test_a_rule_that_fails_is_said_once_and_the_others_are_spawned(served, monkeypatch):
     with_rules(served, rule("odd", "every = 1", "broken = true"), WEEKLY)
     run = looping(served, monkeypatch)
     said = run.spawn_due(run.read_next())
     assert said["rules"] == ["odd"] and shown(served, "weekly-1")
     assert run.spawn_due(said) is said
-    told = [line for line in run.lines if "The rule odd is due and was not spawned" in line]
+    told = [line for line in run.lines if "The rule odd could not be spawned" in line]
     assert len(told) == 1 and "this rule is broken" in told[0]
 
 

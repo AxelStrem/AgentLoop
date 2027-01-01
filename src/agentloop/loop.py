@@ -148,8 +148,9 @@ Differences from the script, each deliberate:
   it first, then a one-turn call on the `file` route that works out the item, checked by
   `voice.parse_filing`, and `tracker.py take`. One that fails is left for the next run. The script
   has no quick-add.
-- Before those, at each look for an item, the tracker's rules whose time has come are spawned into
-  its open items (item tracker-rules, `spawn_due`), from what `next` names in `rules`: the template
+- Before those, at each look for an item, the tracker's rules whose time has come, or that are
+  marked as needed while no item is being worked, are spawned into its open items (items
+  tracker-rules, flagged-workflow-rules, `spawn_due`), from what `next` names in `rules`: the template
   does it, on `tracker.py spawn`. It costs no session, and every loop does it, one that takes only
   its account's items and one that only transcribes too. The script has no rules.
 - A loop waiting for work in its idle wait takes a seat on its tracker's bench, `project/Bench`,
@@ -2765,9 +2766,10 @@ class Run:
     # Rules (item tracker-rules). The script has none.
 
     def spawn_due(self, answer: dict | None) -> dict | None:
-        """next's answer, once the rules it names as due are spawned into the open items - asked again
+        """next's answer, once the rules it names, due or needed, are spawned into the open items - asked again
         after them, so that what they made can be taken. Each is pressed once a look. One no longer
-        due is passed over quietly: another loop was first, or this machine's clock is ahead. One
+        to be spawned is passed over quietly: another loop was first, or has just taken an item that a
+        needed rule waits for, or this machine's clock is ahead. One
         that fails otherwise is said, and not tried again this run, so that a broken rule neither
         stops the loop nor is reported at every look. Apart from `hear`, which a loop that takes only
         its account's items leaves to others: a rule costs nothing, so every loop spawns it. A dry
@@ -2780,11 +2782,11 @@ class Run:
             said = self.read_tracker("spawn", rule)
             if said and said.get("spawned"):
                 spawned = True
-                self.say(f"  The rule {rule} was due: spawned {said.get('handle') or 'its item'} into the open items.", "Cyan")
+                self.say(f"  The rule {rule} spawned {said.get('handle') or 'its item'} into the open items.", "Cyan")
             elif not said or said.get("refused") != "not due yet":
                 self.rules_failed.add(rule)
                 why = f"the tracker refused: {said.get('refused')}" if said else "tracker.py could not press its button"
-                self.say(f"  The rule {rule} is due and was not spawned - {why}. It is tried again next run.", "DarkYellow")
+                self.say(f"  The rule {rule} could not be spawned - {why}. It is tried again next run.", "DarkYellow")
         return (self.read_next() or answer) if spawned else answer
 
     def hear(self, answer: dict | None, *args: str) -> dict | None:

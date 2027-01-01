@@ -69,7 +69,8 @@ step of the next item.
 ```
 
 Its commands are `show`, `move`, `note` (a comment), `ask` (a question for a person), `after`,
-`file` (a new item), `tag` (what a tag says) and `check` (does it still parse); the rest are the
+`file` (a new item), `tag` (what a tag says), `rule` (the project's rules, or
+one in full), `require` (mark a rule as needed) and `check` (does it still parse); the rest are the
 loop script's. Give a
 move its comment with `--note`, saying what the move did. `note` adds a comment to any open item,
 whatever its stage or flags: the one thing you may add to an item waiting on a person or on its
@@ -383,6 +384,13 @@ one, `Stages`, `Labels` and `Flags` the vocabularies. An open item looks like th
   question, `tracker.py file <handle> <title> --ask @<path>`: at `planning`, flagged `asked`, in
   one step - filed without it, it would be handed to the next session, which could only ask again.
   Do not fix it in the same session unless the item you are on cannot be finished without it.
+- **Rules: work done once for everyone.** A rule is what an item is made from, again and again. Where
+  the project's description, its brief or a rule says that some work is done through a rule - a full
+  test run, say - do not do that work yourself: mark the rule as needed, `tracker.py require <rule>
+  --note <why>`, the note saying what changed and what to look at. Once no item of the project is
+  being worked, a loop files one item from the rule, however many asked, with every note on it. Your
+  own item does not wait for it: finish it as usual. `tracker.py rule` lists the rules. In a session
+  on an item made from a rule, never require that same rule, or its runs would never end.
 - **Filing for an account.** `tracker.py file ... --for <username>` files an item for that account,
   setting its `for` column, which a loop that takes only its own account's items goes by; a
   mention in `--note` does not count. Use it only when you are told to: by a person in the item
