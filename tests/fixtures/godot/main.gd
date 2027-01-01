@@ -62,14 +62,11 @@ func drag(from: Vector2, to: Vector2) -> void:
 
 ## Opens it over a picture of its own, as nothing is drawn under --headless.
 func open() -> void:
-	await press(KEY_F9)
-	if feedback.pictures.picture == null and feedback.overlay != null:
-		feedback.close()
-		var picture: Image = Image.create_empty(1280, 720, false, Image.FORMAT_RGB8)
-		picture.fill(Color("31506b"))
+	if DisplayServer.get_name() == "headless" and feedback.pictures.get("given") == null:
 		feedback.pictures.set_script(load("res://given_picture.gd"))
-		feedback.pictures.given = picture
-		await press(KEY_F9)
+		feedback.pictures.given = Image.create_empty(1280, 720, false, Image.FORMAT_RGB8)
+		feedback.pictures.given.fill(Color("31506b"))
+	await press(KEY_F9)
 	for i: int in 3:
 		await get_tree().process_frame
 
@@ -540,3 +537,52 @@ func dialogs(_args: PackedStringArray) -> Dictionary:
 	await press(hotkey)
 	found["unfocused"] = {"focused": left.has_focus(), "opened": feedback.overlay != null}
 	return found
+
+
+## Takes the moment with nodes made by script, a cycle among them, and sends it. With a third argument, the current
+## scene is one with a state() of its own.
+func snapshot(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	furnish()
+	get_node("Crate").friend.set_meta("crate", get_node("Crate"))
+	var flat: Node3D = block("Flat", Vector3.ONE, Vector3(1, 2, 3))
+	flat.scale = Vector3.ZERO
+	get_node("Crate").add_child(flat)
+	# The tree's root takes no child while the first scene is getting ready.
+	await get_tree().process_frame
+	if args.size() > 2:
+		var scene: Node = Node.new()
+		scene.name = "Stateful"
+		scene.set_script(load("res://stateful.gd"))
+		get_tree().root.add_child(scene)
+		get_tree().current_scene = scene
+	await get_tree().process_frame
+	await open()
+	get_node("Crate").health = 1.0
+	feedback.overlay.words.text = "As it is"
+	return {"said": await submitted(), "open": feedback.overlay != null}
+
+
+## More nodes than the dump holds: how long it takes and what it keeps.
+func crowd(_args: PackedStringArray) -> Dictionary:
+	var branch: Node = Node.new()
+	branch.name = "Branch"
+	add_child(branch)
+	await get_tree().process_frame
+	for i: int in 20000:
+		var each: Node = Node.new()
+		each.name = "Long" + "g".repeat(200) + str(i)
+		branch.add_child(each)
+		if i == 0:
+			each.add_child(Node.new())
+	var last: Node = Node.new()
+	last.name = "Last"
+	get_tree().root.add_child(last)
+	feedback.snapshot.capture(feedback)
+	var all: Dictionary = JSON.parse_string(feedback.snapshot.tree)
+	return {
+		"all": get_tree().get_node_count() - 1, "written": all["nodes"].size(), "said": all["nodes_written"],
+		"cut": all["nodes_cut"], "length": feedback.snapshot.tree.length(),
+		"last": all["nodes"].any(func(node: Dictionary) -> bool: return node["path"] == "/root/Last"),
+		"text": feedback.snapshot.collect()["text"],
+	}

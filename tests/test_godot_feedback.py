@@ -168,6 +168,90 @@ def test_nodes_pointed_at_and_the_engines_errors_are_in_the_report(served, game)
     assert "After it was opened" not in log + text
 
 
+def _setting(game, *lines):
+    """More of the plugin's settings in the project."""
+    file = game.project / "project.godot"
+    text = file.read_text(encoding="utf-8")
+    tracker = 'tracker="agent/proj.os"\n'
+    assert tracker in text
+    file.write_text(text.replace(tracker, tracker + "".join(f"{line}\n" for line in lines)), encoding="utf-8")
+
+
+def test_the_scene_tree_and_the_games_own_state_are_sent(served, game):
+    _setting(game, 'state_function="res://moment.gd:state_of"', 'restore_command="tools/replay.sh <state> `date`"')
+    assert _clean(game.run("snapshot", *_server(served))) == {"said": "", "open": False}
+    [request] = _filed(served)
+    text = request["text"]
+    # Every digit is there, and the game was not paused yet.
+    assert json.loads(_fetched(served, text, "state.json.gz")) == {
+        "scene": "res://main.tscn", "at": 0.1 + 0.2, "more": {}, "paused": False}
+    assert "\n```\ntools/replay.sh <state> `date`\n```\n" in text
+
+    tree = json.loads(_fetched(served, text, "tree.json.gz"))
+    nodes = {node["path"]: node for node in tree["nodes"]}
+    assert tree["current_scene"] == "/root/Main" and not tree["paused"]
+    assert len(nodes) == len(tree["nodes"]) == tree["nodes_written"] and tree["nodes_cut"] == 0
+    assert f"{len(nodes)} nodes" in text
+    assert nodes["/root/Main"]["scene_file"] == "res://main.tscn" and nodes["/root/Main"]["script"] == "res://main.gd"
+    assert not any("AgentLoopFeedback" in path for path in nodes)
+    crate = nodes["/root/Main/Crate"]
+    assert crate["class"] == "MeshInstance3D" and crate["groups"] == ["things"] and crate["visible"]
+    assert crate["transform"]["position"] == "(0.0, 0.0, -6.0)"
+    # Of the moment of the hotkey. Objects, in a circle here, are named; lists are cut, and say so.
+    assert crate["variables"]["health"] == 3.5 and crate["variables"]["friend"] == "<Node2D /root/Main>"
+    assert nodes["/root/Main"]["changed"]["metadata/crate"] == "<MeshInstance3D /root/Main/Crate>"
+    assert crate["variables"]["many"][-1] == "... cut, of 100 items"
+    assert crate["variables"]["rounds"] == [[[["[... 1 items]"]]]]
+    assert crate["changed"]["mesh"] == "<BoxMesh>" and "visible" not in crate["changed"]
+    hidden = nodes["/root/Main/Hidden"]
+    assert not hidden["visible"] and hidden["changed"]["visible"] is False and "variables" not in hidden
+    assert "/root/Main/Second/View/Ball" in nodes or "/root/Main/Interface/Second/View/Ball" in nodes
+    assert nodes["/root/Main/Crate/Flat"]["transform"]["scale"] == "(0.0, 0.0, 0.0)"
+
+
+def test_a_scene_with_a_state_of_its_own_needs_no_setting(served, game):
+    assert _clean(game.run("snapshot", *_server(served), "stateful"))["said"] == ""
+    [request] = _filed(served)
+    assert json.loads(_fetched(served, request["text"], "state.json.gz")) == {"level": 7}
+    assert "opens it again" not in request["text"]
+
+
+def test_a_state_given_as_text_is_sent_as_it_is(served, game):
+    _setting(game, 'state_function="res://moment.gd:text_of"')
+    assert _clean(game.run("snapshot", *_server(served)))["said"] == ""
+    [request] = _filed(served)
+    assert _fetched(served, request["text"], "state.json.gz") == "the state of Main"
+
+
+@pytest.mark.parametrize("function, said, sent", [
+    ("res://moment.gd:broken", r"gave nothing\. An error came while it was taken: `.+`, `res://moment\.gd:\d+` in `broken`", False),
+    ("res://moment.gd:half", r"may be incomplete\. An error came while it was taken: .+ in `broken`", True),
+    ("res://moment.gd:an_object", r"gave a Node2D, which is neither", False),
+    ("res://moment.gd:for_a_number", r"gave nothing\. An error came while it was taken: ", False),
+    ("res://moment.gd:not_static", r"`res://moment\.gd` has no static function `not_static`", False),
+    ("res://nowhere.gd:state", r"`res://nowhere\.gd` is no script that loads", False),
+    ("moment.gd", r"agentloop_feedback/state_function is not `res://<script>\.gd:<function>`", False),
+])
+def test_a_state_that_fails_is_said_and_the_report_goes(served, game, function, said, sent):
+    _setting(game, f'state_function="{function}"', 'restore_command="open <state>"')
+    result = game.run("snapshot", *_server(served)).result
+    assert result == {"said": "", "open": False}
+    [request] = _filed(served)
+    text = request["text"]
+    assert re.search("The game's own state .*" + said, text), text
+    assert ("state.json.gz" in text) == ("open <state>" in text) == sent
+    # It is the plugin that made it fail, so it is none of the engine's errors before the hotkey.
+    assert "The engine's last errors" not in text
+    assert json.loads(_fetched(served, text, "tree.json.gz"))["nodes"]
+
+
+def test_a_dump_that_grows_too_long_is_cut_and_says_so(game):
+    result = _clean(game.run("crowd"))
+    assert result["written"] == result["said"] and result["cut"] > 0 and result["last"]
+    assert result["written"] + result["cut"] == result["all"]
+    assert 4_000_000 <= result["length"] < 4_100_000 and f"({result['cut']:.0f} more were cut)" in result["text"]
+
+
 def test_the_nearest_instance_of_a_multimesh_is_found(game):
     assert _clean(game.run("instances")) == {"post": [1, 3], "between": [], "over": [], "not_shown": []}
 

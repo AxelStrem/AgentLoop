@@ -8,10 +8,13 @@ const LONGEST: int = 500
 
 ## How many more values it may write: lists in lists would grow without end.
 var budget: int
+## Of each list and dictionary.
+var most_items: int
 
 
-func _init(most_values: int = 5000) -> void:
+func _init(most_values: int = 5000, items: int = MOST_ITEMS) -> void:
 	budget = most_values
+	most_items = items
 
 
 func of(value: Variant, depth: int = 0) -> Variant:
@@ -40,7 +43,7 @@ func _of_dictionary(value: Dictionary, depth: int) -> Variant:
 		return "{... %d entries}" % value.size()
 	var made: Dictionary = {}
 	for key: Variant in value:
-		if made.size() >= MOST_ITEMS:
+		if made.size() >= most_items:
 			made["..."] = "cut, of %d entries" % value.size()
 			break
 		made[named(key) if key is Object else str(key).left(LONGEST)] = of(value[key], depth + 1)
@@ -53,9 +56,9 @@ func _of_list(value: Variant, depth: int) -> Variant:
 	if depth >= DEEPEST and count > 0:
 		return "[... %d items]" % count
 	var made: Array = []
-	for i: int in mini(count, MOST_ITEMS):
+	for i: int in mini(count, most_items):
 		made.append(of(value[i], depth + 1))
-	if count > MOST_ITEMS:
+	if count > most_items:
 		made.append("... cut, of %d items" % count)
 	return made
 

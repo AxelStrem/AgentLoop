@@ -1,13 +1,20 @@
 extends RefCounted
-## Where reports go. The project says which tracker and which hotkey, for everyone who works on it. The server's
-## address, the path of the key file and that of ffmpeg are each developer's own, in a file outside the
-## project. The key itself is read when a report is sent, and never stored, printed or shown.
+## Where reports go. The project says which tracker and which hotkey, and how to take and open the game's own state,
+## for everyone who works on it. The server's address, the path of the key file and that of ffmpeg are each
+## developer's own, in a file outside the project. The key itself is read when a report is sent, and never stored,
+## printed or shown.
 
 const TRACKER: String = "agentloop_feedback/tracker"
 const HOTKEY: String = "agentloop_feedback/hotkey"
+## A static function that gives the game's own state, and the command that opens such a state. See docs/godot.md.
+const STATE: String = "agentloop_feedback/state_function"
+const RESTORE: String = "agentloop_feedback/restore_command"
 ## F8 stops the game in the editor, and F12 breaks into a debugger on Windows.
-const DEFAULTS: Dictionary = {TRACKER: "", HOTKEY: "F9"}
-const HINTS: Dictionary = {TRACKER: "alice/projects/game.os", HOTKEY: "F9, or Ctrl+Shift+B"}
+const DEFAULTS: Dictionary = {TRACKER: "", HOTKEY: "F9", STATE: "", RESTORE: ""}
+const HINTS: Dictionary = {
+	TRACKER: "alice/projects/game.os", HOTKEY: "F9, or Ctrl+Shift+B", STATE: "res://report.gd:state_of",
+	RESTORE: "tools/replay.sh <state>",
+}
 
 var server: String = ""
 var key_file: String = ""

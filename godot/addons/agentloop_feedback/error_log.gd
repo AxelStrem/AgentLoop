@@ -14,6 +14,8 @@ var _mutex: Mutex = Mutex.new()
 ## otherwise push out all others within seconds.
 var _errors: Dictionary[String, Dictionary] = {}
 var _printed: Array[Dictionary] = []
+## How many errors there were at all. Each entry has the number of its last one.
+var _count: int = 0
 
 
 func _log_error(function: String, file: String, line: int, code: String, rationale: String, _editor_notify: bool,
@@ -42,6 +44,8 @@ func _log_error(function: String, file: String, line: int, code: String, rationa
 		}
 	entry["count"] += 1
 	entry["last"] = now
+	_count += 1
+	entry["number"] = _count
 	# Put in again at the end, as a dictionary keeps the order of insertion.
 	_errors.erase(key)
 	_errors[key] = entry

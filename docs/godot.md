@@ -14,14 +14,15 @@ this repository.
 2. In the editor, turn it on under Project > Project Settings > Plugins. This adds the autoload
    `AgentLoopFeedback`.
 3. In Project Settings > General, under Agentloop Feedback, set **Tracker** to the tracker's
-   document, such as `alice/projects/game.os`. **Hotkey** is there too: `F9`, or `Ctrl+Shift+B`.
+   document, such as `alice/projects/game.os`. **Hotkey** is there too: `F9`, or `Ctrl+Shift+B`; and
+   two for the game's own state, see [The moment itself](#the-moment-itself).
 4. Start the game and press the hotkey. The first time, the overlay asks for two things, which it
    keeps for every project on this machine:
    - the Overseer server's address;
    - the full path of a file that holds your key, and nothing else.
 5. For voice messages, see below: the project has to allow the microphone.
 
-The first two settings are the project's, and are committed with it. The last two are yours, and
+The settings in step 3 are the project's, and are committed with it. Those in step 4 are yours, and
 are kept outside it, in `agentloop-feedback/settings.cfg` in your user's configuration folder.
 
 ## The key
@@ -63,6 +64,49 @@ more: what is ticked stays.
 - **What it leaves out:** what only a script's `_draw()` draws on a `Node2D`, and a viewport shown any
   other way, such as a screen on a mesh.
 
+## The moment itself
+
+Two files in a report hold the game as it was when you pressed the hotkey.
+
+**The scene tree,** `tree.json.gz`, needs nothing from the game. It has every node, one a line: path, class,
+scene file, script, whether it shows, groups, where it is in the world, its script variables and the
+properties that differ from a new node's. It is for reading: no scene can be opened from it. Objects are
+named and not followed, lists end after 20 entries, and the whole at about 4 MB; what was cut says so.
+Reading runs the getters of the variables. A scene of 4,400 nodes took just under a second in a debug build,
+before the overlay opened.
+
+**The game's own state,** `state.json.gz`, is there where the game can give it, and is what the moment
+can be opened from again. Either:
+
+- set **State Function**, under Agentloop Feedback in the Project Settings, to a static function:
+  `res://report.gd:state_of`. It is called with the current scene;
+- or leave that empty, and give the current scene a method `state()` without arguments.
+
+It returns text, which is sent as it is, or plain data - dictionaries, lists, numbers, texts - which is sent
+as JSON with every digit. It is called before the game is paused, and must not wait for anything with
+`await`. If it fails, the report says why and goes all the same. Started from the editor, a script error
+stops the game in the debugger first: press Continue.
+
+To make the state worth having, write a `restore()` beside each `state()`:
+
+```gdscript
+func state() -> Dictionary:
+	return {"level": level, "player": [player.position.x, player.position.y], "seed": str(random.seed)}
+
+
+func restore(saved: Dictionary) -> void:
+	level = int(saved["level"])
+	player.position = Vector2(saved["player"][0], saved["player"][1])
+	random.seed = str(saved["seed"]).to_int()
+```
+
+JSON knows no vectors, and gives every number back as a float. One above 2^53, as a seed may be, loses digits
+on the way: write such a number as text.
+
+Then write a script that opens the scene, reads the file, calls `restore()` and saves a picture, and set
+**Restore Command** to how it is called, such as `tools/replay.sh <state> <picture.png>`. The report gives
+that command to whoever works on it; the plugin itself never runs it.
+
 ## What is sent
 
 - What you typed, and the voice message.
@@ -73,6 +117,7 @@ more: what is ticked stays.
 - The engine's last errors before you pressed the hotkey. A file, `log.txt.gz`, has the last 200
   different errors and warnings with stack traces, and the last 200 lines that the game printed. A game
   that prints secrets sends them with it.
+- The scene tree and the game's own state, as above. What a variable holds is sent, secrets too.
 - The scene, the commit the game was started from and whether files had changed since, the engine,
   the system, the graphics card and the window's size.
 

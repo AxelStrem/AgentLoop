@@ -83,9 +83,6 @@ static func facts_of(found: Finder.Found) -> Dictionary:
 	var from: Node = node
 	while from != null and from.scene_file_path == "":
 		from = from.get_parent()
-	# The engine's own groups begin with an underscore.
-	var groups: Array = node.get_groups().map(func(each: StringName) -> String: return str(each)) \
-			.filter(func(each: String) -> bool: return not each.begins_with("_"))
 	var around: Rect2 = Rect2()
 	if not found.lines.is_empty():
 		around = Rect2(found.lines[0], Vector2.ZERO)
@@ -96,18 +93,24 @@ static func facts_of(found: Finder.Found) -> Dictionary:
 		"class": node.get_class(),
 		"scene_file": from.scene_file_path if from != null else "",
 		"script": script.resource_path if script != null else "",
-		"mesh": _mesh_of(node),
+		"mesh": mesh_of(node),
 		"instance": found.instance,
 		"instance_at": str(found.instance_at) if found.instance >= 0 else "",
-		"groups": groups,
-		"transform": _transform(node),
+		"groups": groups_of(node),
+		"transform": transform_of(node),
 		"in_picture": {"from": str(around.position.round()), "to": str(around.end.round())},
 		"variables": Plain.new().variables(node),
 	}
 
 
+static func groups_of(node: Node) -> Array:
+	# The engine's own groups begin with an underscore.
+	return node.get_groups().map(func(each: StringName) -> String: return str(each)) \
+			.filter(func(each: String) -> bool: return not each.begins_with("_"))
+
+
 ## The file or the name of what it draws, which says more than its path where a script made it.
-static func _mesh_of(node: Node) -> String:
+static func mesh_of(node: Node) -> String:
 	var mesh: Mesh = null
 	if node is MeshInstance3D or node is MeshInstance2D:
 		mesh = node.mesh
@@ -118,7 +121,7 @@ static func _mesh_of(node: Node) -> String:
 	return mesh.resource_path if mesh.resource_path != "" else mesh.resource_name
 
 
-static func _transform(node: Node) -> Dictionary:
+static func transform_of(node: Node) -> Dictionary:
 	if node is Node3D:
 		return {
 			"position": str(node.global_position), "rotation_degrees": str(node.global_rotation_degrees),
