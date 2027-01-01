@@ -140,6 +140,8 @@ table.loops { table-layout: fixed; }
 .c-item { width: 12%; } .c-cost { width: 7%; } .c-worker { width: 8%; } .c-actions { width: 28.5rem; }
 table.loops tbody tr:not(.loop-group) { height: 4rem; }
 .loop-name, .tracker, .chips { display: flex; align-items: baseline; min-width: 0; }
+/* A loop's name opens its output, and looks the name it is. */
+.opens { border: 0; border-radius: 0; background: none; padding: 0; font-weight: bold; text-align: left; }
 .loop-name .handle { flex: none; align-self: center; }
 .tracker > :last-child { flex: none; max-width: 100%; }
 /* A chip there is no room for beside another goes to a line that does not show. */
@@ -265,9 +267,13 @@ pre.diff { white-space: pre-wrap; max-height: 40vh; overflow: auto; padding: .5r
 }
 
 /* The output panes: tabs, or side by side on a wide window. */
-.tabs { display: flex; gap: .2rem; border-bottom: 1px solid var(--line); overflow-x: auto; }
-.tab { border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; background: none; padding: .35rem .8rem; white-space: nowrap; }
-.tab.active { border-color: var(--line); background: var(--pane-bg); margin-bottom: -1px; }
+/* The tabs wrap, and a group's stay together while a row has room for them (item loop-tabs-rows). */
+.tabs { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; padding-bottom: .4rem; border-bottom: 1px solid var(--line); }
+.tab-group { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem; min-width: 0; max-width: 100%; }
+.tab-group-name { max-width: 100%; margin-right: .2rem; color: var(--muted); font-size: 12.5px; }
+.tab { display: flex; align-items: baseline; max-width: 100%; border: 1px solid transparent; background: none; padding: .25rem .7rem; }
+.tab .dot { flex: none; }
+.tab.active { border-color: var(--line); background: var(--pane-bg); }
 .panes { display: block; }
 .pane { display: none; flex-direction: column; border: 1px solid var(--line); border-top: 0; background: var(--pane-bg); min-width: 0; }
 .pane.active { display: flex; }

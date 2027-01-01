@@ -933,6 +933,7 @@ function renderLoops() {
   $("no-loops").hidden = state.loops.length > 0;
   drawStanding();
   drawSummary();
+  drawTabs();
   let striped = false;
   const draw = (row, entry) => {
     row.dataset.key = entry.key;
@@ -962,7 +963,9 @@ function renderLoops() {
     const nameAt = tracker.lastIndexOf("/") + 1;
     const cost = costText(s);
     const row = h("tr", { class: striped ? "striped" : null },
-      cell("loop", h("div", { class: "loop-name" }, dragHandle(entry.key), h("strong", { class: "cut", title: loop.name, text: loop.name })),
+      cell("loop", h("div", { class: "loop-name" }, dragHandle(entry.key), h("button", {
+        type: "button", class: "cut opens", title: loop.name, "aria-label": `${loop.name}: show its output`, onclick: () => showOutput(loop.name), text: loop.name,
+      })),
         loop.like ? cut(`copy of ${loop.like}`, { class: "sub" }) : null),
       cell("project", cut(loop.project), h("div", { class: "chips" },
         // A changed definition: waiting to be accepted, or used at once and not yet dismissed
@@ -994,7 +997,7 @@ function renderLoops() {
         }, setupState === "due" ? "Run setup" : "Rerun setup") : h("span", { class: "setup" }),
         startStop(loop, canStart),
         h("button", { type: "button", class: "small toggle", "aria-pressed": String(!!loop.effective.autoStart), "aria-label": `Auto-start ${loop.name}`, title: "On: wait for work when the queue is empty, looking every so often, rather than end", onclick: () => toggleAuto(loop.name, canStart) }, "Auto"),
-        h("button", { type: "button", class: "small", "aria-label": `Output of ${loop.name}`, onclick: () => openPane(loop.name, true) }, "Output"),
+        h("button", { type: "button", class: "small", "aria-label": `Output of ${loop.name}`, onclick: () => showOutput(loop.name) }, "Output"),
         h("button", { type: "button", class: "small", "aria-label": `Edit ${loop.name}`, onclick: () => editLoop(loop.name) }, "Edit"),
         // A copy of a copy is a copy of its original: one level only.
         h("button", { type: "button", class: "small", "aria-label": `Copy ${loop.name}`, title: "A second loop on this project, in clones of its own", onclick: () => editLoop(null, null, loop.like || loop.name) }, "Copy"),
@@ -1714,7 +1717,7 @@ class Pane {
     this.follow = true;
     this.count = 0;
     this.dot = h("span", { class: "dot" });
-    this.tab = h("button", { type: "button", class: "tab", role: "tab", onclick: () => activate(name) }, this.dot, name);
+    this.tab = h("button", { type: "button", class: "tab", role: "tab", onclick: () => activate(name) }, this.dot, h("span", { class: "cut", text: name }));
     this.usage = h("span", { class: "usage cut" });
     this.lines = h("pre", { class: "lines", tabindex: "0" });
     this.jump = h("button", { type: "button", class: "small jump", hidden: true, onclick: () => this.toEnd() }, "↓ to the end");
@@ -1824,7 +1827,7 @@ function openPane(name, focus) {
   if (!pane) {
     pane = new Pane(name);
     state.panes.set(name, pane);
-    $("tabs").append(pane.tab);
+    drawTabs();
     $("panes").append(pane.el);
     const loop = loopOf(name);
     if (loop) pane.setStatus(loop.status);
@@ -1835,11 +1838,56 @@ function openPane(name, focus) {
   $("no-panes").hidden = true;
 }
 
+// As a person asks for it: brought into view too, since a long list of loops has it below the window.
+function showOutput(name) {
+  openPane(name, true);
+  state.panes.get(name).el.scrollIntoView({ block: "nearest" });
+}
+
+// The open panes' names in the order of the loops' rows, a cluster for each run of loops in the same
+// group. The loops of a closed group are among them: its rows are hidden, not its panes.
+function tabClusters() {
+  const clusters = [];
+  const add = (name, group) => {
+    const last = clusters[clusters.length - 1];
+    if (last && last.group === group) last.names.push(name);
+    else clusters.push({ group, names: [name] });
+  };
+  const left = new Set(state.panes.keys());
+  for (const { item, path, groups } of entriesOf(wholeTree().top)) {
+    if (!path && left.delete(item)) add(item, groups.map((g) => g.name).join(" / "));
+  }
+  // A loop deleted elsewhere has its pane until that is closed.
+  for (const name of left) add(name, "");
+  return clusters;
+}
+
+// Every poll comes here, so the tabs are touched only when they are to change, and then moved rather
+// than made anew: one that has the keyboard keeps it.
+let drawnTabs = "[]";
+function drawTabs() {
+  const clusters = tabClusters();
+  const key = JSON.stringify(clusters);
+  if (key === drawnTabs) return;
+  drawnTabs = key;
+  const tabs = $("tabs");
+  const focused = tabs.contains(document.activeElement) ? document.activeElement : null;
+  tabs.replaceChildren(...clusters.map(({ group, names }) => h("div", { class: "tab-group", role: "presentation" },
+    group ? h("span", { class: "tab-group-name cut", "aria-hidden": "true", title: group, text: group }) : null,
+    names.map((name) => {
+      const { tab } = state.panes.get(name);
+      tab.title = group ? `${group} / ${name}` : name;
+      return tab;
+    }))));
+  if (focused && focused.isConnected) focused.focus({ preventScroll: true });
+}
+
 function closePane(name) {
   const pane = state.panes.get(name);
   if (!pane) return;
   pane.close();
   state.panes.delete(name);
+  drawTabs();
   if (state.active === name) {
     state.active = null;
     const next = state.panes.keys().next();
