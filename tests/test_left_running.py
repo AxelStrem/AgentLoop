@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -177,7 +177,7 @@ def test_never_the_process_that_asks_or_one_it_descends_from(tmp_path):
 
 
 def test_macos_ps_lines():
-    home = Path("/Users/me/Application Support/loop/scratch")
+    home = PurePosixPath("/Users/me/Application Support/loop/scratch")
     lines = [
         f"  11   501 godot -d A=1 AGENT_SCRATCH={home}/s1 B=2",
         f"  12   501 godot AGENT_SCRATCH={home} B=2",
