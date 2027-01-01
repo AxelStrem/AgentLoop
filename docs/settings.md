@@ -1039,8 +1039,9 @@ What a session started and left running - a test, a game, a server - is ended wi
 started once the loop is done with the session, however it ended, and again as the loop starts, for
 what a crash left (item 9g45); the loop's output names each. It is known by the session's
 `AGENT_SCRATCH`, which a session's commands inherit. A process started without that variable is
-left alone. On Windows a kill ends the session's process tree, and one that has outlived its parent
-is not found.
+left alone. On Windows it is known by the job object the session runs in instead (item
+left-over-processes), and ends with a loop that crashes, at once. So a loop or `agentloop serve`
+started by hand from inside a session ends with that session there; on macOS and Linux it goes on.
 
 Sessions keep what is only theirs - films, builds, notes - in a scratch folder, cleared once the
 item is committed; one whose session never came to that is cleared after 14 days. `scratchDir` puts

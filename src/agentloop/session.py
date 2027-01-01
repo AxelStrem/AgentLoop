@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from agentloop import brew, cliupdate, config, disk, tools
+from agentloop import brew, cliupdate, config, disk, jobs, tools
 
 if TYPE_CHECKING:
     # engine.py imports this module: an engine is given to what needs one here.
@@ -452,8 +452,10 @@ def _run_session(spec: SessionSpec, on_event: Callable[[Event], None] | None, on
     argv = spec.engine.command_line(spec)
     spec.log.parent.mkdir(parents=True, exist_ok=True)
     # stderr is left alone, and goes where the app's own goes, but for an engine that reads it.
-    process = subprocess.Popen(argv, cwd=spec.workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE if spec.engine.reads_stderr else None, **_popen_options())
+    # A one-turn call has no tools to leave anything running with, and nothing ends its job after it.
+    process = jobs.start(argv, None if spec.one_turn else spec.variables.get("AGENT_SCRATCH"), cwd=spec.workdir, env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE if spec.engine.reads_stderr else None, **_popen_options())
 
     def aside(line: str) -> None:
         why = reader.aside(line)

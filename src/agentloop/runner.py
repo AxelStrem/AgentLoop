@@ -21,7 +21,8 @@ the run lock, status.json, running.json, the output - is in files, not in this p
   in a session of its own (item 9g45). A loop that has not ended a while after is ended the same way.
 - What a session started and has no parent any more, so that no tree holds it, is known by the
   AGENT_SCRATCH it was given (`end_left`): the loop ends it once it is done with the session, and
-  as it starts, for what a crash left.
+  as it starts, for what a crash left. On Windows, where that cannot be read, a session runs in a
+  job object, which also ends with a loop that crashes (jobs.py, item left-over-processes).
 - A loop comes back when `serve` starts (`Runner.come_back`, item autoloops-start): one cut off -
   its process gone mid-run, without being stopped or killed, as a container's are when it is
   stopped or a machine's when it restarts - which said it was working and holds no lock (item
@@ -65,7 +66,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from agentloop import build, config, definition, loop as loop_mod, session, unfinished
+from agentloop import build, config, definition, jobs, loop as loop_mod, session, unfinished
 
 # How long a killed loop is given to end of its own - it looks at the kill file every few seconds
 # while it waits out a limit - before it is ended too.
@@ -449,13 +450,14 @@ def end_tree(pid: int) -> None:
 
 
 def end_left(*folders: Path) -> list[tuple[str, int]]:
-    """Ends what sessions left running, on macOS and Linux: every process of this user's whose
+    """Ends what sessions left running. On macOS and Linux, every process of this user's whose
     AGENT_SCRATCH is one of the folders or inside it, and what those started. Such a process may
     have no parent any more, so that `end_tree` cannot find it. The name and pid of each it ended;
-    nothing else of an environment is ever said, since it holds secrets. On Windows it does
-    nothing: another process's environment is not to be had there without a debugger's means."""
+    nothing else of an environment is ever said, since it holds secrets. On Windows, where another
+    process's environment is not to be had without a debugger's means, everything in the jobs of
+    the sessions this process ran: those of a loop that has died ended with it."""
     if os.name == "nt":
-        return []
+        return jobs.end(*folders)
     ended: dict[int, str] = {}
     # Again until none is found: one may have been starting another as it was looked for.
     for _ in range(100):

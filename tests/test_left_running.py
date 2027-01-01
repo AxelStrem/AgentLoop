@@ -1,28 +1,30 @@
 """What a session leaves running is ended with it (item 9g45): claude starts each command in a session
-of its own, which the end of claude's process group does not reach. The processes here are real, and
-sleep; the loop is the bare Run of test_resume."""
+of its own, which the end of claude's process group does not reach; and on Windows, where nothing
+finds a process that lost its parent, by the session's job (item left-over-processes). The processes
+here are real, and sleep; the loop is the bare Run of test_resume."""
 import os
 import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from agentloop import loop, runner, session
+from agentloop import engine, jobs, loop, runner, session
 
 from test_held_items import READY, shown
 from test_resume import bare_run, done, repo  # noqa: F401 - a fixture
 from test_start_afresh import SRC, folder  # noqa: F401 - a fixture
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="Windows ends a tree, and finds none that lost its parent")
+posix = pytest.mark.skipif(os.name == "nt", reason="process groups and environments, which Windows has not or does not show")
+windows = pytest.mark.skipif(os.name != "nt", reason="jobs are Windows'")
 
 # Starts a command in a session of its own, as claude does, whose own child is in it too; writes both
 # pids, and then waits for them or, told to, leaves them without a parent.
 CLAUDE = """
 import subprocess, sys, time
-inner = "import subprocess, sys, time; p = subprocess.Popen(['sleep', '120']); print(p.pid, flush=True); time.sleep(120)"
+inner = "import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); print(p.pid, flush=True); time.sleep(120)"
 command = subprocess.Popen([sys.executable, "-c", inner], stdout=subprocess.PIPE, text=True, start_new_session=True)
 print(command.pid, command.stdout.readline().strip(), flush=True)
 if sys.argv[1] == "waits":
@@ -32,6 +34,8 @@ if sys.argv[1] == "waits":
 
 def running(pid: int) -> bool:
     """Alive, and not a zombie nobody has reaped, as in a container whose init does not."""
+    if os.name == "nt":
+        return runner.pid_alive(pid)
     said = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(said) and not said.startswith("Z")
 
@@ -48,12 +52,13 @@ def gone(*pids: int) -> bool:
 @pytest.fixture
 def begin():
     """Starts the stand-in for claude with the scratch folder given, and ends all it started."""
-    pids, processes = [], []
+    pids, processes, scratches = [], [], []
 
     def start(scratch: Path | None, how: str) -> tuple[subprocess.Popen, list[int]]:
-        process = subprocess.Popen([sys.executable, "-c", CLAUDE, how], stdout=subprocess.PIPE, text=True,
-                                   env=session.build_env({"AGENT_SCRATCH": scratch and scratch.as_posix()}), **session._popen_options())
+        process = jobs.start([sys.executable, "-c", CLAUDE, how], scratch, stdout=subprocess.PIPE, text=True,
+                             env=session.build_env({"AGENT_SCRATCH": scratch and scratch.as_posix()}), **session._popen_options())
         processes.append(process)
+        scratches.extend([scratch] if scratch else [])
         mine = [int(pid) for pid in process.stdout.readline().split()]
         pids.extend(mine)
         if how == "leaves":
@@ -64,14 +69,16 @@ def begin():
     yield start
     for pid in [*pids, *(p.pid for p in processes if p.poll() is None)]:
         try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            os.kill(pid, 9)
+        except OSError:
+            pass  # Gone: Windows says so as an access denied or a wrong parameter.
     for process in processes:
         process.wait()
         process.stdout.close()
+    jobs.end(*scratches)
 
 
+@posix
 def test_a_kill_ends_the_commands_in_sessions_of_their_own(begin):
     process, pids = begin(None, "waits")
     runner.end_tree(process.pid)
@@ -83,11 +90,84 @@ def test_what_lost_its_parent_is_known_by_its_scratch_folder(begin, tmp_path):
     _, others = begin(tmp_path / "loop-2" / "s1", "leaves")
     _, unmarked = begin(None, "leaves")
     ended = runner.end_left(tmp_path / "loop")
-    assert {pid for _, pid in ended} == set(mine) and "sleep" in {name for name, _ in ended}
+    # A virtual environment's python.exe on Windows is a launcher, whose own child is ended too.
+    found = {pid for _, pid in ended}
+    assert found == set(mine) if os.name != "nt" else found >= set(mine)
+    assert any("python" in name.lower() for name, _ in ended)
     assert gone(*mine) and all(map(running, others + unmarked))
     assert runner.end_left(tmp_path / "loop") == []
 
 
+@windows
+def test_the_end_of_the_process_that_ran_it_ends_what_a_session_left(tmp_path):
+    runs = ("import subprocess, sys, time; sys.path.insert(0, sys.argv[1]); from agentloop import jobs\n"
+            "jobs.start([sys.executable, '-c', sys.argv[2], 'leaves'], sys.argv[3]).wait(); time.sleep(120)\n")
+    process = subprocess.Popen([sys.executable, "-c", runs, SRC, CLAUDE, str(tmp_path / "s1")], stdout=subprocess.PIPE, text=True)
+    try:
+        pids = [int(pid) for pid in process.stdout.readline().split()]
+        assert len(pids) == 2 and all(map(running, pids))
+    finally:
+        runner._end_tree_windows(process.pid)
+        process.wait()
+        process.stdout.close()
+    assert gone(*pids)
+
+
+@windows
+@pytest.mark.parametrize("refused", ["created", "assigned"])
+def test_a_session_runs_without_a_job_it_cannot_have(tmp_path, monkeypatch, refused):
+    def no_job():
+        raise OSError("refused")
+
+    monkeypatch.setattr(jobs, "_jobs", {})
+    # A handle of no job, which the assignment is refused for.
+    monkeypatch.setattr(jobs, "_create", no_job if refused == "created" else lambda: 0)
+    process = jobs.start([sys.executable, "-c", "print('ran')"], tmp_path, stdout=subprocess.PIPE, text=True)
+    assert process.communicate(timeout=60)[0].strip() == "ran" and process.returncode == 0
+
+
+@windows
+def test_a_program_that_cannot_be_resumed_is_ended_and_said(tmp_path, monkeypatch):
+    begun, popen = [], subprocess.Popen
+
+    def fails(pid):
+        raise OSError("not resumed")
+
+    monkeypatch.setattr(jobs, "_resume", fails)
+    monkeypatch.setattr(jobs.subprocess, "Popen", lambda *args, **options: begun.append(popen(*args, **options)) or begun[-1])
+    with pytest.raises(OSError, match="not resumed"):
+        jobs.start([sys.executable, "-c", "print('ran')"], tmp_path, stdout=subprocess.PIPE)
+    assert begun[0].returncode is not None and jobs.end(tmp_path) == []
+
+
+@pytest.mark.parametrize("folder, holds", [
+    ("C:/loops/loop/scratch", True), ("c:\\Loops\\loop", True), ("C:/loops/loop/scratch/s1", True),
+    ("C:/loops/loop/scratch/s", False), ("C:/loops/loop-2", False), ("D:/loops/loop", False),
+])
+def test_a_job_is_of_a_folder_by_whole_parts(folder, holds):
+    assert jobs.within(PureWindowsPath("C:/loops/loop/scratch/s1"), (PureWindowsPath(folder),)) is holds
+
+
+@pytest.mark.parametrize("one_turn", [False, True])
+def test_a_session_is_started_in_the_job_of_its_scratch_folder(tmp_path, monkeypatch, one_turn):
+    class Started(Exception):
+        pass
+
+    def start(argv, scratch, **options):
+        asked.append((argv, scratch))
+        raise Started
+
+    asked = []
+    monkeypatch.setattr(jobs, "start", start)
+    spec = session.SessionSpec(engine=engine.CLAUDE, program="claude", session_id="s1", resume=False, prompt="", workdir=tmp_path,
+                               route=session.Route("opus", None), system_file=None, settings=None, log=tmp_path / "log" / "s.jsonl",
+                               variables={"AGENT_SCRATCH": "C:/scratch/s1"}, one_turn=one_turn)
+    with pytest.raises(Started):
+        session.run_session(spec)
+    assert [scratch for _, scratch in asked] == [None if one_turn else "C:/scratch/s1"] and asked[0][0][0] == "claude"
+
+
+@posix
 def test_never_the_process_that_asks_or_one_it_descends_from(tmp_path):
     asks = "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from agentloop import runner; print(runner.end_left(Path(sys.argv[2])))"
     outer = "import subprocess, sys; sys.exit(subprocess.run([sys.executable, '-c', *sys.argv[1:]]).returncode)"
