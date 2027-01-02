@@ -80,6 +80,9 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	voice.finish()
 	Background.finish()
+	# After the threads, which may just have written a report.
+	if outbox != null:
+		outbox.finish()
 	errors.finish()
 	if _sender != null:
 		_sender.free()

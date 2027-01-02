@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -525,6 +526,106 @@ def test_a_part_that_fails_late_or_never_answers_can_be_left_out(served, game):
 def test_a_game_that_ends_while_it_sends_leaves_no_recording(served, game):
     assert _clean(game.run("ended", *_server(served))) == {"at_work": 1}
     assert [f for f in game.home.rglob("*") if f.suffix in (".wav", ".webm")] == []
+
+
+@pytest.fixture
+def silent():
+    """The address of a server that takes connections and never answers."""
+    with socket.socket() as listening:
+        listening.bind(("127.0.0.1", 0))
+        listening.listen(20)
+        yield f"http://127.0.0.1:{listening.getsockname()[1]}"
+
+
+def _outbox(game):
+    [folder] = [d for d in game.home.rglob("outbox") if d.is_dir()]
+    return folder
+
+
+def _kinds(files):
+    return sorted(f.rpartition(".")[2] for f in files)
+
+
+def _both_arrived(served):
+    """The two reports of main.gd's unsent(), whole and in their order."""
+    first, second = (r["text"] for r in _filed(served))
+    assert first.split("\n")[0] == "The first" and second.split("\n")[0] == "The second"
+    pictures = re.findall(r"!\[[^\]]*\]\((images/proj/[^)]+\.webp)\)", first)
+    [sound] = re.findall(r"!\[transcribe\]\((sounds/proj/[^)]+)\)", first)
+    assert len(pictures) == 2 and all((served.root / "agent" / p).read_bytes()[:4] == b"RIFF" for p in pictures)
+    assert (served.root / "agent" / sound).stat().st_size > 1000
+    assert json.loads(_fetched(served, first, "tree.json.gz"))["nodes"]
+
+
+def test_what_was_not_sent_when_the_game_ended_is_sent_by_the_next(served, game, silent):
+    key = Path(_server(served)[1])
+    left = _clean(game.run("unsent", silent, str(key), "quit"))
+    assert _kinds(left["files"]) == ["alive", "report", "report"] and _filed(served) == []
+    # A game that quits says so, and the next need not wait to see that it is silent.
+    assert _kinds(f.name for f in _outbox(game).iterdir()) == ["report", "report"]
+    everything = {f: f.read_bytes() for f in game.home.rglob("*") if f.is_file()}
+    assert not [f for f, raw in everything.items() if key.read_bytes() in raw]
+    assert not [f for f, raw in everything.items() if f.parent == _outbox(game) and silent.encode() in raw]
+
+    # Damaged ones, one of them cut short, are put aside and stop nothing, though they are the oldest.
+    whole = next(_outbox(game).glob("*.report")).read_bytes()
+    (_outbox(game) / "1-1_0000000000000001-aaaaaaaa.report").write_bytes(whole[:-10])
+    (_outbox(game) / "1-1_0000000000000002-aaaaaaaa.report").write_bytes(b"")
+    run = game.run("resumed", *_server(served), "40", "20")
+    assert _clean(run) == {"failure": "", "arrived": 2, "others": False, "files": run.result["files"]}
+    assert _kinds(run.result["files"]) == ["damaged", "damaged"] and "could not be read" in run.said
+    _both_arrived(served)
+    assert _clean(game.run("resumed", *_server(served), "2", "20"))["arrived"] == 0
+    assert len(_filed(served)) == 2
+
+
+def test_a_server_that_stops_reading_holds_up_no_frame(game, silent):
+    result = _clean(game.run("stalled", silent))
+    assert result["problem"] == "it took too long" and 2000 <= result["took"] < 5000
+    assert result["longest_frame"] < 1000
+
+
+def test_a_killed_games_reports_are_taken_over_once_it_is_silent(served, game, silent):
+    left = game.run("unsent", silent, _server(served)[1], "kill").result
+    assert _kinds(left["files"]) == ["alive", "report", "report"]
+    [alive] = _outbox(game).glob("*.alive")
+    before = sorted(f.name for f in _outbox(game).iterdir())
+    os.utime(alive)
+    held = _clean(game.run("resumed", *_server(served), "1.5", "20"))
+    assert held == {"failure": "", "arrived": 0, "others": True, "files": held["files"]}
+    assert sorted(held["files"]) == before and _filed(served) == []
+    # It falls silent while the next game runs already, which looks again.
+    os.utime(alive)
+    assert _clean(game.run("resumed", *_server(served), "40", "3")) == {
+        "failure": "", "arrived": 2, "others": False, "files": []}
+    _both_arrived(served)
+
+
+def test_a_report_whose_answer_was_lost_is_not_filed_again_by_the_next_game(served, game, losing):
+    left = _clean(game.run("unsent", losing.url, _server(served)[1], "settle"))
+    assert "could not be reached" in left["failure"] and _kinds(left["files"]) == ["alive", "report", "sent"]
+    asked = list(losing.asked)
+    assert asked.count("/v1/append") == 1
+    assert _clean(game.run("resumed", losing.url, _server(served)[1], "40", "20")) == {
+        "failure": "", "arrived": 1, "others": False, "files": []}
+    # Nothing but the questions who it is, and whether the tracker has it.
+    assert losing.asked[len(asked):] == ["/account/me", "/v1/node"]
+    [request] = _filed(served)
+    assert request["text"].startswith("The first")
+
+
+def test_a_report_that_another_game_took_over_is_left_to_it(served, game):
+    result = _clean(game.run("taken", *_server(served)))
+    assert result["failed"] and result["end"] == "" and result["waiting"] == 0
+    assert _kinds(result["files"]) == ["report"] and _filed(served) == []
+
+
+def test_what_was_left_out_stays_out_in_the_next_game(served, game):
+    result = _clean(game.run("left_out", *_server(served)))
+    assert result["first"].startswith("The part broke.") and "could not be reached" in result["second"]
+    assert _clean(game.run("resumed", *_server(served), "40", "20"))["arrived"] == 1
+    [request] = _filed(served)
+    assert request["text"].startswith("Decided") and "The part broke." in request["text"]
 
 
 def test_a_wrong_key_is_said_and_the_report_stays(served, game, tmp_path):

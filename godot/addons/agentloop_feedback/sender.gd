@@ -3,8 +3,12 @@ extends Node
 ## last, so that an agent never picks up half a report. What was kept is remembered: trying again after a failure
 ## sends only the rest.
 
+## Another part of the report is in the tracker, and progress() has changed.
+signal advanced
+
 const Settings = preload("settings.gd")
 const Background = preload("background.gd")
+const Request = preload("request.gd")
 const SECONDS: float = 120.0
 
 ## The report's folder among the tracker's files, and the moment that names its request there.
@@ -14,6 +18,8 @@ var _added: String
 var _kept: Dictionary[String, String] = {}
 ## The request was sent once and no answer came, so the tracker may have it.
 var _unanswered: bool = false
+## Asked right before the request is filed, if it is set: false stops it there, without an error.
+var may_file: Callable
 var _settings: Settings
 var _key: String
 
@@ -23,6 +29,27 @@ func _init() -> void:
 	var second: String = Time.get_datetime_string_from_unix_time(int(now))
 	_added = "%s.%06d+00:00" % [second, int((now - floorf(now)) * 1000000.0)]
 	_folder = "feedback/%sZ-%08x" % [second.replace("-", "").replace(":", ""), randi()]
+
+
+## What another run of the game needs, to go on as this sender. It does not change.
+func identity() -> Dictionary:
+	return {"folder": _folder, "added": _added}
+
+
+## How far it got.
+func progress() -> Dictionary:
+	return {"tracker": Settings.of_project(Settings.TRACKER), "kept": _kept}
+
+
+## Goes on as the one that gave these two, in a run of the game that has ended. That may have sent the request, and
+## had no time to note it.
+func resume(identity_of_it: Dictionary, progress_of_it: Dictionary) -> void:
+	_folder = str(identity_of_it.get("folder", _folder))
+	_added = str(identity_of_it.get("added", _added))
+	_unanswered = true
+	# The paths are in the tracker's own folder.
+	if progress_of_it.get("tracker") == Settings.of_project(Settings.TRACKER) and progress_of_it.get("kept") is Dictionary:
+		_kept.assign(progress_of_it["kept"])
 
 
 ## What would keep any report from being sent and can be known without asking the server, or "".
@@ -67,11 +94,14 @@ func _file(tracker: String, owner_name: String, text: String) -> String:
 		"added": {"Timestamp": _added}, "owner": {"String": owner_name}, "text": {"String": text},
 	}
 	var target: Dictionary = {"document": tracker, "address": "project/Inbox"}
+	if may_file.is_valid() and not may_file.call():
+		return ""
 	if _unanswered:
 		var there: Dictionary = await _ask(
 				HTTPClient.METHOD_GET, "/v1/node", {"document": tracker, "address": "project/Inbox/[%s]" % _added})
-		if there["error"] == "":
-			return ""
+		# Anything but a plain no leaves it open whether it is there.
+		if there["code"] != 404:
+			return there["error"]
 	var filed: Dictionary = await _ask(HTTPClient.METHOD_POST, "/v1/append", target, _json({"fields": fields}))
 	_unanswered = filed["code"] == 0
 	return filed["error"]
@@ -87,6 +117,7 @@ func _keep(tracker: String, file: Dictionary, known_by: String) -> String:
 		var put: Dictionary = await _ask(HTTPClient.METHOD_PUT, "/v1/file", {"doc": tracker, "path": path}, data)
 		if put["error"] == "":
 			_kept[known_by] = path
+			advanced.emit()
 		return put["error"]
 	var command: String = "save_overseer_audio" if mime.begins_with("audio/") else "save_overseer_image"
 	var body: PackedByteArray = await Background.run(_packed.bind(tracker, mime, data))
@@ -95,6 +126,7 @@ func _keep(tracker: String, file: Dictionary, known_by: String) -> String:
 		if not saved["answer"].get("result") is String:
 			return "The server did not say where it kept it."
 		_kept[known_by] = saved["answer"]["result"]
+		advanced.emit()
 	return saved["error"]
 
 
@@ -119,41 +151,28 @@ static func _json(value: Dictionary) -> PackedByteArray:
 ## The sentences name neither the key nor the address.
 func _ask(method: HTTPClient.Method, route: String, query: Dictionary = {},
 		body: PackedByteArray = PackedByteArray()) -> Dictionary:
-	var http: HTTPRequest = HTTPRequest.new()
-	http.timeout = SECONDS
-	http.use_threads = true
-	# A redirect would take the key along to wherever it points.
-	http.max_redirects = 0
-	add_child(http)
-	var url: String = _settings.server + route
 	if not query.is_empty():
-		url += "?" + HTTPClient.new().query_string_from_dict(query)
+		route += "?" + HTTPClient.new().query_string_from_dict(query)
 	var headers: PackedStringArray = ["Authorization: Bearer " + _key]
 	if method == HTTPClient.METHOD_POST:
 		headers.append("Content-Type: application/json")
-	if http.request_raw(url, headers, method, body) != OK:
-		http.queue_free()
+	var got: Dictionary = await Background.run(Request.run.bind(_settings.server, route, method, headers, body, SECONDS))
+	if got["problem"] == Request.NO_ADDRESS:
 		return {"code": 0, "answer": {}, "error": "The server's address in the settings is not one."}
-	var got: Array = await http.request_completed
-	http.queue_free()
-	if got[0] == HTTPRequest.RESULT_REDIRECT_LIMIT_REACHED:
-		return {"code": got[1], "answer": {}, "error": "The server sends us on to another address: set that one."}
-	if got[0] != HTTPRequest.RESULT_SUCCESS:
-		var why: String = {
-			HTTPRequest.RESULT_CANT_RESOLVE: "its name is not known",
-			HTTPRequest.RESULT_CANT_CONNECT: "nothing answers there",
-			HTTPRequest.RESULT_TLS_HANDSHAKE_ERROR: "its certificate was not accepted",
-			HTTPRequest.RESULT_TIMEOUT: "it took too long",
-		}.get(got[0], "the connection broke")
-		return {"code": 0, "answer": {}, "error": "The server could not be reached: %s." % why}
+	if got["problem"] != "":
+		return {"code": 0, "answer": {}, "error": "The server could not be reached: %s." % got["problem"]}
+	var code: int = got["code"]
+	# It is not followed, as it would take the key along to wherever it points.
+	if code in [301, 302, 303, 307, 308]:
+		return {"code": code, "answer": {}, "error": "The server sends us on to another address: set that one."}
 	var json: JSON = JSON.new()
-	var read: bool = json.parse((got[3] as PackedByteArray).get_string_from_utf8()) == OK and json.data is Dictionary
+	var read: bool = json.parse((got["body"] as PackedByteArray).get_string_from_utf8()) == OK and json.data is Dictionary
 	var answer: Dictionary = json.data if read else {}
 	var error: String = ""
-	if got[1] == 401:
+	if code == 401:
 		error = "The server does not accept the key."
-	elif got[1] < 200 or got[1] >= 300:
-		error = ("The server refused it (%d). %s" % [got[1], answer.get("error", "")]).strip_edges()
+	elif code < 200 or code >= 300:
+		error = ("The server refused it (%d). %s" % [code, answer.get("error", "")]).strip_edges()
 	elif not read:
 		error = "What answers at that address is not an Overseer server."
-	return {"code": got[1], "answer": answer, "error": error}
+	return {"code": code, "answer": answer, "error": error}

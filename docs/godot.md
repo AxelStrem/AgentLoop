@@ -49,8 +49,9 @@ record it again. It stops by itself at eight minutes.
   The plugin looks for `ffmpeg` on the `PATH`, then in `/opt/homebrew/bin` and `/usr/local/bin`; for
   another place, give its full path in the overlay's Settings.
 - **What becomes of it:** the report marks the sound for transcription, and a loop whose `transcribe`
-  setting names an engine writes it down before it files the report. Nothing of a recording stays on
-  your machine once it is sent or discarded.
+  setting names an engine writes it down before it files the report. A
+  recording stays on your machine until it is sent or discarded, also when the game stops before that: see
+  [Sending behind the game](#sending-behind-the-game).
 
 ## Pointing at nodes
 
@@ -146,14 +147,24 @@ or that the microphone gave no sound.
 the settings to correct. Those behind it wait, to keep the order.
 
 - **Try again** sends only what is missing, and never files a report twice. It is not tried again by itself.
-- **Later,** or Escape, goes back to the game. The report is tried again when you send the next one. To see
-  the window before that, press the hotkey and Cancel.
+- **Later,** or Escape, goes back to the game. The report is tried again when you send the next one, or
+  when the game starts again. To see the window before that, press the hotkey and Cancel.
 - **Throw away** gives the report up, at a second press, and goes on with the next.
 
 If you are writing another report just then, the overlay says it in a line instead, and the window comes up
 if you cancel.
 
-**Do not stop the game right after Send:** a report still on its way, or left for later, is lost with it.
+**When the game stops first,** a report still on its way, or left for later, is not lost. It is kept on your
+machine, and sent behind the game when you next start it, before any new one.
+
+- **Where:** in `agentloop_feedback/outbox` in the game's user data folder (Project > Open User Data Folder in the
+  editor), with its words, pictures, recording and files, until it is in the tracker or thrown away. Neither the
+  key nor the server's address is there. Deleting the folder gives up what is in it.
+- **After the editor's Stop** or a crash, it can take up to half a minute until the next game sends them: it first
+  makes sure that the other no longer runs, as two games of one project may be open at once.
+- **Not covered:** the second or so after Send in which pictures and sound are made small. If the game stops
+  then, that report is lost.
+- **One that cannot be read** is set aside there as `.damaged`, with a warning in the output.
 
 ## Good to know
 

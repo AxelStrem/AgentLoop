@@ -245,6 +245,96 @@ func ended(args: PackedStringArray) -> Dictionary:
 	return {"at_work": feedback.voice._handed_over.size()}
 
 
+func kept_files() -> Array:
+	var folder: String = "user://agentloop_feedback/outbox"
+	return Array(DirAccess.get_files_at(folder)) if DirAccess.dir_exists_absolute(folder) else []
+
+
+## Two reports, the first with a drawing and a recording, which are not sent when the game ends: it quits, or is killed
+## as the editor's Stop does it. With `settle` it ends once the first has failed.
+func unsent(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	await send_at_once("The first", Vector2(0.4, 0.5), 0.5)
+	if args[2] != "settle":
+		await open()
+		feedback.overlay.words.text = "The second"
+		feedback.overlay.submit()
+	while not feedback.outbox.reports.all(func(report: RefCounted) -> bool: return report.whole):
+		await get_tree().process_frame
+	var found: Dictionary = {"failure": await settled() if args[2] == "settle" else "", "files": kept_files()}
+	if args[2] == "kill":
+		print("RESULT ", JSON.stringify(found))
+		OS.kill(OS.get_process_id())
+		await seconds(30)
+	return found
+
+
+## The game started again. It waits for what was kept, for so many seconds at most, and takes another game for stopped
+## after as many as are given last.
+func resumed(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	feedback.outbox.kept.look_msec = 200
+	feedback.outbox.kept.stale = args[3].to_float()
+	var arrived: Array = [0]
+	feedback.sent.connect(func() -> void: arrived[0] += 1)
+	var until: int = Time.get_ticks_msec() + int(args[2].to_float() * 1000)
+	while Time.get_ticks_msec() < until and feedback.outbox.failure == "" \
+			and (feedback.outbox.kept.others or not feedback.outbox.reports.is_empty()):
+		await get_tree().process_frame
+	return {"failure": feedback.outbox.failure, "arrived": arrived[0], "others": feedback.outbox.kept.others, "files": kept_files()}
+
+
+## Another game took the report over while this one stood still. This one then leaves it alone.
+func taken(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep("http://127.0.0.1:9", args[1])
+	await open()
+	feedback.overlay.words.text = "Theirs"
+	var found: Dictionary = {"failed": await submitted() != ""}
+	var folder: String = "user://agentloop_feedback/outbox/"
+	for file: String in kept_files():
+		if file.ends_with(".report"):
+			DirAccess.rename_absolute(folder + file, folder + "1-1_" + file.get_slice("_", 1))
+	feedback.settings.keep(args[0], args[1])
+	feedback.failed_panel.again_button.pressed.emit()
+	found["end"] = await settled()
+	found["waiting"] = feedback.outbox.reports.size()
+	found["files"] = kept_files()
+	return found
+
+
+## A part that failed is left out at Try again, and then the server does not answer.
+func left_out(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep("http://127.0.0.1:9", args[1])
+	var part: RefCounted = load("res://late_part.gd").new()
+	part.refusal = ""
+	feedback.add_contributor(part)
+	await open()
+	feedback.overlay.words.text = "Decided"
+	var found: Dictionary = {"first": await submitted()}
+	feedback.failed_panel.again_button.pressed.emit()
+	found["second"] = await settled()
+	return found
+
+
+## An upload too big for the system to take in, to a server that reads nothing: the frames go on, and it gives up in time.
+func stalled(args: PackedStringArray) -> Dictionary:
+	var big: PackedByteArray = PackedByteArray()
+	big.resize(60_000_000)
+	var script: GDScript = load("res://addons/agentloop_feedback/request.gd")
+	var start: int = Time.get_ticks_msec()
+	var done: Array = []
+	var ask: Callable = func() -> void:
+		done.append(await feedback.Background.run(script.run.bind(args[0], "/", HTTPClient.METHOD_PUT, PackedStringArray(), big, 2.0)))
+	ask.call()
+	var last: int = start
+	var longest: int = 0
+	while done.is_empty():
+		await get_tree().process_frame
+		longest = maxi(longest, Time.get_ticks_msec() - last)
+		last = Time.get_ticks_msec()
+	return {"problem": done[0]["problem"], "took": last - start, "longest_frame": longest}
+
+
 ## A part of a report as the plugin's other parts will be.
 func contributor(args: PackedStringArray) -> Dictionary:
 	feedback.settings.keep(args[0], args[1])

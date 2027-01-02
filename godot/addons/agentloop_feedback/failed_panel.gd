@@ -111,7 +111,7 @@ func _build(settings: Settings) -> void:
 	buttons.add_child(throw_button)
 	buttons.add_spacer(false)
 	later_button.text = "Later"
-	later_button.tooltip_text = "It is tried again with the next report you send. Escape does the same."
+	later_button.tooltip_text = "It is tried again with the next report you send, or when the game starts again. Escape does the same."
 	later_button.pressed.connect(later)
 	buttons.add_child(later_button)
 	again_button.text = "Try again"

@@ -1,6 +1,9 @@
 extends RefCounted
 ## Work off the main thread, awaited on it: `await Background.run(callable)`.
 
+## The game ends: work that waits for something outside it gives up.
+static var ending: bool = false
+
 static var _threads: Array[Thread] = []
 
 
@@ -17,6 +20,7 @@ static func run(work: Callable) -> Variant:
 
 ## Before the game ends: a thread must be waited for, and whoever awaits it will not wake again.
 static func finish() -> void:
+	ending = true
 	for thread: Thread in _threads:
 		if thread.is_started():
 			thread.wait_to_finish()
