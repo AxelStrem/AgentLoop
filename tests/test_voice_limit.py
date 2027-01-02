@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 from agentloop import accounts, colours, config, engine, loop, session, usage, voice
 
+from fake_accounts import account, put_on, settings_of
+
 REFUSED = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1_800_003_600}
 
 
@@ -70,9 +72,7 @@ def bare_run(tmp_path: Path, monkeypatch, results, clock=None) -> loop.Run:
     run.loop = SimpleNamespace(name="l", overseer=None)
     run.project_env = {}
     run.on_start = None
-    run.project_def = SimpleNamespace(description="A project.")
-    run.worker = SimpleNamespace(name="acct", claude=None, routes={}, prices={}, sign_in=None, sign_in_kind="login", extra_usage=False,
-                                 assigned_only=False)
+    put_on(run, monkeypatch, settings_of(tmp_path, account("acct")))
     run.states = []
     run.claims = []
     run.heard = []

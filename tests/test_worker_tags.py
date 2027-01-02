@@ -1,6 +1,6 @@
-"""Which items a worker may take, by their tags, for each loop (item account-tag-rules): the setting;
+"""Which items an account may take, by their tags, for each loop (item account-tag-rules): the setting;
 what tracker.py's `next` and `queue` make of `--takers`, on the stub server of test_tracker.py and on
-overseer-server; the pick held to the workers an item is for; the loop, on the bare Run of
+overseer-server; the pick held to the accounts an item is for; the loop, on the bare Run of
 test_choose.py with a tracker that answers `next` from a list; and the tags the page is given."""
 import json
 import threading
@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import accounts, choose, config, loop, server
+from agentloop import accounts, config, loop, server
 
-from test_choose import NOW, a_loop, auto_run, everyone_alive, folders, home, rate, reach, settings_of, worker  # noqa: F401 - home is a fixture
+from fake_accounts import account, own_workers, put_on, settings_of
+from test_choose import NOW, auto_run, folders, home, pick, rate, reports  # noqa: F401 - home is a fixture
 from test_quick_add import DOC as SERVED_DOC, served, tool  # noqa: F401 - served is a fixture
 from test_resume import done, repo  # noqa: F401 - repo is a fixture
 from test_tracker import DOC, StubServer, tracker
@@ -25,26 +26,26 @@ NOT_UI = {"exclude": ["ui"]}
 # The setting
 
 def test_it_is_checked():
-    check = lambda value: config.check_run_settings("s", "settings", {"workerTags": value})
+    check = lambda value: config.check_run_settings("s", "settings", {"accountTags": value}, config.WORK_FORMAT, [account("a")])
     check({"a": {"require": ["ui", "core"], "exclude": ["docs"]}, "gone": {}, "b": {"exclude": []}})
-    for wrong, where in ((["a"], "workerTags"), ({"a": ["ui"]}, "workerTags.a"), ({"a": {"only": ["ui"]}}, "workerTags.a"),
-                         ({"a": {"require": "ui"}}, "workerTags.a.require"), ({"a": {"exclude": [1]}}, "workerTags.a.exclude"),
+    for wrong, where in ((["a"], "accountTags"), ({"a": ["ui"]}, "accountTags.a"), ({"a": {"only": ["ui"]}}, "accountTags.a"),
+                         ({"a": {"require": "ui"}}, "accountTags.a.require"), ({"a": {"exclude": [1]}}, "accountTags.a.exclude"),
                          ({"a": {"require": ["ui"], "exclude": ["ui"]}}, "requires and excludes ui")):
         with pytest.raises(config.ConfigError, match=where):
             check(wrong)
 
 
-def test_it_merges_per_worker_so_that_a_copy_can_clear_one():
-    merged = config.merge_layers({"workerTags": {"a": UI, "b": NOT_UI}}, {"workerTags": {"a": {}}})
-    assert merged["workerTags"] == {"a": {}, "b": NOT_UI}
+def test_it_merges_per_account_so_that_a_copy_can_clear_one():
+    merged = config.merge_layers({"accountTags": {"a": UI, "b": NOT_UI}}, {"accountTags": {"a": {}}})
+    assert merged["accountTags"] == {"a": {}, "b": NOT_UI}
 
 
 def test_only_a_loop_may_say_it(tmp_path):
-    with pytest.raises(config.ConfigError, match="settings.workerTags"):
-        config.check_project({"repos": ["x"], "settings": {"workerTags": {"a": UI}}}, "proj")
+    with pytest.raises(config.ConfigError, match="settings.accountTags"):
+        config.check_project({"repos": ["x"], "settings": {"accountTags": {"a": UI}}}, "proj")
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"format": 1, "defaults": {"workerTags": {"a": UI}}}), encoding="utf-8")
-    with pytest.raises(config.ConfigError, match="defaults.workerTags"):
+    path.write_text(json.dumps({"format": 2, "defaults": {"accountTags": {"a": UI}}}), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="defaults.accountTags"):
         config.load_settings(path)
 
 
@@ -82,20 +83,20 @@ def _next(server, capsys, takers=None, prefer=None):
     return json.loads(capsys.readouterr().out)
 
 
-def test_next_offers_what_one_of_the_workers_may_take(items, capsys):
+def test_next_offers_what_one_of_the_accounts_may_take(items, capsys):
     said = _next(items, capsys, {"a": NOT_UI, "b": {"require": ["core"]}})
     assert said["handle"] == "loop" and said["takers"] == ["a", "b"] and "page" in said["tagged"]
     said = _next(items, capsys, {"a": NOT_UI, "b": UI})
     assert said["handle"] == "page" and said["takers"] == ["b"] and "tagged" not in said
 
 
-def test_next_goes_on_only_to_an_item_the_worker_may_take(items, capsys):
+def test_next_goes_on_only_to_an_item_the_account_may_take(items, capsys):
     assert _next(items, capsys, {"a": NOT_UI}, prefer="bare")["preferred"] is True
     said = _next(items, capsys, {"a": NOT_UI}, prefer="page")
     assert said["preferred"] is False and "page" in said["tagged"]
 
 
-def test_next_signals_when_no_worker_may_take_any(items, capsys):
+def test_next_signals_when_no_account_may_take_any(items, capsys):
     said = _next(items, capsys, {"a": {"require": ["nothing-has-it"]}})
     assert said["signal"] and {"page", "loop", "bare"} <= set(said["tagged"])
     assert _next(items, capsys, {})["signal"]
@@ -126,36 +127,32 @@ def test_next_on_a_server_takes_the_option(served):
 
 # The pick
 
-def test_a_pick_is_held_to_the_workers_the_item_is_for(home):
+def test_a_pick_is_held_to_the_accounts_the_item_is_for(home):
     f = folders(home, "c1", "c2", "c3")
-    s = settings_of(home, *(worker(f"w{i}", claude=f[f"c{i}"], overseer=reach(home)) for i in (1, 2, 3)))
-    for name, used in (("w1", 0.1), ("w2", 0.6), ("w3", 0.3)):
-        accounts.save_usage(name, rate(used5=0.1, used7=used), NOW - 60)
-    pick = lambda only, **more: choose.pick(s, a_loop(), "a/projects/proj.os", alive=everyone_alive, now=NOW, only=only, **more)
-    assert pick(None).worker.name == "w1"
-    assert pick(["w2", "w3"]).worker.name == "w3"
-    # Force holds among them, and brings in none that is not.
-    assert pick(["w2", "w3"], modes={"w1": "force", "w2": "force"}).worker.name == "w2"
+    s = settings_of(home, *(account(f"w{i}", claude=f[f"c{i}"]) for i in (1, 2, 3)))
+    reports(w1=0.1, w2=0.6, w3=0.3)
+    assert pick(s).account.name == "w1"
+    assert pick(s, only=["w2", "w3"]).account.name == "w3"
     accounts.save_usage("w2", rate(used5=1.0, used7=0.1), NOW - 60)
-    assert pick(["w2"]).worker is None
+    assert pick(s, only=["w2"]).account is None
 
 
 # The loop
 
-def tag_run(tmp_path, monkeypatch, repo, home, items: list[tuple[str, str]], rules: dict, auto=True, **settings) -> loop.Run:
+def tag_run(tmp_path, monkeypatch, repo, home, items: list[tuple[str, str]], rules: dict, alone=False, **settings) -> loop.Run:
     """auto_run's loop with its `next` answered from `items`, (handle, tags), as tracker.py answers
-    it: each is taken off as its session runs. `run.worked` is (handle, account) of each session."""
-    (tmp_path / "run").mkdir()
+    it: each is taken off as its session runs. `run.worked` is (handle, account) of each session. With
+    `alone`, the loop has w1 and no other account."""
+    (tmp_path / "run").mkdir(exist_ok=True)
     run = auto_run(tmp_path, monkeypatch, repo, home, [], [])
     left = [{"handle": h, "labels": labels, "stage": "ready", "complexity": "low", "title": "T"} for h, labels in items]
     run.worked, run.left = [], left
-    run.auto = auto
-    run.overrides = {}
+    if alone:
+        put_on(run, monkeypatch, settings_of(home, run.machine.settings.accounts[0]))
     run.settings.update(settings)
     run._auto_start = lambda: run.settings["autoStart"]
-    looped = a_loop(tracker=run.tracker)
-    looped.settings = {"workerTags": rules}
-    run.machine.settings.loops = [looped]
+    run.loop.settings["accountTags"] = rules
+    run.machine.settings.loops = [run.loop]
     asked = run.read_tracker
 
     def read_tracker(*args):
@@ -176,7 +173,7 @@ def tag_run(tmp_path, monkeypatch, repo, home, items: list[tuple[str, str]], rul
         return dict(first, preferred=first["handle"] == prefer, **more)
 
     def invoke_item(item, *args):
-        run.worked.append((item["handle"], run.worker.name))
+        run.worked.append((item["handle"], run.account.name))
         left[:] = [i for i in left if i["handle"] != item["handle"]]
         return True
 
@@ -186,17 +183,11 @@ def tag_run(tmp_path, monkeypatch, repo, home, items: list[tuple[str, str]], rul
     return run
 
 
-def reports(**used7):
-    for name, used in used7.items():
-        accounts.save_usage(name, rate(used5=0.1, used7=used), NOW - 60)
-
-
-def test_each_item_goes_to_a_worker_its_tags_allow(tmp_path, monkeypatch, repo, home):
+def test_each_item_goes_to_an_account_its_tags_allow(tmp_path, monkeypatch, repo, home):
     run = tag_run(tmp_path, monkeypatch, repo, home, [("page", "ui"), ("core", "core"), ("page2", "ui")], {"w1": NOT_UI, "w2": UI})
     reports(w1=0.1, w2=0.9)
     assert run._loop() == 0
     assert run.worked == [("page", "w2"), ("core", "w1"), ("page2", "w2")]
-    assert " Auto: page is not for w1, by its tags; it is for w2." in run.lines
 
 
 def test_with_no_rules_next_is_asked_as_ever(tmp_path, monkeypatch, repo, home):
@@ -206,7 +197,7 @@ def test_with_no_rules_next_is_asked_as_ever(tmp_path, monkeypatch, repo, home):
     assert run._loop() == 0 and run.worked == [("page", "w1")]
 
 
-def test_an_item_whose_only_worker_is_blocked_is_passed_over(tmp_path, monkeypatch, repo, home):
+def test_an_item_whose_only_account_is_blocked_is_passed_over(tmp_path, monkeypatch, repo, home):
     run = tag_run(tmp_path, monkeypatch, repo, home, [("page", "ui"), ("core", "core")], {"w1": NOT_UI, "w2": UI})
     reports(w1=0.1, w2=1.0)
     awaited = []
@@ -217,7 +208,7 @@ def test_an_item_whose_only_worker_is_blocked_is_passed_over(tmp_path, monkeypat
     assert awaited == [["w2"]] and run.status["awaiting"] == ["w2"]
 
 
-def test_it_waits_for_the_blocked_worker_and_goes_on_once_it_is_free(tmp_path, monkeypatch, repo, home):
+def test_it_waits_for_the_blocked_account_and_goes_on_once_it_is_free(tmp_path, monkeypatch, repo, home):
     run = tag_run(tmp_path, monkeypatch, repo, home, [("page", "ui")], {"w1": NOT_UI, "w2": UI}, autoStartMinutes=10_000)
     reports(w1=0.1, w2=0.1)
     accounts.save_usage("w2", rate(used5=0.1, used7=1.0, days7=0.01), NOW - 60)
@@ -234,7 +225,7 @@ def test_it_waits_for_the_blocked_worker_and_goes_on_once_it_is_free(tmp_path, m
     assert at[0] - NOW < 3600 and run.status["awaiting"] == []
 
 
-def test_items_no_worker_may_take_do_not_keep_it_waiting(tmp_path, monkeypatch, repo, home):
+def test_items_no_account_may_take_do_not_keep_it_waiting(tmp_path, monkeypatch, repo, home):
     run = tag_run(tmp_path, monkeypatch, repo, home, [("docs", "docs")], {"w1": UI, "w2": UI})
     reports(w1=0.1, w2=1.0)
     run._idle = lambda awaiting=None: pytest.fail("nothing is awaited")
@@ -243,14 +234,14 @@ def test_items_no_worker_may_take_do_not_keep_it_waiting(tmp_path, monkeypatch, 
     assert any("kept by its tags" in line for line in run.lines)
 
 
-def test_a_loop_on_a_worker_of_its_own_passes_over_an_item(tmp_path, monkeypatch, repo, home):
-    run = tag_run(tmp_path, monkeypatch, repo, home, [("page", "ui"), ("core", "core")], {"w1": NOT_UI}, auto=False)
+def test_a_loop_with_one_account_passes_over_an_item(tmp_path, monkeypatch, repo, home):
+    run = tag_run(tmp_path, monkeypatch, repo, home, [("page", "ui"), ("core", "core")], {"w1": NOT_UI}, alone=True)
     run._over = run._refused = lambda: None
     assert run._loop() == 0
     assert run.worked == [("core", "w1")] and run.status["tagged"] == 1
 
 
-def test_a_session_goes_on_only_to_an_item_its_worker_may_take(tmp_path, monkeypatch, repo, home):
+def test_a_session_goes_on_only_to_an_item_its_account_may_take(tmp_path, monkeypatch, repo, home):
     run = tag_run(tmp_path, monkeypatch, repo, home, [("page", "ui"), ("core", "core")], {"w1": NOT_UI})
     run._over = run._refused = lambda: None
     run.tried = lambda *a: False
@@ -276,9 +267,9 @@ def test_the_page_is_given_the_trackers_tags(served, monkeypatch):
     path.parent.mkdir(parents=True, exist_ok=True)
     key = served.tmp / "agent.key"
     url = next(v for k, v in served.env.items() if k.endswith("URL"))
-    path.write_text(json.dumps({"format": 1, "workers": [
-        {"name": "w1", "overseer": {"server": url, "keyFile": str(key)}},
-        {"name": "w2", "overseer": {"server": url, "keyFile": str(served.tmp / "gone.key")}}],
+    path.write_text(json.dumps({"format": 2, "accounts": [{"name": "w1"}, {"name": "w2", "claude": "~/.claude-b"}], "workers": [
+        *own_workers("w1", overseer={"server": url, "keyFile": str(key)}),
+        *own_workers("w2", overseer={"server": url, "keyFile": str(served.tmp / "gone.key")})],
         "loops": [{"name": n, "tracker": SERVED_DOC, "worker": w, "repos": {}} for n, w in (("one", "w1"), ("two", "w2"))]}), encoding="utf-8")
     page = server.Server(0, token="t" * 24)
     threading.Thread(target=page.serve_forever, daemon=True).start()

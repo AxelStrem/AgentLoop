@@ -12,6 +12,8 @@ import pytest
 
 from agentloop import cliupdate, config, loop, server, session
 
+from fake_accounts import own_workers
+
 
 class Machine:
     """A made-up Homebrew prefix and home. `bin/<name>` stands for the link brew makes: what it
@@ -278,10 +280,10 @@ def test_a_command_that_hangs_is_ended(monkeypatch):
 
 # serve
 
-def test_on_a_deploy_the_workers_programs_are_updated_then_the_loops_started(machine, monkeypatch):
+def test_on_a_deploy_the_accounts_programs_are_updated_then_the_loops_started(machine, monkeypatch):
     claude = machine.cask("claude-code@latest", "claude")
     raw = config.empty_settings()
-    raw.update(claude=claude, workers=[{"name": "a", "claude": None}, {"name": "b", "claude": None}])
+    raw.update(claude=claude, accounts=[{"name": "a", "claude": None}, {"name": "b", "claude": None}], workers=own_workers("a"))
     config.save_settings(raw)
     cliupdate.then(lambda: machine.ran.append("loops"), machine.said.append).join(20)
     assert machine.ran == ["brew update --quiet", "brew upgrade --cask claude-code@latest", "loops"]

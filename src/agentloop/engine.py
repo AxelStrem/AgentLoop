@@ -1,15 +1,15 @@
-"""The agent program a worker's sessions run on, behind one interface (item engine-seam): finding
+"""The agent program an account's sessions run on, behind one interface (item engine-seam): finding
 it, its command line, variables and settings file, what its stream says, its transcripts, its
 accounts and their logins, and asking an account whether its usage is back.
 
 `Engine` is the interface, and `Claude`, `Codex` (item codex-engine) and `OpenCode` (item
 opencode-go), which is Codex on OpenCode Go's models, what implements it. The
-loop, the page and the command line ask `of(worker)` for a worker's engine and never name a
+loop, the page and the command line ask `of(account)` for an account's engine and never name a
 program's own flags, files or variables themselves. What is the same whichever program runs is
 elsewhere: running a session to its end is session.py's, waiting a limit out usage.py's, and the
-workers in the settings accounts.py's.
+accounts in the settings accounts.py's.
 
-A worker's account is, to its engine, the folder its settings name for it, or None for the folder
+An account is, to its engine, the folder its settings name for it, or None for the folder
 the program uses by itself; every method that takes an `account` takes that.
 
 The script has no Codex: what that does otherwise is said at its class. The script's side, for
@@ -20,7 +20,7 @@ stream), `Describe-Tool`, `Find-Transcript`, `Remove-Transcript`, `Get-ResumeCom
 folder with no `.credentials.json` is only warned about.
 
 Differences from the script, each deliberate:
-- A worker whose `claude` is null runs with no CLAUDE_CONFIG_DIR at all, even one the app was
+- An account whose `claude` is null runs with no CLAUDE_CONFIG_DIR at all, even one the app was
   started with: docs/settings.md says null is the default account. The script leaves the window's.
 - The resume command is written for the OS it is shown on: PowerShell's on Windows, as the script
   writes it, and sh's on macOS and Linux (untried here: this machine is Windows).
@@ -33,13 +33,13 @@ Differences from the script, each deliberate:
 - What it says beyond the login - the email, the organisation - is never kept, logged or shown.
 - The command shown for logging in is `claude auth login`, where the script says to run claude and
   type /login.
-- A worker may sign in with a token (`claude setup-token`) or an API key, held in an environment
+- An account may sign in with a token (`claude setup-token`) or an API key, held in an environment
   variable its `signIn` names (item claude-container), for a container where nobody runs
   `claude auth login` at a desktop. Its status is claude's, asked with that variable set; the
   secret is never shown, and a variable that is not set is said so with no claude call.
 - A probe that has not answered in `usage.PROBE_TIMEOUT` seconds counts as not back, where the
   script waits for claude as long as it takes. Its command line is a list, never a shell string.
-- A worker on an API key has no five-hour or weekly window: it is billed per use. Its session
+- An account on an API key has no five-hour or weekly window: it is billed per use. Its session
   counts as stopped by a limit only when a rate report refuses it, never because the error's text
   says "limit" - an API rate limit or a spent balance is a failed session, not an hour of waiting.
 """
@@ -71,7 +71,7 @@ STATUS_TIMEOUT = 30
 
 @dataclass
 class Found:
-    """An account's folder on this PC that no worker names yet."""
+    """An account's folder on this PC that the settings do not name yet."""
 
     name: str
     account: str | None
@@ -114,7 +114,7 @@ class Login:
 # The interface
 
 class Engine(ABC):
-    """One agent program. It keeps nothing of a session or a worker: what a call needs is given to
+    """One agent program. It keeps nothing of a session or an account: what a call needs is given to
     it, so one instance serves every loop."""
 
     # The program's name, as messages write it.
@@ -127,38 +127,38 @@ class Engine(ABC):
     home_variable: str
     home_name: str
     # Whether the models a project's routes name are this program's: they are Claude's. One whose
-    # they are not is told no model, unless its worker names one (item codex-worker).
+    # they are not is told no model, unless the choice of `work` names one (item codex-worker).
     project_models: bool
     # For one whose they are not: the run setting that names its own for each route, and the model
-    # of a route neither that nor its worker names one for; empty leaves it to the program.
+    # of a route neither that nor the choice of `work` names one for; empty leaves it to the program.
     routes_setting: str = ""
     default_model: str = ""
     # The file in an account's folder that signing in writes, and the variables of the app's own
-    # environment that sign every worker in instead.
+    # environment that sign every account in instead.
     login_file: str
     sign_in_names: tuple[str, ...]
     # Whether its reader is given what the program says on stderr (`aside`), rather than that going
     # where the app's own goes.
     reads_stderr = False
-    # Whether a worker with no `signIn` signs in by a login in its folder, which then has to be there.
+    # Whether an account with no `signIn` signs in by a login in its folder, which then has to be there.
     signs_in_by_folder = True
     # Whether an account signed in to with an API key has usage windows, as a plan has, rather than
     # being billed per use.
     key_has_windows = False
 
-    def per_use(self, worker: config.Worker) -> bool:
-        """Whether the worker's sessions are billed per use, with no window to wait out or to show."""
-        return worker.sign_in_kind == "apiKey" and not self.key_has_windows
+    def per_use(self, account: config.Account) -> bool:
+        """Whether the account's sessions are billed per use, with no window to wait out or to show."""
+        return account.sign_in_kind == "apiKey" and not self.key_has_windows
 
-    def same_account(self, a: config.Worker, b: config.Worker) -> bool:
-        """Whether two workers of this engine are on one account."""
+    def same_account(self, a: config.Account, b: config.Account) -> bool:
+        """Whether two accounts of this engine are one sign-in."""
         return self.same_home(self.account(a), self.account(b))
 
     # An account's folder
 
     @abstractmethod
-    def account(self, worker: config.Worker) -> str | None:
-        """The account the worker's settings name, or None for the default one."""
+    def account(self, account: config.Account) -> str | None:
+        """The folder the account's settings name, or None for the default one."""
 
     def home(self, account: str | None) -> Path:
         """The folder a session on the account runs on: the one named, or the one the program uses
@@ -188,7 +188,7 @@ class Engine(ABC):
         return _same_folder(config.expand(a), config.expand(b))
 
     def suggest_name(self, account: str | None) -> str:
-        """A worker's name for an account: `default`, or its folder's name less `.claude-`."""
+        """A name for an account: `default`, or its folder's name less `.claude-`."""
         if self.normalize(account) is None:
             return "default"
         return self._suggest(config.expand(account))
@@ -199,8 +199,8 @@ class Engine(ABC):
         return re.sub(r"[^a-z0-9_-]", "-", base) or "account"
 
     @abstractmethod
-    def found(self, workers: list[config.Worker], home: Path | None = None) -> list[Found]:
-        """The accounts on this PC that no worker names yet, each with a name to suggest."""
+    def found(self, accounts: list[config.Account], home: Path | None = None) -> list[Found]:
+        """The accounts on this PC that the settings do not name yet, each with a name to suggest."""
 
     # The program, and what its sessions are told of it
 
@@ -295,7 +295,7 @@ class Engine(ABC):
 
     @abstractmethod
     def sign_in_variables(self, sign_in: dict | None, environ: dict[str, str] | None = None) -> dict[str, str | None]:
-        """The variables a worker's `signIn` gives its sessions, the secret read from the one it
+        """The variables an account's `signIn` gives its sessions, the secret read from the one it
         names. One named but not set is a SessionError naming the variable, never a value."""
 
     @abstractmethod
@@ -310,16 +310,16 @@ class Engine(ABC):
     @abstractmethod
     def login_argv(self, program: str, sign_in: dict | None) -> list[str]:
         """What `accounts login --run` runs. A SessionError when the program cannot make what the
-        worker signs in with."""
+        account signs in with."""
 
     @abstractmethod
     def sign_in_line(self, account: str | None, sign_in: dict | None, environ: dict[str, str] | None = None) -> str:
-        """How a worker's sessions sign in, naming the variable a secret is in and never the
+        """How an account's sessions sign in, naming the variable a secret is in and never the
         secret."""
 
     @abstractmethod
     def sign_in_hint(self, sign_in: dict) -> str:
-        """What a person does to give a worker with a `signIn` its secret."""
+        """What a person does to give an account with a `signIn` its secret."""
 
 
 # Claude
@@ -377,12 +377,12 @@ class Claude(Engine):
     login_file = ".credentials.json"
     sign_in_names = tuple(config.SIGN_IN.values())
 
-    def account(self, worker: config.Worker) -> str | None:
-        return worker.claude
+    def account(self, account: config.Account) -> str | None:
+        return account.claude
 
-    def found(self, workers: list[config.Worker], home: Path | None = None) -> list[Found]:
+    def found(self, accounts: list[config.Account], home: Path | None = None) -> list[Found]:
         """`~/.claude` as the default account and every `~/.claude-account*` folder, less the ones
-        a worker already names."""
+        the settings already name."""
         home = home or Path.home()
         candidates: list[tuple[str, Path, bool]] = []
         if (home / ".claude").is_dir():
@@ -390,18 +390,18 @@ class Claude(Engine):
         for folder in sorted(home.glob(".claude-account*"), key=lambda p: p.name.lower()):
             if folder.is_dir():
                 candidates.append((self._suggest(folder), folder, False))
-        taken = {w.name for w in workers}
+        taken = {a.name for a in accounts}
         result = []
         for name, folder, is_default in candidates:
-            account = None if is_default else config.home_relative(folder)
-            # same_home counts a worker naming ~/.claude by its path as the default account too.
-            if any(of(w) is self and self.same_home(self.account(w), account) for w in workers):
+            folder_named = None if is_default else config.home_relative(folder)
+            # same_home counts an account naming ~/.claude by its path as the default account too.
+            if any(of(a) is self and self.same_home(self.account(a), folder_named) for a in accounts):
                 continue
             suggested, n = name, 2
             while suggested in taken:
                 suggested, n = f"{name}-{n}", n + 1
             taken.add(suggested)
-            result.append(Found(suggested, account, folder))
+            result.append(Found(suggested, folder_named, folder))
         return result
 
     # The program
@@ -560,24 +560,24 @@ class Claude(Engine):
 
     def sign_in_variables(self, sign_in: dict | None, environ: dict[str, str] | None = None) -> dict[str, str | None]:
         """The secret (item claude-container) as the variable claude reads it from, and the other
-        of the two removed, so that one worker never runs on both. A worker with none leaves both
-        as the app has them: a container that sets one for every worker keeps it."""
+        of the two removed, so that one account never runs on both. An account with none leaves both
+        as the app has them: a container that sets one for every account keeps it."""
         if not sign_in:
             return {}
         kind, variable = next(iter(sign_in.items()))
         value = (os.environ if environ is None else environ).get(variable)
         if not value:
-            raise SessionError(f"{variable} is not set: the worker signs in to Claude with the {_SIGN_IN_WHAT[kind]} it holds.")
+            raise SessionError(f"{variable} is not set: the account signs in to Claude with the {_SIGN_IN_WHAT[kind]} it holds.")
         return {name: value if k == kind else None for k, name in config.SIGN_IN.items()}
 
     def status(self, program: str, account: str | None, timeout: float = STATUS_TIMEOUT, macos: bool | None = None,
                sign_in: dict | None = None, environ: dict[str, str] | None = None) -> Login:
-        """Asked of claude in the environment its sessions get. A worker that signs in with a token
+        """Asked of claude in the environment its sessions get. An account that signs in with a token
         or a key (`sign_in`) is asked with it set, and needs no folder: claude makes one as a
         session would."""
         macos = sys.platform == "darwin" if macos is None else macos
         folder = self.home(account)
-        # A token or key the app was started with reaches every worker with no signIn, as a
+        # A token or key the app was started with reaches every account with no signIn, as a
         # container's CLAUDE_CODE_OAUTH_TOKEN does: claude is asked with it, folder or none.
         inherited = any((os.environ if environ is None else environ).get(name) for name in config.SIGN_IN.values())
         try:
@@ -628,7 +628,7 @@ class Claude(Engine):
         return f"CLAUDE_CONFIG_DIR={shlex.quote(folder)} claude auth login"
 
     def login_argv(self, program: str, sign_in: dict | None) -> list[str]:
-        """`claude setup-token` for a token worker, which prints the token for the person to keep,
+        """`claude setup-token` for a token account, which prints the token for the person to keep,
         else `claude auth login`."""
         if not sign_in:
             return [program, "auth", "login"]
@@ -637,7 +637,7 @@ class Claude(Engine):
         return [program, "setup-token"]
 
     def sign_in_line(self, account: str | None, sign_in: dict | None, environ: dict[str, str] | None = None) -> str:
-        """Its token or key, else one the app's environment gives every worker, else the login in
+        """Its token or key, else one the app's environment gives every account, else the login in
         its folder."""
         environ = os.environ if environ is None else environ
         if sign_in:
@@ -804,7 +804,7 @@ class Codex(Engine):
     - **It names its sessions itself,** and each is resumed by that name.
     - **Its stream says nothing of the account's limits,** the context or the model. The file it saves
       the session in as it runs, its rollout, does, and is read beside the stream (`Rollout`, item
-      codex-usage). It counts tokens and never dollars: those come of the worker's own `prices`."""
+      codex-usage). It counts tokens and never dollars: those come of the account's own `prices`."""
 
     name = "codex"
     program = "codex"
@@ -821,18 +821,18 @@ class Codex(Engine):
     sign_in_names = ("CODEX_API_KEY",)
     reads_stderr = True
 
-    def account(self, worker: config.Worker) -> str | None:
-        return worker.codex
+    def account(self, account: config.Account) -> str | None:
+        return account.codex
 
-    def found(self, workers: list[config.Worker], home: Path | None = None) -> list[Found]:
-        """`~/.codex`, when somebody has logged in there and no worker is on it. Codex has no
+    def found(self, accounts: list[config.Account], home: Path | None = None) -> list[Found]:
+        """`~/.codex`, when somebody has logged in there and none of the settings is on it. Codex has no
         custom of naming others, as `~/.claude-account*` is Claude's."""
         folder = (home or Path.home()) / self.home_name
         if not (folder / "auth.json").is_file():
             return []
-        if any(of(w) is self and self.same_home(self.account(w), None) for w in workers):
+        if any(of(a) is self and self.same_home(self.account(a), None) for a in accounts):
             return []
-        taken = {w.name for w in workers}
+        taken = {a.name for a in accounts}
         name, n = self.name, 2
         while name in taken:
             name, n = f"{self.name}-{n}", n + 1
@@ -953,7 +953,7 @@ class Codex(Engine):
 
     def session_variables(self, account: str | None, sign_in: dict | None = None,
                           environ: dict[str, str] | None = None) -> dict[str, str | None]:
-        """The account's, and Claude's secrets taken out: a container gives them to every worker,
+        """The account's, and Claude's secrets taken out: a container gives them to every account,
         and another company's program has no use for them."""
         return {**dict.fromkeys(config.SIGN_IN.values()), **self.account_variables(account, sign_in, environ)}
 
@@ -1082,16 +1082,16 @@ class Codex(Engine):
             return {}
         kind, variable = next(iter(sign_in.items()))
         if kind != "apiKey":
-            raise SessionError("A Codex worker signs in by its folder's login or with an API key, not with a token.")
+            raise SessionError("A Codex account signs in by its folder's login or with an API key, not with a token.")
         value = (os.environ if environ is None else environ).get(variable)
         if not value:
-            raise SessionError(f"{variable} is not set: the worker signs in to Codex with the API key it holds.")
+            raise SessionError(f"{variable} is not set: the account signs in to Codex with the API key it holds.")
         return {"CODEX_API_KEY": value}
 
     def status(self, program: str, account: str | None, timeout: float = STATUS_TIMEOUT, macos: bool | None = None,
                sign_in: dict | None = None, environ: dict[str, str] | None = None) -> Login:
         """`codex login status`, which says it in words on stderr and makes no model call. It knows
-        nothing of CODEX_API_KEY, so a worker on a key is told by the variable alone. What it says
+        nothing of CODEX_API_KEY, so an account on a key is told by the variable alone. What it says
         besides the kind of login - part of the key - is never kept."""
         if sign_in:
             variable = next(iter(sign_in.values()))
@@ -1172,7 +1172,7 @@ class OpenCode(Codex):
     does, for every text model it has. Tried with codex-cli 0.180.0 on Linux; Windows and macOS are
     untried. What Go says of itself is read in opencode.py.
 
-    - **Its folder is a CODEX_HOME of its own,** `~/.codex-opencode` when the worker names none. The
+    - **Its folder is a CODEX_HOME of its own,** `~/.codex-opencode` when the account names none. The
       variable is always set, or a session would be Codex's, in `~/.codex`.
     - **The provider and the models are in the profile** written before each session, so the folder needs
       nothing in it. A second profile, `opencode-go`, has them alone, to resume a session by hand.
@@ -1194,14 +1194,14 @@ class OpenCode(Codex):
     # Where Go is, for a test to put another in its place.
     base = opencode.BASE
 
-    def account(self, worker: config.Worker) -> str | None:
-        return worker.opencode
+    def account(self, account: config.Account) -> str | None:
+        return account.opencode
 
-    def same_account(self, a: config.Worker, b: config.Worker) -> bool:
+    def same_account(self, a: config.Account, b: config.Account) -> bool:
         """The key's account, whatever the folders: by the variable it is in, never by the key."""
         return self._variable(a.sign_in) == self._variable(b.sign_in)
 
-    def found(self, workers: list[config.Worker], home: Path | None = None) -> list[Found]:
+    def found(self, accounts: list[config.Account], home: Path | None = None) -> list[Found]:
         """None: there is no login to find in a folder."""
         return []
 
@@ -1310,15 +1310,15 @@ class OpenCode(Codex):
         return next(iter(sign_in.values())) if sign_in else self.sign_in_names[0]
 
     def sign_in_variables(self, sign_in: dict | None, environ: dict[str, str] | None = None) -> dict[str, str | None]:
-        """The key as the variable the profile names. A worker that names none has the app's own."""
+        """The key as the variable the profile names. An account that names none has the app's own."""
         if not sign_in:
             return {}
         if next(iter(sign_in)) != "apiKey":
-            raise SessionError("An OpenCode Go worker signs in with an API key, not with a token.")
+            raise SessionError("An OpenCode Go account signs in with an API key, not with a token.")
         variable = self._variable(sign_in)
         value = (os.environ if environ is None else environ).get(variable)
         if not value:
-            raise SessionError(f"{variable} is not set: the worker signs in to OpenCode Go with the API key it holds.")
+            raise SessionError(f"{variable} is not set: the account signs in to OpenCode Go with the API key it holds.")
         return {self.sign_in_names[0]: value}
 
     def status(self, program: str, account: str | None, timeout: float = STATUS_TIMEOUT, macos: bool | None = None,
@@ -1341,7 +1341,7 @@ class OpenCode(Codex):
         return Login("in", self.name, "API key", "Go")
 
     def login_command(self, account: str | None, windows: bool | None = None) -> str:
-        return self.sign_in_hint({"apiKey": self.sign_in_names[0]}) + ", or name the variable that holds one as what the worker signs in with"
+        return self.sign_in_hint({"apiKey": self.sign_in_names[0]}) + ", or name the variable that holds one as what the account signs in with"
 
     def login_argv(self, program: str, sign_in: dict | None) -> list[str]:
         raise SessionError("An API key is made on OpenCode's console, not by a program: " + self.sign_in_hint(sign_in or {"apiKey": self.sign_in_names[0]}) + ".")
@@ -1435,7 +1435,7 @@ def codex_rate(limits: Any, allowed: bool | None = None) -> dict | None:
     `ordinaryUsageAllowed`.
 
     An account with credits goes on past a full window by spending them, which is billed past the
-    plan: that is the extra usage a worker allows or not (item 83ys)."""
+    plan: that is the extra usage an account allows or not (item 83ys)."""
     limits = _snake(limits)
     windows: dict[str, dict] = {}
     full: list[tuple[float, str]] = []
@@ -1596,7 +1596,7 @@ class CodexReader:
             if isinstance(item, dict):
                 self._item(item, done=kind == "item.completed")
                 # The limits as the session works, for the page and for ending it at extra usage its
-                # worker does not allow. Not at a message or a turn's end: it may be over by then,
+                # account does not allow. Not at a message or a turn's end: it may be over by then,
                 # and one ended there would be run again for nothing.
                 if item.get("type") != "agent_message" and self._limits():
                     self._on_event(Event("rate", data=self.result.rate))
@@ -1771,17 +1771,17 @@ CODEX_MODELS: tuple[dict, ...] = (
 CLAUDE = Claude()
 CODEX = Codex()
 OPENCODE = OpenCode()
-# Each by the name a worker's `engine` gives it.
+# Each by the name an account's `engine` gives it.
 ENGINES: dict[str, Engine] = {its.name: its for its in (CLAUDE, CODEX, OPENCODE)}
 
 
-def of(worker: config.Worker) -> Engine:
-    """The engine a worker's sessions run on."""
-    return ENGINES.get(getattr(worker, "engine", None), CLAUDE)
+def of(account: config.Account) -> Engine:
+    """The engine an account's sessions run on."""
+    return ENGINES.get(getattr(account, "engine", None), CLAUDE)
 
 
-def same_account(a: config.Worker, b: config.Worker) -> bool:
-    """Whether two workers are on one account, whose usage they then share."""
+def same_account(a: config.Account, b: config.Account) -> bool:
+    """Whether two accounts are one sign-in, whose usage they then share."""
     one = of(a)
     return one is of(b) and one.same_account(a, b)
 

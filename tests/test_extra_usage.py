@@ -1,4 +1,4 @@
-"""Extra usage, billed past the plan's allowance, is used by no worker unless its `extraUsage` allows
+"""Extra usage, billed past the plan's allowance, is used by no account unless its `extraUsage` allows
 it (item 83ys): a loop pauses on a report of it, no approval lets it go on, and a session at work
 is ended on its first report of it and resumed once the window resets, without asking the account
 meanwhile."""
@@ -12,6 +12,8 @@ import pytest
 
 from agentloop import accounts, colours, config, engine, loop, session, usage
 
+from fake_accounts import account, own_workers, put_on, settings_of
+
 NOW = 1_800_000_000.0
 RESETS = NOW + 3600
 # What claude reports once a window ran out and the account goes on into its extra usage.
@@ -20,9 +22,9 @@ ON_OVERAGE = {"status": "allowed", "isUsingOverage": True, "rateLimitType": "fiv
 UNDER = {"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": 0.85, "resetsAt": RESETS}}}
 
 
-def settings(tmp_path: Path, worker: dict) -> config.Settings:
+def settings(tmp_path: Path, given: dict) -> config.Settings:
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps({**config.empty_settings(), "workers": [{"name": "w", "claude": None, **worker}]}), encoding="utf-8")
+    path.write_text(json.dumps({**config.empty_settings(), "accounts": [{"name": "w", "claude": None, **given}], "workers": own_workers("w")}), encoding="utf-8")
     return config.parse_settings(json.loads(path.read_text(encoding="utf-8")), path)
 
 
@@ -35,19 +37,19 @@ def home(tmp_path, monkeypatch):
 # The setting
 
 def test_no_extra_usage_by_default(tmp_path):
-    worker = settings(tmp_path, {}).workers[0]
-    assert worker.extra_usage is False
-    assert worker.enforced_limits == {"overage": 0.0}
+    account = settings(tmp_path, {}).accounts[0]
+    assert account.extra_usage is False
+    assert account.enforced_limits == {"overage": 0.0}
 
 
 def test_extra_usage_allowed_wins_over_old_overage_limit(tmp_path):
-    worker = settings(tmp_path, {"extraUsage": True, "limits": {"five_hour": 0.8, "overage": 0}}).workers[0]
-    assert worker.enforced_limits == {"five_hour": 0.8}
+    account = settings(tmp_path, {"extraUsage": True, "limits": {"five_hour": 0.8, "overage": 0}}).accounts[0]
+    assert account.enforced_limits == {"five_hour": 0.8}
 
 
 def test_old_overage_limit_still_loads(tmp_path):
-    worker = settings(tmp_path, {"limits": {"overage": 0, "seven_day": 0.9}}).workers[0]
-    assert worker.enforced_limits == {"overage": 0.0, "seven_day": 0.9}
+    account = settings(tmp_path, {"limits": {"overage": 0, "seven_day": 0.9}}).accounts[0]
+    assert account.enforced_limits == {"overage": 0.0, "seven_day": 0.9}
 
 
 def test_extra_usage_must_be_true_or_false(tmp_path):
@@ -58,32 +60,32 @@ def test_extra_usage_must_be_true_or_false(tmp_path):
 # Pausing, and approving
 
 def test_paused_on_a_report_of_extra_usage(home):
-    worker = settings(home, {}).workers[0]
+    account = settings(home, {}).accounts[0]
     accounts.save_usage("w", ON_OVERAGE, NOW)
-    over = accounts.over_limit(worker, NOW)
+    over = accounts.over_limit(account, NOW)
     assert over is not None and over.window == usage.OVERAGE
     assert "approve-limit" not in over.line("w")
-    allowed = settings(home, {"extraUsage": True}).workers[0]
+    allowed = settings(home, {"extraUsage": True}).accounts[0]
     assert accounts.over_limit(allowed, NOW) is None
 
 
 def test_extra_usage_is_never_approved(home):
-    worker = settings(home, {}).workers[0]
+    account = settings(home, {}).accounts[0]
     accounts.save_usage("w", ON_OVERAGE, NOW)
     for window in (None, "overage"):
         with pytest.raises(ValueError, match="extraUsage"):
-            accounts.approve(worker, window, NOW)
+            accounts.approve(account, window, NOW)
     assert accounts.approvals("w") == {}
 
 
 def test_approving_a_window_does_not_approve_extra_usage(home):
-    worker = settings(home, {"limits": {"five_hour": 0.8}}).workers[0]
+    account = settings(home, {"limits": {"five_hour": 0.8}}).accounts[0]
     accounts.save_usage("w", UNDER, NOW)
-    assert accounts.approve(worker, None, NOW).window == "five_hour"
-    assert accounts.over_limit(worker, NOW) is None
+    assert accounts.approve(account, None, NOW).window == "five_hour"
+    assert accounts.over_limit(account, NOW) is None
     # Past 100%, on extra usage: the approval of the 5-hour window does not reach it.
     accounts.save_usage("w", ON_OVERAGE, NOW)
-    assert accounts.over_limit(worker, NOW).window == usage.OVERAGE
+    assert accounts.over_limit(account, NOW).window == usage.OVERAGE
 
 
 def test_an_old_approval_of_extra_usage_is_not_honoured():
@@ -155,8 +157,7 @@ def bare_run(tmp_path: Path, monkeypatch, allowed: bool = False) -> loop.Run:
     run.iteration = 1
     run.program = "claude"
     run.on_start = None
-    run.worker = SimpleNamespace(name="w", claude=None, routes={}, prices={}, sign_in=None, sign_in_kind=None, extra_usage=allowed)
-    monkeypatch.setattr(run, "_worker_now", lambda: run.worker)
+    put_on(run, monkeypatch, settings_of(tmp_path, account("w", extra_usage=allowed)))
     monkeypatch.setattr(run, "prompt", lambda kind, item, from_: "Work the item.")
     monkeypatch.setattr(run, "_keep_rate", lambda rate: None)
     return run

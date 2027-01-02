@@ -3,9 +3,8 @@ md-controls-agents): `next` names such items as answered, the loop runs `tracker
 them and asks `next` again. Driven on a bare Run whose tracker calls are stubbed, as
 test_hear_first drives its own; tracker.py's side is in test_tracker."""
 from pathlib import Path
-from types import SimpleNamespace
 
-from agentloop import colours, loop
+from agentloop import colours, config, loop
 
 
 def bare_run(tmp_path: Path, answers: dict, status=True) -> loop.Run:
@@ -15,7 +14,7 @@ def bare_run(tmp_path: Path, answers: dict, status=True) -> loop.Run:
     run.lines = []
     run.out = run.lines.append
     run.paint = colours.plain
-    run.worker = SimpleNamespace(manager=None, assigned_only=False)
+    run.worker = config.Worker("main")
     # No tag rules here (item account-tag-rules), which are read from the settings.
     run._takers = lambda **more: None
     run.status = {"state": "running"} if status else {}

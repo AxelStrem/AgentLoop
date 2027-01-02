@@ -1,4 +1,4 @@
-"""The engine behind a worker's sessions (item engine-seam): what Claude is run with, pinned word
+"""The engine behind an account's sessions (item engine-seam): what Claude is run with, pinned word
 for word, so that a change made for another engine cannot change it unseen; and a session whose
 program names it itself, carried on under that name wherever the loop carries it on. No claude is
 run: the second engine here is a few lines of Python."""
@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from agentloop import colours, config, engine, loop, session, tools, usage
+
+from fake_accounts import account, put_on, settings_of
 
 CLAUDE = engine.CLAUDE
 ENVIRON = {"MY_TOKEN": "the token", "MY_KEY": "the key"}
@@ -155,13 +157,13 @@ def test_claudes_stream(tmp_path):
     assert json.loads((tmp_path / "running.json").read_text())["resume"].endswith("claude --resume sid")
 
 
-# Which account a worker is on
+# Which sign-in an account is
 
 def test_same_account_and_the_accounts_found(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     for name in (".claude", ".claude-account2", ".claude-account3"):
         (tmp_path / name).mkdir()
-    on = lambda name, claude: config.Worker(name, claude, None)  # noqa: E731
+    on = lambda name, claude: config.Account(name, claude=claude)  # noqa: E731
     assert engine.same_account(on("a", None), on("b", str(tmp_path / ".claude")))
     assert not engine.same_account(on("a", None), on("b", str(tmp_path / ".claude-account2")))
     found = CLAUDE.found([on("account3", None), on("b", str(tmp_path / ".claude-account2"))])
@@ -223,7 +225,7 @@ def test_running_json_has_the_name_while_the_session_runs(tmp_path):
 
 def bare_run(tmp_path, monkeypatch, its: Naming) -> loop.Run:
     """A Run with what `run_phase` and `_one_turn` read, on this engine."""
-    monkeypatch.setattr(engine, "of", lambda worker: its)
+    monkeypatch.setattr(engine, "of", lambda account: its)
     run = object.__new__(loop.Run)
     run.loop_dir = run.log_dir = run.workdir = tmp_path
     run.status_file, run.kill_file = tmp_path / "status.json", tmp_path / "kill"
@@ -238,8 +240,7 @@ def bare_run(tmp_path, monkeypatch, its: Naming) -> loop.Run:
     run.killed, run.on_start, run.program = False, None, "naming"
     run.tracker, run.overseer, run.project_env = "p.os", None, None
     run.loop = SimpleNamespace(name="l", overseer=None)
-    run.worker = SimpleNamespace(name="w", claude=None, routes={}, prices={}, sign_in=None, sign_in_kind=None, extra_usage=False)
-    run._worker_now = lambda: run.worker
+    put_on(run, monkeypatch, settings_of(tmp_path, account("w")))
     run.prompt = lambda kind, item, from_: "Work it."
     run.wait_limit = lambda *args, **named: True
     return run

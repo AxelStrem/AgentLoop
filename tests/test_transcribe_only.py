@@ -9,6 +9,8 @@ import pytest
 
 from agentloop import colours, config, loop, runner, usage
 
+from fake_accounts import account, put_on, settings_of
+
 
 class Clock:
     """Time that moves on by each sleep; `on_sleep` sees the number of sleeps so far."""
@@ -42,14 +44,14 @@ def never(*args, **kwargs):
     raise AssertionError("a loop that only transcribes took an item into work")
 
 
-def bare_run(tmp_path: Path, answers, clock=None, **settings) -> loop.Run:
+def bare_run(tmp_path: Path, monkeypatch, answers, clock=None, **settings) -> loop.Run:
     """A Run with only what _transcribe_only reads. `answers` is what each `next` says, the last
     again once they run out; each `transcribe` is recorded and writes a transcript."""
     run = object.__new__(loop.Run)
-    run.worker = SimpleNamespace(assigned_only=False)
     folder = tmp_path / "loop"
     folder.mkdir()
     run.project = "proj"
+    run.tracker = "proj.os"
     run.loop_dir = folder
     run.status_file = folder / "status.json"
     run.stop_file = folder / "stop"
@@ -86,8 +88,10 @@ def bare_run(tmp_path: Path, answers, clock=None, **settings) -> loop.Run:
     run.bench = lambda action: run.seats.append(action)
     run._move_to_newer = lambda: False
     run._pause = lambda between=True: None
+    put_on(run, monkeypatch, settings_of(tmp_path, account("acct")))
+    run.inbox_failed, run.inbox_left = {}, set()
     # What taking an item into work goes through: none of it may be reached.
-    run.plan = run.invoke_item = run.claim = run.finish_tested = run._setup = run._brew = never
+    run.pick_for = run.invoke_item = run.claim = run.finish_tested = run._setup = run._brew = never
     return run
 
 
@@ -98,9 +102,9 @@ def stop_after(run: loop.Run, sleeps: int):
     return on_sleep
 
 
-def test_it_transcribes_and_never_takes_an_item(tmp_path):
+def test_it_transcribes_and_never_takes_an_item(tmp_path, monkeypatch):
     clock = Clock()
-    run = bare_run(tmp_path, [{"signal": "empty", "unheard": ["voiced"]},
+    run = bare_run(tmp_path, monkeypatch, [{"signal": "empty", "unheard": ["voiced"]},
                               {"handle": "voiced", "stage": "filed"}], clock)
     clock.on_sleep = stop_after(run, 3)
     assert run._transcribe_only() == 0
@@ -112,9 +116,9 @@ def test_it_transcribes_and_never_takes_an_item(tmp_path):
     assert run.status["state"] == "idle"
 
 
-def test_it_looks_again_as_the_tracker_changes(tmp_path):
+def test_it_looks_again_as_the_tracker_changes(tmp_path, monkeypatch):
     clock = Clock()
-    run = bare_run(tmp_path, [{"signal": "empty"}, {"signal": "empty", "unheard": ["later"]}, {"signal": "empty"}], clock)
+    run = bare_run(tmp_path, monkeypatch, [{"signal": "empty"}, {"signal": "empty", "unheard": ["later"]}, {"signal": "empty"}], clock)
     settle = int(loop.SETTLE_SECONDS // usage.POLL_SECONDS) + 1
 
     def on_sleep(slept):
@@ -128,16 +132,16 @@ def test_it_looks_again_as_the_tracker_changes(tmp_path):
     assert run.transcribed == [["later"]]
 
 
-def test_a_kill_ends_it_at_once(tmp_path):
-    run = bare_run(tmp_path, [{"signal": "empty"}])
+def test_a_kill_ends_it_at_once(tmp_path, monkeypatch):
+    run = bare_run(tmp_path, monkeypatch, [{"signal": "empty"}])
     run.kill_file.write_text("")
     assert run._transcribe_only() == 0
     assert run.ended_by == "kill" and run.looks == 0
 
 
-def test_a_failed_look_is_tried_again(tmp_path):
+def test_a_failed_look_is_tried_again(tmp_path, monkeypatch):
     clock = Clock()
-    run = bare_run(tmp_path, [None, {"signal": "empty", "unheard": ["back"]}, {"signal": "empty"}], clock,
+    run = bare_run(tmp_path, monkeypatch, [None, {"signal": "empty", "unheard": ["back"]}, {"signal": "empty"}], clock,
                    autoStartMinutes=0.01)
     clock.on_sleep = stop_after(run, 4)
     assert run._transcribe_only() == 0
@@ -152,9 +156,9 @@ def test_it_refuses_to_start_with_transcription_off():
     loop.check_transcribe_only("l", dict(config.DEFAULTS))
 
 
-def test_only_the_setting_makes_a_loop_transcribe_only(tmp_path):
-    assert bare_run(tmp_path, [{"signal": "empty"}]).transcribe_only()
-    assert not (tmp_path / "off").mkdir() or bare_run(tmp_path / "off", [{"signal": "empty"}], transcribeOnly=False).transcribe_only()
+def test_only_the_setting_makes_a_loop_transcribe_only(tmp_path, monkeypatch):
+    assert bare_run(tmp_path, monkeypatch, [{"signal": "empty"}]).transcribe_only()
+    assert not (tmp_path / "off").mkdir() or bare_run(tmp_path / "off", monkeypatch, [{"signal": "empty"}], transcribeOnly=False).transcribe_only()
 
 
 def test_the_page_is_told_the_loop_only_transcribes(tmp_path, monkeypatch):

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agentloop import config, engine, loop, session
+from agentloop import engine, loop, session
+from fake_accounts import account, put_on, settings_of
 from test_hear_first import TRIAGED, bare_run
 
 MEDIUM = {"model": "opus", "effort": "medium"}
@@ -41,12 +42,11 @@ def test_the_route_carried(mine, its, carried):
     assert loop.carried_route(mine, its) == carried
 
 
-def run_with(tmp_path: Path, answers=({"signal": "EMPTY"},), **routes) -> loop.Run:
-    run = bare_run(tmp_path, answers, engine="off")
-    del run.plan
-    run.overrides = {}
-    run.worker = config.Worker("w", None, None)
-    run.settings = {**run.settings, "model": None, "trial": None, "routes": {**config.DEFAULTS["routes"], **routes}}
+def run_with(tmp_path: Path, monkeypatch, answers=({"signal": "EMPTY"},), its=None, **routes) -> loop.Run:
+    """On one account, `its` or one on Claude, with the routes the project gives."""
+    run = bare_run(tmp_path, monkeypatch, answers, engine="off")
+    del run.route_here
+    put_on(run, monkeypatch, settings_of(tmp_path, its or account("w")), {"routes": routes})
     run.on = []
 
     def complete_session(prompt_kind, kind, item, route, session_id, resume, from_):
@@ -64,59 +64,59 @@ def triage(run: loop.Run, complexity: str, points: str = "3") -> list:
     return run.on[1:]
 
 
-def test_a_triage_rated_high_is_built_in_its_session_at_high(tmp_path):
-    run = run_with(tmp_path)
+def test_a_triage_rated_high_is_built_in_its_session_at_high(tmp_path, monkeypatch):
+    run = run_with(tmp_path, monkeypatch)
     assert triage(run, "high") == [("continue", route("opus", "high"), "s1", True)]
     assert any("in the same session, now on opus high" in line for line in run.lines)
 
 
-def test_a_triage_rated_at_its_own_level_is_built_as_it_was(tmp_path):
-    run = run_with(tmp_path)
+def test_a_triage_rated_at_its_own_level_is_built_as_it_was(tmp_path, monkeypatch):
+    run = run_with(tmp_path, monkeypatch)
     assert triage(run, "medium") == [("continue", MEDIUM, "s1", True)]
     assert any(line.endswith("in the same session") for line in run.lines)
 
 
-def test_a_triage_rated_for_a_higher_model_is_left_to_a_new_session(tmp_path):
-    run = run_with(tmp_path, high=route("fable", "medium"))
+def test_a_triage_rated_for_a_higher_model_is_left_to_a_new_session(tmp_path, monkeypatch):
+    run = run_with(tmp_path, monkeypatch, high=route("fable", "medium"))
     # Said before any wait for the worker's limits: nothing is run in this session.
     run._pause = lambda between=True: pytest.fail("waited for a build it does not run")
     assert triage(run, "high") == []
     assert any("a is for fable medium" in line for line in run.lines)
 
 
-def test_a_small_item_rated_low_stays_on_the_triages_model(tmp_path):
-    assert triage(run_with(tmp_path), "low", points="1") == [("continue", MEDIUM, "s1", True)]
+def test_a_small_item_rated_low_stays_on_the_triages_model(tmp_path, monkeypatch):
+    assert triage(run_with(tmp_path, monkeypatch), "low", points="1") == [("continue", MEDIUM, "s1", True)]
 
 
-def test_a_larger_item_rated_low_is_still_for_a_new_session(tmp_path):
-    assert triage(run_with(tmp_path), "low", points="3") == []
+def test_a_larger_item_rated_low_is_still_for_a_new_session(tmp_path, monkeypatch):
+    assert triage(run_with(tmp_path, monkeypatch), "low", points="3") == []
 
 
-def going_on(tmp_path: Path, began: dict, routes: dict | None = None, **item) -> tuple[loop.Run, object]:
+def going_on(tmp_path: Path, monkeypatch, began: dict, routes: dict | None = None, **item) -> tuple[loop.Run, object]:
     asked = {"handle": "n", "stage": "ready", "complexity": "high", "preferred": True, **item}
-    run = run_with(tmp_path, [asked], **(routes or {}))
+    run = run_with(tmp_path, monkeypatch, [asked], **(routes or {}))
     run.suggested = "n"
     going = run.next_in_session(began, 0)
     return run, going and (going[0]["handle"], going[1])
 
 
-def test_an_item_gone_on_to_is_built_at_its_own_effort(tmp_path):
-    assert going_on(tmp_path, MEDIUM)[1] == ("n", route("opus", "high"))
+def test_an_item_gone_on_to_is_built_at_its_own_effort(tmp_path, monkeypatch):
+    assert going_on(tmp_path, monkeypatch, MEDIUM)[1] == ("n", route("opus", "high"))
 
 
-def test_an_item_for_a_higher_model_is_not_gone_on_to(tmp_path):
-    run, going = going_on(tmp_path, route("sonnet", "high"))
+def test_an_item_for_a_higher_model_is_not_gone_on_to(tmp_path, monkeypatch):
+    run, going = going_on(tmp_path, monkeypatch, route("sonnet", "high"))
     assert going is None
     assert any("it is for opus high, and this session is on sonnet high" in line for line in run.lines)
 
 
 @pytest.mark.parametrize("item", [{"stage": "filed", "complexity": "unassigned"}, {"discuss": True}])
-def test_an_item_with_nothing_to_build_is_gone_on_to_as_the_session_is(tmp_path, item):
+def test_an_item_with_nothing_to_build_is_gone_on_to_as_the_session_is(tmp_path, monkeypatch, item):
     began = route("sonnet", "high")
-    assert going_on(tmp_path, began, **item)[1] == ("n", began)
+    assert going_on(tmp_path, monkeypatch, began, **item)[1] == ("n", began)
 
 
-def test_claude_is_given_the_new_effort_as_it_is_resumed(tmp_path):
+def test_claude_is_given_the_new_effort_as_it_is_resumed(tmp_path, monkeypatch):
     spec = session.SessionSpec(
         engine=engine.CLAUDE, program="claude", session_id="s1", resume=True, prompt="p",
         route=session.Route("opus", "high"), workdir=tmp_path, system_file=tmp_path / "system.md",

@@ -1,18 +1,22 @@
 """Format 2 settings (item work-settings): accounts apart from workers, and the table of what each kind
 of work runs on. What is refused and where; the rows a loop and a copy put over their worker's; what
 fills in a choice's model and effort; and the conversion of format 1, whose loops have to go on with
-the routes they had: what `Run.routes` gives before it is what `work.choices` gives after."""
+the routes they had: what a loop's routes were in format 1 (`routes_before`, as `Run.routes` was) is
+what `work.choices` gives after. And the switch: a format 1 file is run as it is, and written anew with
+its copy beside it at the first save (item work-pick)."""
 import copy
 import itertools
 import json
 import random
+import threading
 from types import SimpleNamespace
 
 import pytest
 
-from agentloop import config, convert, engine, work
+from agentloop import cli, config, convert, definition, engine, loop, server, work
 from agentloop.config import ConfigError
-from agentloop.loop import Run
+
+from test_check_usage import call
 
 OVERSEER = {"server": "https://overseer.example.com", "keyFile": "~/.overseer/agents.key"}
 
@@ -69,14 +73,113 @@ def test_it_is_read(tmp_path):
     assert s.account("codex-a") is codex and s.account("gone") is None
 
 
-def test_no_loop_runs_on_it_yet(tmp_path):
+# The switch
+
+OLD = {"format": 1, "note": "mine", "workers": [{"name": "a", "claude": "~/.claude-a", "routes": {"low": {"effort": "max"}}}],
+       "loops": [{"name": "x", "worker": "a", "tracker": "alice/projects/x.os", "repos": {"x": "~/x"}}],
+       "defaults": {"routes": {"high": {"model": "sonnet", "effort": "low"}}}}
+
+
+def test_a_format_1_file_is_run_as_it_is_until_it_is_saved(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTLOOP_HOME", str(tmp_path / "home"))
+    path = config.paths().settings
+    path.parent.mkdir(parents=True)
+    written = json.dumps(OLD)
+    path.write_text(written, encoding="utf-8")
+    # The definition the loop keeps is read for what its project says of routes.
+    folder = loop.loop_dir("x", "x")
+    folder.mkdir(parents=True)
+    definition.keep(folder, "alice/projects/x.os", {"repos": ["x"], "settings": {"routes": {"high": {"model": "p", "effort": "q"}}}})
+    s = config.load_settings()
+    assert s.converted and path.read_text(encoding="utf-8") == written and [p.name for p in path.parent.iterdir()] == ["settings.json"]
+    assert s.account("a").claude == "~/.claude-a" and s.worker("a").accounts == ["a"]
+    project = definition.kept(folder, "alice/projects/x.os")["definition"]["settings"]
+    assert chosen(s, "x", "low", project)[0].route == {"model": "sonnet", "effort": "max"}
+    assert chosen(s, "x", "high", project)[0].route == {"model": "p", "effort": "q"}
+    # The first save writes the new format, the file as it was beside it.
+    s.raw["defaults"]["askEveryMinutes"] = 5
+    saved = config.save_settings(s.raw)
+    assert not saved.converted and json.loads(path.read_text(encoding="utf-8"))["format"] == 2
+    copy_ = path.with_name("settings.format1.json")
+    assert json.loads(copy_.read_text(encoding="utf-8")) == OLD
+    again = config.load_settings()
+    assert not again.converted and again.raw == saved.raw and again.raw["note"] == "mine"
+    # Never written over: not by a later save, nor by an old file put back.
+    path.write_text(json.dumps({**OLD, "note": "later"}), encoding="utf-8")
+    config.save_settings(config.load_settings().raw)
+    assert json.loads(copy_.read_text(encoding="utf-8")) == OLD
+
+
+def test_what_is_wrong_in_a_format_1_file_is_said_of_its_own_fields(tmp_path):
     path = tmp_path / "settings.json"
-    with pytest.raises(ConfigError, match="settings.json: format:"):
-        config.save_settings(settings_raw(), path)
-    assert not path.exists()
-    path.write_text(json.dumps(settings_raw()), encoding="utf-8")
-    with pytest.raises(ConfigError, match="settings.json: format:"):
+    path.write_text(json.dumps({**OLD, "workers": [{"name": "a", "levels": ["huge"]}]}), encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"settings.json: workers\[0\].levels"):
         config.load_settings(path)
+    with pytest.raises(ConfigError, match=r"workers\[0\].levels"):
+        config.save_settings({**OLD, "workers": [{"name": "a", "levels": ["huge"]}]}, path)
+    assert not path.with_name("settings.format1.json").exists()
+
+
+# Served, and on the command line
+
+@pytest.fixture
+def page(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTLOOP_HOME", str(tmp_path / "home"))
+    for its in engine.ENGINES.values():
+        monkeypatch.setattr(its, "find_program", lambda setting=None, name=its.name: name)
+        monkeypatch.setattr(its, "status", lambda program, account, sign_in=None: engine.Login("in", "it", "IT"))
+    config.paths().settings.parent.mkdir(parents=True)
+    served = server.Server(0, token="t" * 24)
+    threading.Thread(target=served.serve_forever, daemon=True).start()
+    yield served
+    served.shutdown()
+    served.server_close()
+
+
+def test_the_page_is_told_of_the_format_and_where_the_old_file_is_kept(page):
+    config.paths().settings.write_text(json.dumps(OLD), encoding="utf-8")
+    status, got = call(page, "GET", "/api/settings")
+    assert status == 200 and got["converted"] and got["keptAs"].endswith("/settings.format1.json")
+    assert got["settings"]["format"] == 2 and [a["name"] for a in got["settings"]["accounts"]] == ["a"]
+    status, put = call(page, "PUT", "/api/settings", {"version": got["version"], "settings": got["settings"]})
+    assert status == 200 and not put["converted"] and put["keptAs"] is None
+    assert json.loads(config.paths().settings.with_name("settings.format1.json").read_text(encoding="utf-8")) == OLD
+
+
+def test_an_account_a_worker_or_a_row_names_cannot_be_taken_out(page):
+    raw = {"format": 2, "accounts": [{"name": "a"}, {"name": "b", "claude": "~/.b"}], "loops": [],
+           "workers": [{"name": "w", "accounts": ["a"], "work": {"low": {"accounts": ["a"]}}}]}
+    config.save_settings(raw)
+    got = call(page, "GET", "/api/settings")[1]
+    put = lambda **changed: call(page, "PUT", "/api/settings", {"version": got["version"], "settings": {**got["settings"], **changed}})
+    status, said = put(accounts=raw["accounts"][1:])
+    assert status == 400 and 'no account named "a"' in json.dumps(said).replace("\\", "")
+    status, said = put(accounts=raw["accounts"][1:], workers=[{"name": "w", "accounts": ["b"], "work": {"low": {"accounts": ["a"]}}}])
+    assert status == 400 and "workers[0].work.low" in json.dumps(said)
+    assert put(accounts=raw["accounts"][:1])[0] == 200
+
+
+def test_a_loop_on_a_worker_with_no_account_says_so(page):
+    config.save_settings({"format": 2, "accounts": [], "workers": [{"name": "w", "accounts": []}],
+                          "loops": [{"name": "x", "worker": "w", "tracker": "alice/projects/x.os"}]})
+    status, said = call(page, "GET", "/api/loops/x")
+    assert status == 200 and any("has no accounts to run a session on" in m["message"] for m in said["missing"])
+
+
+def test_an_account_is_added_to_a_worker_named(page, capsys):
+    assert cli.main(["accounts", "add", "default", "--name", "one"]) == 0
+    assert cli.main(["accounts", "add", "~/.claude-b", "--name", "two", "--worker", "main"]) == 0
+    assert "uses it for triage, trivial" in capsys.readouterr().out
+    # Its engine has no row but those that name it.
+    assert cli.main(["accounts", "add", "~/.codex-b", "--engine", "codex", "--name", "three", "--worker", "main"]) == 0
+    assert "no row of its work runs on codex" in capsys.readouterr().out
+    assert cli.main(["accounts", "add", "~/.codex-c", "--engine", "codex", "--worker", "nobody"]) == 2
+    s = config.load_settings()
+    assert [a.name for a in s.accounts] == ["one", "two", "three"] and s.worker("main").accounts == ["one", "two", "three"]
+    assert [c.accounts for c in work.choices(s.worker("main"), None, "retry", None, s.accounts)] == [["one", "two"]]
+    capsys.readouterr()
+    assert cli.main(["accounts", "list"]) == 0
+    assert "worker main: one, two, three" in capsys.readouterr().out
 
 
 def row(given):
@@ -250,7 +353,7 @@ def test_what_fills_in_a_choice(its, name, project, route):
     model, effort = route
 
     def route_of(given: dict) -> dict:
-        worker = config.Worker("w", None, None, accounts=["a"], work={name: [{"engine": its, **given}]})
+        worker = config.Worker("w", accounts=["a"], work={name: [{"engine": its, **given}]})
         return work.choices(worker, None, name, project, [account])[0].route
 
     before = copy.deepcopy((project, config.DEFAULTS))
@@ -262,6 +365,30 @@ def test_what_fills_in_a_choice(its, name, project, route):
 
 
 # The conversion
+
+def before(raw: dict, tmp_path) -> SimpleNamespace:
+    """Format 1 settings as the app ran on them before accounts were apart: `_parsed` checks them and
+    settles their loops, and each worker here has the engine, routes and levels it then had."""
+    s = config._parsed(copy.deepcopy(raw), tmp_path / "settings.json")
+    workers = []
+    for w in raw["workers"]:
+        routes = {name: {k: v for k, v in route.items() if v is not None} for name, route in (w.get("routes") or {}).items()}
+        workers.append(SimpleNamespace(name=w["name"], engine=w.get("engine") or "claude", routes=routes, levels=w.get("levels"),
+                                       overseer=w.get("overseer"), manager=w.get("manager")))
+    by = {w.name: w for w in workers}
+    return SimpleNamespace(workers=workers, worker=by.get, loops=s.loops, loop=s.loop, defaults=s.defaults,
+                           default=by.get(s.default_worker.name) if s.default_worker else None)
+
+
+def auto_base(s: SimpleNamespace, loop: config.Loop):
+    """The worker an `auto` loop reached its tracker as: among those that name a server, or any when the
+    loop does, one on Claude if it could, and the default one if it could."""
+    able = [w for w in s.workers if loop.overseer or w.overseer]
+    for group in ([w for w in able if w.engine == "claude"], able):
+        if group:
+            return s.default if s.default in group else group[0]
+    return None
+
 
 def old(workers: list, loops: list = (), **more) -> dict:
     return {"format": 1, "workers": workers, "loops": [{"tracker": "alice/projects/x.os", **l} if "like" not in l else l for l in loops], **more}
@@ -371,24 +498,27 @@ def test_the_auto_worker_reaches_the_tracker_as_the_loop_did(tmp_path):
     claude, codex = {"name": "a"}, {"name": "c", "engine": "codex", "manager": "cleo"}
     for first, second, default, own in itertools.product(({}, {"overseer": OVERSEER}), ({}, {"overseer": OVERSEER}), (None, "a", "c"), (None, OVERSEER)):
         raw = old([{**codex, **first}, {**claude, **second}], [{"name": "x", "worker": "auto", "overseer": own}], defaultWorker=default)
-        s = parse(copy.deepcopy(raw), tmp_path)
-        base = config.auto_base(s, s.loop("x"))
+        s = before(raw, tmp_path)
+        base = auto_base(s, s.loop("x"))
         made = parse(converted(tmp_path, raw), tmp_path).worker("auto")
         assert (made.overseer, made.manager) == ((base.overseer, base.manager) if base else (None, None))
 
 
-def routes_before(s: config.Settings, loop: config.Loop, worker: config.Worker, project: dict | None) -> dict:
-    """Each row's route on a worker as the loop runs in format 1, without the levels it does not take."""
-    settings = config.loop_settings(config.Machine(s), loop, SimpleNamespace(settings=project) if project else None)
+def routes_before(s: SimpleNamespace, loop: config.Loop, worker: SimpleNamespace, project: dict | None) -> dict:
+    """Each row's route on a worker as the loop ran in format 1, without the levels it did not take: the
+    settings' routes, on another engine their effort alone with that engine's table over it, and the
+    worker's own over both."""
+    settings = config.effective_settings(s.defaults, project, loop.settings)
     its = engine.of(worker)
-    routes = Run.routes.fget(SimpleNamespace(settings=settings, worker=worker, engine=its))
+    over, none = ({}, {}) if its.project_models else (settings.get(its.routes_setting) or {}, {"model": its.default_model})
+    routes = {name: {**route, **none, **over.get(name, {}), **worker.routes.get(name, {})} for name, route in settings["routes"].items()}
     rows = {"merge": routes.pop("unassigned"), **routes, **({"retry": settings["escalation"]} if its.project_models else {})}
     level = lambda row: "unassigned" if row == "triage" else row
     return {row: route for row, route in rows.items()
             if worker.levels is None or level(row) not in config.COMPLEXITIES or level(row) in worker.levels}
 
 
-def unsayable(loop: config.Loop, worker: config.Worker, row: str, project: dict | None) -> bool:
+def unsayable(loop: config.Loop, worker: SimpleNamespace, row: str, project: dict | None) -> bool:
     """A loop's codexRoutes that names an effort alone over a project's model: format 2 has no word for
     Codex's own default model."""
     name = "unassigned" if row == "merge" else row
@@ -400,21 +530,21 @@ def unsayable(loop: config.Loop, worker: config.Worker, row: str, project: dict 
 def assert_same_routes(tmp_path, raw: dict, project: dict | None, copies: dict) -> int:
     """Every loop's routes, on every worker it could be on, the same after the conversion. Returns how
     many could not be."""
-    s1, s2 = parse(copy.deepcopy(raw), tmp_path), parse(convert.to_work_format(raw, copies), tmp_path)
+    s1, s2 = before(raw, tmp_path), parse(convert.to_work_format(raw, copies), tmp_path)
     lost = 0
     for loop in s1.loops:
         after = s2.loop(loop.name)
         on = s2.worker(after.worker)
-        modes = config.effective_settings(s1.defaults, loop.settings)["autoWorkers"]
+        modes = config.effective_settings(s1.defaults, loop.settings).get("autoWorkers") or {}
         takes_part = lambda w: modes.get(w.name, "include" if w.engine == "claude" else "exclude") != "exclude"
         workers = [w for w in s1.workers if takes_part(w)] if loop.worker == "auto" else [s1.worker(loop.worker)]
         assert on.accounts == [w.name for w in workers]
-        before = {w.name: routes_before(s1, loop, w, project) for w in workers}
+        had = {w.name: routes_before(s1, loop, w, project) for w in workers}
         for row in config.WORK_ROWS:
             given = {name: c for c in work.choices(on, after, row, project, s2.accounts) for name in c.accounts}
-            assert set(given) == {name for name, routes in before.items() if row in routes}, (loop.name, row, raw)
+            assert set(given) == {name for name, routes in had.items() if row in routes}, (loop.name, row, raw)
             for name, choice in given.items():
-                if choice.route != before[name][row]:
+                if choice.route != had[name][row]:
                     assert unsayable(loop, s1.worker(name), row, project), (loop.name, name, row, raw, project)
                     lost += 1
                 elif loop.worker == "auto" and len(given) > 1:

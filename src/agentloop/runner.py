@@ -107,7 +107,7 @@ class LoopStatus:
     name: str
     project: str
     # starting, running, waiting (on a usage limit), idle (on an empty queue), held (on a changed
-    # definition to accept, or a path to give - item doc-change), paused (at its worker's own usage
+    # definition to accept, or a path to give - item doc-change), paused (at its account's own usage
     # limit - item h87x), stopping, stopped or failed.
     state: str
     alive: bool
@@ -122,14 +122,15 @@ class LoopStatus:
     # say in its reader's zone (item usage-limit-reset-local-time).
     usageResets: dict | None = None
     until: str | None = None
-    # The worker it is on: an auto loop's changes from item to item (item auto-worker-choice); and
-    # what it is paused for when not a window of that worker's - "auto", every worker it may pick
-    # blocked.
+    # Its worker, and the name of the account its sessions run on, which may change from item to item
+    # (items auto-worker-choice, work-pick); and what it is paused for when not a window of that
+    # account's - "auto", every account it may pick blocked.
     worker: str | None = None
+    accountName: str | None = None
     limit: str | None = None
     # Idle, and hearing its tracker's changes as they are made (item instant-auto).
     watching: bool = False
-    # Paused: the window past its worker's limit - its key and name, the share used and the limit,
+    # Paused: the window past its account's limit - its key and name, the share used and the limit,
     # and when it resets (item h87x).
     over: dict | None = None
     # Paused as its account is refused by a usage limit, by the newest report any loop on it kept:
@@ -158,9 +159,10 @@ class LoopStatus:
     # no one it left to other loops at its last look.
     assignedOnly: bool = False
     unassigned: int = 0
-    # How many items free to take its workerTags and its workers' levels kept from it at its last
-    # look, and the workers at a usage limit it waits for, as what is left is only for them (items
-    # account-tag-rules, worker-levels); and by what of the items, "tags", "level" or both.
+    # How many items free to take its accountTags and its worker's `work` kept from it at its last
+    # look, and the accounts at a usage limit it waits for, as what is left is only for them (items
+    # account-tag-rules, work-pick); and by what of the items, "tags", "level" - the kind of work
+    # they are - or both.
     tagged: int = 0
     taggedBy: list | None = None
     awaiting: list | None = None
@@ -177,7 +179,7 @@ class LoopStatus:
     heldWhy: str | None = None
     # What a person runs or does to end that, where one has to (item signed-out).
     heldDo: str | None = None
-    # What is wrong with its worker's login, though it works for now.
+    # What is wrong with its account's login, though it works for now.
     loginWarning: str | None = None
     # How its last run ended (Run._ended_by): stop, kill, autoOff, empty, update, error or done.
     endedBy: str | None = None

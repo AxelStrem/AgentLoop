@@ -13,15 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from agentloop import accounts, choose, cli, cliupdate, config, engine, loop, opencode, server, session, setup, signin, usage
+from agentloop import accounts, choose, cli, cliupdate, config, engine, opencode, server, session, setup, signin, usage
 from agentloop.config import ConfigError
 
 from model_server import ModelServer, call as calls, say as says
+from fake_accounts import account
 from test_check_usage import call
-from test_choose import a_loop, reach, settings_of
 from test_codex import FAKE, plays, real
 from test_codex_usage import Moved, counted, line
-from test_codex_worker import READY, on_worker, parsed
+from test_codex_worker import READY, on_account, parsed
 from test_engine import bare_run
 from test_resume import repo  # noqa: F401 - repo is a fixture
 
@@ -101,7 +101,7 @@ class Fake(engine.OpenCode):
 
 @pytest.fixture
 def go(tmp_path, monkeypatch):
-    """Go, and a machine whose worker's key is in GO_KEY; no key of this machine's own is used."""
+    """Go, and a machine whose account's key is in GO_KEY; no key of this machine's own is used."""
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
     monkeypatch.setenv("AGENTLOOP_HOME", str(tmp_path / "app"))
     for name in ("OPENCODE_API_KEY", "OPENCODE_KEY"):
@@ -128,8 +128,8 @@ def spec(tmp_path: Path, its: engine.OpenCode, **given) -> session.SessionSpec:
         "log": tmp_path / "log.jsonl", "variables": its.session_variables(None, SIGN_IN), "loop_dir": loop_dir, **given})
 
 
-def worker(name: str = "go", **more) -> config.Worker:
-    return config.Worker(name, None, more.pop("overseer", None), engine="opencode", sign_in=more.pop("sign_in", SIGN_IN), **more)
+def on_go(name: str = "go", **more) -> config.Account:
+    return account(name, engine="opencode", sign_in=more.pop("sign_in", SIGN_IN), **more)
 
 
 # Go's usage, as a rate report
@@ -160,7 +160,7 @@ def test_meters_that_say_nothing(given):
     assert opencode.rate(given) is None
 
 
-def test_an_auto_loop_leaves_out_a_worker_whose_month_is_used_up():
+def test_a_pick_leaves_out_an_account_whose_month_is_used_up():
     why, until = choose.refused((0.0, opencode.rate(meters(monthly=100))), 0.0)
     assert "refused by a usage limit" in why and until == RESET + 2000
 
@@ -267,7 +267,7 @@ def test_a_session_says_what_it_used(tmp_path, go, monkeypatch):
     assert ["-m", "glm-5.3"] == [a for a in json.loads(script.read_text())["started"][0]["argv"] if a in ("-m", "glm-5.3")]
 
 
-def test_the_workers_own_prices_go_over_gos(tmp_path, go, monkeypatch):
+def test_the_accounts_own_prices_go_over_gos(tmp_path, go, monkeypatch):
     plays(tmp_path, monkeypatch, [["say", "done"]])
     r = session.run_session(spec(tmp_path, Fake(), prices={"glm-5.3": {"input": 0.0, "cachedInput": 0.0, "output": 1.0}}))
     assert r.spent.cost == pytest.approx(10 / 1e6)
@@ -386,23 +386,23 @@ def test_the_account_is_asked_with_no_model_call(tmp_path, go):
     assert not asked[0].back and asked[0].rate["resetsAt"] == RESET and asked[1].back and asked[2] == usage.Probe(False)
 
 
-def test_a_worker_on_its_key_has_windows(go, monkeypatch):
+def test_an_account_on_its_key_has_windows(go, monkeypatch):
     monkeypatch.setattr(engine.OPENCODE, "find_program", lambda setting=None: "codex")
-    w = worker(limits={"monthly": 0.4})
+    w = on_go(limits={"monthly": 0.4})
     checked = accounts.check_usage(w)
     assert checked.reported and checked.over.window == "monthly" and "monthly" in checked.line
-    assert server.worker_usage(w)["over"]["name"] == "monthly"
+    assert server.account_usage(w)["over"]["name"] == "monthly"
     # Claude's and Codex's on a key have none, as before.
     for its in ("claude", "codex"):
         with pytest.raises(ValueError, match="billed per use"):
-            accounts.check_usage(config.Worker("k", None, None, engine=its, sign_in=SIGN_IN))
+            accounts.check_usage(account("k", engine=its, sign_in=SIGN_IN))
 
 
 def test_the_key_is_the_account():
-    a, b = worker("a"), worker("b", opencode="~/.elsewhere")
-    assert engine.same_account(a, b) and not engine.same_account(a, worker("c", sign_in={"apiKey": "OTHER"}))
-    assert engine.same_account(worker(sign_in=None), worker(sign_in={"apiKey": "OPENCODE_API_KEY"}))
-    assert not engine.same_account(a, config.Worker("x", None, None, engine="codex", sign_in=SIGN_IN))
+    a, b = on_go("a"), on_go("b", opencode="~/.elsewhere")
+    assert engine.same_account(a, b) and not engine.same_account(a, on_go("c", sign_in={"apiKey": "OTHER"}))
+    assert engine.same_account(on_go(sign_in=None), on_go(sign_in={"apiKey": "OPENCODE_API_KEY"}))
+    assert not engine.same_account(a, account("x", engine="codex", sign_in=SIGN_IN))
 
 
 # The loop
@@ -414,7 +414,7 @@ def test_a_limit_is_waited_out_and_the_session_resumed(tmp_path, go, monkeypatch
     go.usage = [meters(100), meters(0)]
     run = bare_run(tmp_path, monkeypatch, Fake())
     del run.wait_limit
-    run.worker, run.variables = worker("w"), engine.OPENCODE.session_variables(None, SIGN_IN)
+    run.account, run.variables = on_go("w"), engine.OPENCODE.session_variables(None, SIGN_IN)
     run.settings["askEveryMinutes"] = 10
     run.clock = Moved(RESET - 3600)
     route = {"model": "glm-5.3", "effort": "high"}
@@ -426,15 +426,14 @@ def test_a_limit_is_waited_out_and_the_session_resumed(tmp_path, go, monkeypatch
 
 
 def test_its_routes(tmp_path, monkeypatch, repo):
-    w = worker(routes={"high": {"model": "kimi-k3"}})
-    run = on_worker(tmp_path, monkeypatch, repo, w, trial=None, model="opus",
-                    opencodeRoutes={"triage": {"model": "qwen4-max", "effort": "low"}, "high": {"effort": "max"}},
-                    codexRoutes={"low": {"model": "gpt-6.2-sol"}})
+    run = on_account(tmp_path, monkeypatch, repo, on_go(), model="opus", high=[{"engine": "opencode", "model": "kimi-k3"}],
+                     project={"opencodeRoutes": {"triage": {"model": "qwen4-max", "effort": "low"}, "high": {"effort": "max"}},
+                              "codexRoutes": {"low": {"model": "gpt-6.2-sol"}}})
     monkeypatch.setattr(run, "tried", lambda handle, model: True, raising=False)
     # Neither Claude's models nor Codex's: Go's default, at the effort of routes.
-    assert run.plan(READY).route == {"model": "glm-5.3", "effort": "high"}
-    assert run.plan({**READY, "complexity": "high"}).route == {"model": "kimi-k3", "effort": "max"}
-    assert run.plan({**READY, "stage": "filed"}).route == {"model": "qwen4-max", "effort": "low"}
+    assert run.pick_for(READY).route == {"model": "glm-5.3", "effort": "high"}
+    assert run.pick_for({**READY, "complexity": "high"}).route == {"model": "kimi-k3", "effort": "max"}
+    assert run.pick_for({**READY, "stage": "filed"}).route == {"model": "qwen4-max", "effort": "low"}
 
 
 def test_a_session_holds_codex_from_an_update(tmp_path, go, monkeypatch):
@@ -477,27 +476,23 @@ def test_it_is_read_from_the_settings(tmp_path):
     ({"engine": "opencode", "prices": {"m": 1}}, "prices.m"),
 ])
 def test_what_its_settings_refuse(tmp_path, given, where):
-    with pytest.raises(ConfigError, match=f"settings.json: workers\\[0\\].{where}: "):
+    with pytest.raises(ConfigError, match=f"settings.json: accounts\\[0\\].{where}: "):
         parsed(tmp_path, **given)
 
 
-def test_auto_leaves_it_out_unless_autoworkers_brings_it_in(tmp_path, go, monkeypatch):
-    home = tmp_path
-    both = settings_of(home, worker("go", overseer=reach(home)), config.Worker("claude", None, reach(home)))
-    assert [w.name for w in choose.candidates(both, a_loop())] == ["claude"]
-    assert [w.name for w in choose.candidates(both, a_loop(), {"go": "include"})] == ["go", "claude"]
-    # Its key is what it signs in with: a folder not made yet is no matter, a variable not set is.
-    keyless = settings_of(home, worker("go", sign_in=None, opencode="~/.not-yet", overseer=reach(home)), config.Worker("claude", None, reach(home)))
-    assert choose.left_out(keyless, a_loop())["go"] == "has no sign-in: OPENCODE_API_KEY is not set"
+def test_its_key_is_what_it_signs_in_with(tmp_path, go, monkeypatch):
+    """A folder not made yet is no matter to a pick, a variable not set is."""
+    keyless = on_go(sign_in=None, opencode="~/.not-yet")
+    assert choose.no_sign_in(keyless) == "has no sign-in: OPENCODE_API_KEY is not set"
     monkeypatch.setenv("OPENCODE_API_KEY", KEY)
-    assert "go" not in choose.left_out(keyless, a_loop())
+    assert choose.no_sign_in(keyless) is None
 
 
 def test_on_the_command_line(tmp_path, go, capsys, monkeypatch):
     monkeypatch.setattr(engine.OPENCODE, "find_program", lambda setting=None: "codex")
     assert cli.main(["accounts", "add", "default", "--engine", "opencode"]) == 0
-    written = json.loads(config.paths().settings.read_text(encoding="utf-8"))["workers"]
-    assert written == [{"name": "opencode", "engine": "opencode", "opencode": None, "overseer": None}]
+    written = json.loads(config.paths().settings.read_text(encoding="utf-8"))["accounts"]
+    assert written == [{"name": "opencode", "engine": "opencode", "opencode": None}]
     capsys.readouterr()
     assert cli.main(["accounts", "list"]) == 0
     said = capsys.readouterr().out
@@ -505,7 +500,7 @@ def test_on_the_command_line(tmp_path, go, capsys, monkeypatch):
     assert cli.main(["accounts", "login", "opencode"]) == 0
     assert "set OPENCODE_API_KEY to an API key" in capsys.readouterr().out
     assert cli.main(["accounts", "login", "opencode", "--run"]) == 2
-    assert signin.how(worker()).startswith("set GO_KEY to an API key")
+    assert signin.how(on_go()).startswith("set GO_KEY to an API key")
 
 
 def test_on_the_page(tmp_path, go, monkeypatch):
@@ -513,13 +508,13 @@ def test_on_the_page(tmp_path, go, monkeypatch):
     page = server.Server(0, token="t" * 24)
     threading.Thread(target=page.serve_forever, daemon=True).start()
     try:
-        # A machine with no such worker asks Go for nothing.
+        # A machine with no such account asks Go for nothing.
         assert call(page, "GET", "/api/opencode-models") == (200, {"models": []}) and go.asked == []
         assert call(page, "POST", "/api/accounts", {"engine": "opencode", "opencode": None}) == (200, {"added": "opencode"})
         assert [m["model"] for m in call(page, "GET", "/api/opencode-models")[1]["models"]] == ["glm-5.3", "plain"]
-        (w,) = call(page, "GET", "/api/accounts")[1]["workers"]
+        (w,) = call(page, "GET", "/api/accounts")[1]["accounts"]
         assert (w["engine"], w["opencode"], w["login"]["state"]) == ("opencode", None, "out")
-        assert call(page, "GET", "/api/settings")[1]["appDefaults"]["opencodeRoutes"] == {}
+        assert call(page, "GET", "/api/settings")[1]["appDefaults"].keys().isdisjoint(config.GONE_SETTINGS.keys() - {"routes", "escalation"})
     finally:
         page.shutdown()
         page.server_close()

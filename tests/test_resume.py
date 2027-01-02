@@ -12,8 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import colours, commits, config, engine, loop, session, unfinished
+from agentloop import choose, colours, commits, config, engine, loop, session, unfinished
 
+from fake_accounts import account, put_on, settings_of
 from test_commits import git, make_repo
 
 ROUTE = {"model": "opus", "effort": "medium"}
@@ -79,8 +80,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     run.overseer = None
     run.project_env = None
     run.program = "claude"
-    run.worker = SimpleNamespace(name="acct", claude=None, routes={}, prices={}, sign_in=None, sign_in_kind="login", extra_usage=False, manager=None,
-                                 assigned_only=False, levels=None)
+    put_on(run, monkeypatch, settings_of(tmp_path, account("acct")), {k: v for k, v in settings.items() if k in ("routes", "escalation")})
     run.on_start = None
     run.lock = None
     run.iteration = 0
@@ -105,6 +105,7 @@ def bare_run(tmp_path: Path, monkeypatch, repo: Path, sessions, items: dict, tra
     run.claimed = set()
     run.kept = set()
     run.requests_claimed = set()
+    run.inbox_failed, run.inbox_left, run.unheard_failed = {}, set(), {}
     run.conflict = run.combined = None
     run.found = False
     run.tracker_said = ""
@@ -418,21 +419,19 @@ def test_a_marked_one_on_an_item_held_for_a_person_is_given_up(tmp_path, monkeyp
     assert "a new session was asked for in its place" in text and "never saved" not in text
 
 
-@pytest.mark.parametrize("fresh", [True, False])
-def test_an_auto_loop_goes_back_to_the_worker_only_to_carry_the_session_on(tmp_path, monkeypatch, repo, fresh):
+@pytest.mark.parametrize("fresh, named", [(True, "accountName"), (False, "accountName"), (False, "worker")])
+def test_it_goes_back_to_the_account_only_to_carry_the_session_on(tmp_path, monkeypatch, repo, fresh, named):
+    """A record of a build from before accounts were apart names the account as its worker."""
     kept, sid = cut_off(tmp_path, monkeypatch, repo, {"handle": "item", "stage": "ready", "complexity": "low"})
+    kept.pop("accountName")
     items = {"item": {"handle": "item", "stage": "ready", "complexity": "low", "title": "T"}}
-    run = again(tmp_path, monkeypatch, repo, dict(kept, worker="other", **({"fresh": True} if fresh else {})), [], items, transcripts={sid})
-    run.auto = True
-    other = SimpleNamespace(name="other", engine="claude")
-    run._settings_now = lambda: SimpleNamespace(worker=lambda name: other)
-    monkeypatch.setattr(engine, "of", lambda worker: engine.CLAUDE)
-    took = []
-    run._take_worker = took.append
-    run._note_choice = lambda busy: None
-    run._candidates = lambda settings: (["other"], ["other", "acct"])
+    run = again(tmp_path, monkeypatch, repo, {**kept, named: "other", **({"fresh": True} if fresh else {})}, [], items, transcripts={sid})
+    put_on(run, monkeypatch, settings_of(tmp_path, account("acct"), account("other")))
+    # A pick would take the other loop's tracker into account, and go to acct.
+    choose.note("beta", "proj", run.tracker, "other", busy=True, now=run.clock.now())
+    run._alive_other = lambda name, entry: True
     assert run.take_interrupted().resume is not fresh
-    assert took == ([] if fresh else [other])
+    assert run.account.name == ("acct" if fresh else "other")
 
 
 def test_a_record_that_cannot_be_read_is_let_go_of(tmp_path, monkeypatch, repo):

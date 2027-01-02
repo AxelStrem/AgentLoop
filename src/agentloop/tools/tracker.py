@@ -11,12 +11,14 @@
                                                end of its last comment not by a loop - is only
                                                for the loops signed in as that account; with
                                                --assigned-only, only such items are offered, and
-                                               one for no one is held; with --takers, the workers
-                                               the loop may be on and the tags each must have and
-                                               must not have, {"<worker>": {"require": [tags],
-                                               "exclude": [tags], "levels": [complexities]}},
-                                               only an item one of them may take, saying which
-                                               in `takers`
+                                               one for no one is held; with --takers, the accounts
+                                               the loop may run it on, the tags an item must and
+                                               must not have for each, and the kinds of work each
+                                               runs, {"<account>": {"require": [tags],
+                                               "exclude": [tags], "work": ["triage" or
+                                               complexities]}}, only an item one of them may
+                                               take, saying which in `takers`, and in `suits`
+                                               which its tags allow, whatever work they run
     python tracker.py claim <handle> [--worker <name>] [--loop <name>] [--again] [--hold-only] [--assigned-only]
                                                mark an item as an agent loop's to work - refused
                                                if another loop has it, or it is for another
@@ -291,6 +293,8 @@ REVIEW = 'review'
 TRUSTED = 'trusted'
 # The template's complexity: an item with no complexity line has not been judged yet.
 UNASSIGNED = 'unassigned'
+# The complexities a worker's table `work` has a row for.
+LEVELS = ('trivial', 'low', 'medium', 'high')
 # What the template's claim button says when another loop has the item.
 TAKEN = 'another agent is working on it'
 # What its claim button on a quick-add request says while the writer holds the request for editing.
@@ -549,34 +553,6 @@ def open_tracker(doc):
     if server is None:
         sys.exit(f'no tracker {doc}: trackers are on an Overseer server, and no OVERSEER_URL names one')
     return Tracker(doc, server)
-
-
-def access(doc):
-    """For a loop: whether the account the key acts as may work the tracker, asked before a session
-    is run as it (item rww3) - as one line of JSON. Asked of the server without reading the tracker,
-    which is refused to an account it is not shared with. A server that cannot be reached, or fails,
-    is no answer, and stops the command as ever."""
-    server = Server.from_environment()
-    if not doc or server is None:
-        sys.exit('no tracker to ask about: --doc names it, and OVERSEER_URL its server')
-    try:
-        me = server.me()
-    except SystemExit as e:
-        # The key itself refused: revoked, or its account gone.
-        if not re.search(r': 40[13]\b', str(e)):
-            raise
-        print(json.dumps({'account': None, 'edit': False, 'text': False}))
-        return
-    try:
-        said = server.bridge(doc, 'access', {})['result']
-    except SystemExit as e:
-        # What is not shared with an account is answered as what is not there.
-        if ': 404 no document' not in str(e):
-            raise
-        said = {'can': None, 'source': None}
-    # A server from before `source` says nothing of the text, which is then left to the session.
-    print(json.dumps({'account': me, 'edit': said.get('can') == 'edit',
-                      'text': 'source' not in said or bool(said['source'])}))
 
 
 def check_template_version(version, name):
@@ -1197,30 +1173,37 @@ def tags_suit(rule, f):
     return tags.issuperset(rule.get('require') or []) and tags.isdisjoint(rule.get('exclude') or [])
 
 
-def level_suits(rule, f):
-    """Whether an item's complexity is one of the rule's `levels` (item worker-levels), one with no
-    complexity yet being unassigned. A rule without `levels` takes any."""
-    return rule.get('levels') is None or (f.get('complexity') or UNASSIGNED) in rule['levels']
+def row_of(stage, f):
+    """Which row of a worker's table `work` says what an item runs on (item work-pick): its complexity's,
+    or `triage` where it is not at ready yet, is for thoughts alone, or has no complexity with one."""
+    level = f.get('complexity')
+    return level if stage == 'ready' and not flagged(f, 'discuss') and level in LEVELS else 'triage'
+
+
+def work_suits(rule, f):
+    """Whether an item's row is one of the rule's `work`. A rule without `work` takes any."""
+    return rule.get('work') is None or row_of(f.get('stage'), f) in rule['work']
 
 
 def may_take(rule, f):
-    """Whether a worker with this rule may take an item, by its tags and its level. An empty rule
+    """Whether an account with this rule may take an item, by its tags and its row. An empty rule
     takes anything."""
-    return tags_suit(rule, f) and level_suits(rule, f)
+    return tags_suit(rule, f) and work_suits(rule, f)
 
 
 def kept_by(rules, f):
-    """What of an item keeps it from every worker with one of these rules, none of which may take
-    it: ['tags'], ['level'], or both - when each alone would, or only the two together do. Empty
-    with no rules, when it is no worker being free that keeps it."""
+    """What of an item keeps it from every account with one of these rules, none of which may take
+    it: ['tags'], ['level'] - the kind of work it is, its level or its triage - or both, when each
+    alone would, or only the two together do. Empty with no rules, when it is no account being free
+    that keeps it."""
     if not rules:
         return []
-    by = [what for what, suits in (('tags', tags_suit), ('level', level_suits)) if not any(suits(r, f) for r in rules)]
+    by = [what for what, suits in (('tags', tags_suit), ('level', work_suits)) if not any(suits(r, f) for r in rules)]
     return by or ['tags', 'level']
 
 
 def takers_of(args):
-    """`--takers`, read: each worker the loop may be on to its rule, or None without the option."""
+    """`--takers`, read: each account the loop may be on to its rule, or None without the option."""
     given = getattr(args, 'takers', None)
     if given is None:
         return None
@@ -1229,9 +1212,9 @@ def takers_of(args):
     except ValueError:
         rules = None
     if not isinstance(rules, dict) or not all(
-            isinstance(rule, dict) and all(isinstance(rule.get(k, []), list) for k in ('require', 'exclude', 'levels'))
+            isinstance(rule, dict) and all(isinstance(rule.get(k, []), list) for k in ('require', 'exclude', 'work'))
             for rule in rules.values()):
-        sys.exit('--takers is JSON, each worker to its rule: {"<worker>": {"require": ["<tag>"], "exclude": ["<tag>"], "levels": ["<complexity>"]}}')
+        sys.exit('--takers is JSON, each account to its rule: {"<account>": {"require": ["<tag>"], "exclude": ["<tag>"], "work": ["triage", "<complexity>"]}}')
     return rules
 
 
@@ -1258,8 +1241,8 @@ class Queue:
     With `assigned_only`, for a worker that takes only the items for its own account (item
     assigned-only), one for no one is held too, in `unassigned`, and `me` is always asked.
 
-    With `takers`, the rules of the workers the loop may be on, by tags (item account-tag-rules) and
-    by level (item worker-levels), an item none of them may take is held, in `tagged`; `allowed` gives the names of those that may, in the
+    With `takers`, the rules of the accounts the loop may be on, by tags (item account-tag-rules) and
+    by the kind of work each runs (item work-pick), an item none of them may take is held, in `tagged`; `allowed` gives the names of those that may, in the
     order given, by the item's handle, for each one free.
 
     An item with a sound in its conversation marked for transcription (REQUESTED) is none of these
@@ -1349,7 +1332,7 @@ def queue(t, args):
     for stage, f in q.tagged:
         by = kept_by(q.takers.values(), f)
         print(f'  {"level" if by == ["level"] else "tags":8} {stage:8} {f["handle"]:16} [{f.get("labels", "")}] '
-              f'{f.get("complexity") or UNASSIGNED}: no worker given may take it' + (f', by its {" and ".join(by)}' if by else ''))
+              f'{f.get("complexity") or UNASSIGNED}: no account given may take it' + (f', by its {" and ".join(by)}' if by else ''))
     for stage, f in q.unheard:
         print(f'  unheard  {stage:8} {f["handle"]:16} waiting for its sounds to be transcribed')
     if q.me:
@@ -1410,13 +1393,16 @@ def next_item(t, args):
     wanted = next(((s, g) for s, g in q.free if g['handle'] == args.prefer), None) if args.prefer else None
     if wanted and q.rank(wanted[1]) == q.rank(f):
         stage, f = wanted
-    # The workers given that may not take it, each with what of the item keeps it from them.
+    # The accounts given that may not take it, each with what of the item keeps it from them.
     barred = {w: kept_by([rule], f) for w, rule in (q.takers or {}).items() if not may_take(rule, f)}
     print(json.dumps({'handle': f['handle'], 'stage': stage, 'complexity': f['complexity'],
                       'flags': f['flags'], 'discuss': flagged(f, 'discuss'),
                       'points': f.get('points', '1'), 'title': f.get('title', ''),
                       'preferred': bool(args.prefer) and f['handle'] == args.prefer}
-                     | ({'takers': q.allowed[f['handle']]} if f['handle'] in q.allowed else {})
+                     | ({'takers': q.allowed[f['handle']],
+                         # Those its tags allow, for a build that goes to another row than its
+                         # level's, after one that failed.
+                         'suits': [w for w, rule in q.takers.items() if tags_suit(rule, f)]} if f['handle'] in q.allowed else {})
                      | ({'barred': barred} if barred else {}) | bot))
 
 
@@ -3138,7 +3124,7 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     command = lambda name: sub.add_parser(name, parents=[doc])
     p = command('queue'); p.add_argument('--owner'); p.add_argument('--assigned-only', action='store_true')
-    p.add_argument('--takers', metavar='JSON', help='each worker the loop may be on to the tags it requires and excludes, and the levels it takes')
+    p.add_argument('--takers', metavar='JSON', help='each account the loop may be on to the tags it requires and excludes, and the work it runs')
     p = command('next'); p.add_argument('--prefer'); p.add_argument('--owner')
     p.add_argument('--assigned-only', action='store_true'); p.add_argument('--takers', metavar='JSON')
     p = command('claim'); p.add_argument('handle'); p.add_argument('--worker')
@@ -3180,7 +3166,6 @@ def main():
     p = command('heard'); p.add_argument('handle'); p.add_argument('at'); p.add_argument('path')
     p.add_argument('text')
     command('people')
-    command('access')
     p = command('inbox'); p.add_argument('--fetch', action='store_true')
     p = command('inbox-heard'); p.add_argument('added'); p.add_argument('path'); p.add_argument('text')
     p = command('take'); p.add_argument('added'); p.add_argument('handle'); p.add_argument('title')
@@ -3197,9 +3182,6 @@ def main():
     p = command('append'); p.add_argument('list'); p.add_argument('record')
     p = command('bench'); p.add_argument('action', choices=('sit', 'leave')); p.add_argument('--loop', required=True)
     args = parser.parse_args()
-    if args.command == 'access':
-        access(args.doc)
-        return
     run = {'queue': queue, 'next': next_item, 'claim': claim, 'halt': halt, 'release': release, 'finish': finish, 'show': show, 'about': about, 'tag': tag, 'move': move,
            'note': note, 'ask': ask, 'ask-unpushed': ask_unpushed, 'answered': answered, 'after': after, 'file': file, 'topic': topic, 'work': work,
            'check': check, 'attach': attach, 'fetch': fetch, 'sounds': sounds, 'heard': heard, 'people': people, 'bench': bench,

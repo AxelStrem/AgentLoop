@@ -12,6 +12,7 @@ import pytest
 
 from agentloop import accounts, config, engine, loop, session
 
+from fake_accounts import account, put_on, settings_of
 from test_choose import NOW, auto_run, home, rate  # noqa: F401 - home is a fixture
 from test_codex import FAKE, plays
 from test_quick_add import served, tool  # noqa: F401 - served is a fixture
@@ -43,7 +44,7 @@ class World:
         inner = session.run_session
 
         def run_session(spec, on_event=None, on_start=None):
-            path = self.transcript(spec.session_id, getattr(run.worker, "claude", None))
+            path = self.transcript(spec.session_id, run.account.claude)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("saved")
             return inner(spec, on_event, on_start)
@@ -64,7 +65,7 @@ class World:
         # One folder for every run of the loop, as it has.
         base = self.tmp / f"run{self.runs}"
         base.mkdir()
-        run = bare_run(base, self.monkeypatch, self.repo, sessions, self.items, trial=None, **settings)
+        run = bare_run(base, self.monkeypatch, self.repo, sessions, self.items, **settings)
         run.loop_dir = self.tmp / "theloop"
         run.interrupted_file = loop.interrupted_path(run.loop_dir)
         queue = list(picks)
@@ -216,7 +217,7 @@ def test_a_session_kept_for_two_items_is_cleared_after_the_second(world):
 # A new session instead
 
 @pytest.mark.parametrize("change, why", [
-    ("worker", "it ran on acct, and this loop is on other now"),
+    ("account", "it ran on acct, which is not one of main's accounts now"),
     ("transcript", "claude has no transcript of it any more"),
     ("context", "its context is 130k tokens"),
     ("model", "the item is for opus high, and it was on sonnet high"),
@@ -228,8 +229,8 @@ def test_a_new_session_is_begun_where_it_cannot_be_carried_on(world, change, why
     if change == "transcript":
         world.transcript(sid).unlink()
     run = world.run([world.builds], ["alpha"])
-    if change == "worker":
-        run.worker.name = "other"
+    if change == "account":
+        put_on(run, world.monkeypatch, settings_of(world.tmp, account("other")))
     assert run._loop() == 0, run.lines
     (spec,) = run.specs
     assert not spec.resume and spec.session_id != sid and "You split" not in spec.prompt
@@ -287,15 +288,15 @@ def test_a_record_that_does_not_say_enough_is_no_record(world, written):
     assert not run.specs[0].resume
 
 
-# An auto loop
+# With several accounts
 
 @pytest.mark.parametrize("case", ["free", "blocked", "barred", "model"])
-def test_an_auto_loop_goes_back_to_its_worker_if_it_may(world, home, case):  # noqa: F811
+def test_a_loop_goes_back_to_its_account_if_it_may(world, home, case):  # noqa: F811
     accounts.save_usage("w1", rate(used5=0.1, used7=0.1), NOW - 60)
     accounts.save_usage("w2", rate(used5=1.0 if case == "blocked" else 0.1, used7=0.9), NOW - 60)
     world.parts_done(**({"complexity": "high"} if case == "model" else {}))
     pick = {**world.items["alpha"], **({"takers": ["w1"]} if case == "barred" else {})}
-    (world.tmp / "run").mkdir()
+    (world.tmp / "run").mkdir(exist_ok=True)
     run = world.stub(auto_run(world.tmp, world.monkeypatch, world.repo, home, [world.builds], [pick]))
     # Its tracker says the item as it is, not as auto_run has it.
     run.read_tracker = lambda *args: dict(world.items["alpha"]) if args[0] == "show" else None
@@ -303,14 +304,14 @@ def test_an_auto_loop_goes_back_to_its_worker_if_it_may(world, home, case):  # n
     world.transcript("s1", account).parent.mkdir(parents=True)
     world.transcript("s1", account).write_text("saved")
     loop.write_json(loop.kept_sessions_path(run.loop_dir), {"alpha": {
-        "session": "s1", "worker": "w2", "engine": "claude", "account": account, "route": {"model": "sonnet", "effort": "high"},
+        "session": "s1", "worker" if case == "free" else "accountName": "w2", "engine": "claude", "account": account, "route": {"model": "sonnet", "effort": "high"},
         "scratch": str(run.loop_dir / "scratch" / "s1"), "context": 1000, "at": NOW, "sessions": 1, "spent": None}})
     assert run._loop() == 0, run.lines
     (spec,) = run.specs
     if case == "free":
-        assert spec.resume and spec.session_id == "s1" and run.claudes == [account]
+        assert spec.resume and spec.session_id == "s1" and run.accounts_used == [account]
     else:
-        assert not spec.resume and run.claudes == [str(home / "c1")]
+        assert not spec.resume and run.accounts_used == [str(home / "c1")]
     # On the account it ran on, whichever the loop is on.
     assert all_clear(world, run)
 
@@ -362,7 +363,7 @@ def test_a_codex_session_is_carried_on_under_its_own_name(tmp_path, monkeypatch,
 
     def start(after: dict) -> loop.Run:
         run = world.run([], ["alpha"])
-        run.worker = config.Worker("cx", None, None, engine="codex", codex=str(codex_home))
+        put_on(run, monkeypatch, settings_of(tmp_path, account("cx", engine="codex", codex=str(codex_home))))
         run.system_file.parent.mkdir(parents=True, exist_ok=True)
         run.system_file.write_text("The guide.")
         run.loop_dir.mkdir(exist_ok=True)

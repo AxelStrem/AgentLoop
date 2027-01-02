@@ -116,12 +116,6 @@ def names(settings: config.Settings) -> list[str] | None:
     return [n.strip().lower() for n in given]
 
 
-def auto_left_out(settings: config.Settings) -> dict[str, dict[str, str]]:
-    """For each loop, the workers an `auto` pick would leave out and why (item auto-left-out): of
-    every loop, since its form may turn it to `auto`."""
-    return {found.name: choose.left_out(settings, found) for found in settings.loops}
-
-
 def set_token(settings: config.Settings) -> str | None:
     """The token the person set: `AGENTLOOP_TOKEN`, else what the file `server.tokenFile` names
     holds (the settings keep its path, never the token); None for one made up at each start."""
@@ -299,27 +293,27 @@ ROUTES = [
     ("GET", r"/api/usage", "get_usage"),
     ("GET", r"/api/opencode-models", "get_opencode_models"),
     ("GET", r"/api/about", "about"),
-    ("POST", r"/api/workers/([^/]+)/approve-limit", "approve_limit"),
-    ("POST", r"/api/workers/([^/]+)/check-usage", "check_usage"),
+    ("POST", r"/api/accounts/([^/]+)/approve-limit", "approve_limit"),
+    ("POST", r"/api/accounts/([^/]+)/check-usage", "check_usage"),
 ]
 
 
-def worker_usage(worker: config.Worker) -> dict | None:
-    """The worker's last usage as the page shows it: when it was reported, what, and its line; and
+def account_usage(account: config.Account) -> dict | None:
+    """An account's last usage as the page shows it: when it was reported, what, and its line; and
     the limit of its own it is past, if any, and its approvals (item h87x)."""
-    last = accounts.last_usage(worker.name)
-    its = engine.of(worker)
-    name = its.account_name(its.account(worker))
+    last = accounts.last_usage(account.name)
+    its = engine.of(account)
+    name = its.account_name(its.account(account))
     if not last:
-        if its.per_use(worker):
+        if its.per_use(account):
             return {"at": None, "rate": None, "line": usage.per_use_line(name)}
         return None
-    over = accounts.over_limit(worker)
+    over = accounts.over_limit(account)
     now = time.time()
     return {"at": last[0], "rate": last[1], "line": usage.usage_line(last[1], name),
             "resets": usage.usage_resets(last[1]),
             "over": dataclasses.asdict(over) | {"name": usage.window_name(over.window)} if over else None,
-            "approved": {k: v for k, v in accounts.approvals(worker.name).items() if v > now}}
+            "approved": {k: v for k, v in accounts.approvals(account.name).items() if v > now}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -605,12 +599,10 @@ class Handler(BaseHTTPRequestHandler):
                 config.check_system(project)
             except config.ConfigError as error:
                 problems.append(error)
-        # An auto loop is judged on the worker it reaches its tracker as (config.auto_base).
-        worker = config.loop_worker(machine.settings, found)
+        worker = machine.settings.worker(found.worker)
         overseer = config.overseer_for(machine.settings, found)
         if worker is None:
-            said = "no Claude worker names a server to reach its tracker with" if found.worker == config.AUTO else f"no worker named {found.worker}"
-            problems.append(config.ConfigError(f'loop "{found.name}"', "worker", said))
+            problems.append(config.ConfigError(f'loop "{found.name}"', "worker", f"no worker named {found.worker}"))
         elif found.overseer and not config.expand(found.overseer["keyFile"]).is_file():
             problems.append(config.ConfigError(f'loop "{found.name}"', "overseer.keyFile",
                                                f"{found.project}'s tracker is on a server, and the loop's key file is not there"))
@@ -618,6 +610,8 @@ class Handler(BaseHTTPRequestHandler):
             # As loop.Run refuses it; the key file is looked for, never read.
             problems.append(config.ConfigError(f'loop "{found.name}"', "worker",
                                                f"{found.project}'s tracker is on a server, and {worker.name} names no file holding the agents' key"))
+        if worker is not None and not worker.accounts:
+            problems.append(config.ConfigError(f'loop "{found.name}"', "worker", f"{worker.name} has no accounts to run a session on"))
         if project is None:
             return [{"field": p.field, "message": p.message} for p in problems]
         try:
@@ -892,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_loop_tags(self, name: str) -> None:
         """The tags of the loop's tracker, `{"tags": {tag: its name}}`, for the page's form to offer
-        in workerTags (item account-tag-rules). On its own, as it waits on the tracker's server,
+        in accountTags (item account-tag-rules). On its own, as it waits on the tracker's server,
         which the list of loops never does."""
         machine, found = self._machine_loop(name)
         tags = loop_mod.project_tags(machine, found)
@@ -966,7 +960,14 @@ class Handler(BaseHTTPRequestHandler):
             # The app's own run settings too, beneath every layer: the page says where a value is from.
             # And the Codex models a Codex route is offered (item codex-models).
             self._json({"version": version(path), "settings": settings.raw, "appDefaults": config.DEFAULTS,
-                        "codexModels": engine.CODEX_MODELS, "autoLeftOut": auto_left_out(settings)})
+                        "codexModels": engine.CODEX_MODELS, **self._format(settings)})
+
+    @staticmethod
+    def _format(settings: config.Settings) -> dict:
+        """Whether the file is still of the format before this one, which the first save writes anew,
+        and where that save keeps it (config.save_settings), for the page to say before it saves."""
+        return {"converted": settings.converted,
+                "keptAs": config.home_relative(settings.path.with_name(config.OLD_COPY)) if settings.converted else None}
 
     def route_put_settings(self) -> None:
         body = self._body()
@@ -979,60 +980,68 @@ class Handler(BaseHTTPRequestHandler):
             raw.update(new)
 
         settings = self._change_settings(change, body["version"])
-        self._json({"version": version(settings.path), "settings": settings.raw, "autoLeftOut": auto_left_out(settings)})
+        self._json({"version": version(settings.path), "settings": settings.raw, **self._format(settings)})
 
     # Accounts
 
     def route_get_accounts(self) -> None:
+        """The accounts, each with its login as its program says it, and apart from them the workers."""
         settings = config.load_settings()
 
-        def login(worker: config.Worker) -> dict:
-            its = engine.of(worker)
+        def login(account: config.Account) -> dict:
+            its = engine.of(account)
             try:
                 program = its.find_program(its.setting(settings))
             except session.SessionError:
                 return dataclasses.asdict(engine.Login("unknown", its.name, detail=f"{its.name} was not found"))
-            return dataclasses.asdict(dataclasses.replace(its.status(program, its.account(worker), sign_in=worker.sign_in),
-                                                          trouble=signin.trouble(settings, worker)))
+            return dataclasses.asdict(dataclasses.replace(its.status(program, its.account(account), sign_in=account.sign_in),
+                                                          trouble=signin.trouble(settings, account)))
 
         # Each program answers in a second or two for each account, so all are asked at once.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(settings.workers))) as pool:
-            logins = list(pool.map(login, settings.workers))
-        default = settings.default_worker
-        workers = []
-        for worker, said in zip(settings.workers, logins):
-            its = engine.of(worker)
-            workers.append({
-                "name": worker.name,
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(settings.accounts))) as pool:
+            logins = list(pool.map(login, settings.accounts))
+        listed = []
+        for account, said in zip(settings.accounts, logins):
+            its = engine.of(account)
+            listed.append({
+                "name": account.name,
                 "engine": its.name,
-                "claude": worker.claude,
-                "codex": worker.codex,
-                "opencode": worker.opencode,
-                "overseer": worker.overseer,
-                "manager": worker.manager,
-                "assignedOnly": worker.assigned_only,
-                "default": default is not None and worker.name == default.name,
+                "claude": account.claude,
+                "codex": account.codex,
+                "opencode": account.opencode,
+                "workers": [w.name for w in settings.workers if account.name in w.accounts],
                 "login": {**said, "line": engine.Login(**said).line()},
                 # How it signs in, naming a secret's variable and never the secret.
-                "signIn": its.sign_in_line(its.account(worker), worker.sign_in),
-                "loginCommand": signin.how(worker),
-                "usage": worker_usage(worker),
+                "signIn": its.sign_in_line(its.account(account), account.sign_in),
+                "loginCommand": signin.how(account),
+                # Why a pick passes it over whatever its usage, when it does (choose.no_sign_in).
+                "unusable": choose.no_sign_in(account),
+                "usage": account_usage(account),
             })
+        default = settings.default_worker
+        workers = [{
+            "name": worker.name,
+            "overseer": worker.overseer,
+            "manager": worker.manager,
+            "assignedOnly": worker.assigned_only,
+            "accounts": worker.accounts,
+            "default": default is not None and worker.name == default.name,
+        } for worker in settings.workers]
         found = [{"name": f.name, "engine": its.name, its.name: f.account}
-                 for its in engine.ENGINES.values() for f in its.found(settings.workers)]
-        self._json({"version": version(settings.path), "workers": workers, "found": found})
+                 for its in engine.ENGINES.values() for f in its.found(settings.accounts)]
+        self._json({"version": version(settings.path), "accounts": listed, "workers": workers, "found": found})
 
     def route_get_usage(self) -> None:
-        """Each worker's last usage alone, read from its file and never from claude, so that the page
+        """Each account's last usage alone, read from its file and never from claude, so that the page
         can ask for it as often as it polls."""
         settings = config.load_settings()
-        self._json({"workers": {worker.name: worker_usage(worker) for worker in settings.workers}})
+        self._json({"accounts": {account.name: account_usage(account) for account in settings.accounts}})
 
     def route_get_opencode_models(self) -> None:
         """The models OpenCode Go has, for the page to offer in an OpenCode Go route (item opencode-go),
         asked for apart from the settings, which are not to wait for an answer from the net. None
-        while no worker is on it: nothing is asked of Go for a machine that does not use it."""
-        used = any(engine.of(worker) is engine.OPENCODE for worker in config.load_settings().workers)
+        while no account is on it: nothing is asked of Go for a machine that does not use it."""
+        used = any(engine.of(account) is engine.OPENCODE for account in config.load_settings().accounts)
         self._json({"models": opencode.models(engine.OPENCODE.base) if used else []})
 
     def route_about(self) -> None:
@@ -1042,32 +1051,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_approve_limit(self, name: str) -> None:
         """The page's Go on past the limit (item h87x): as `agentloop approve-limit`. The loops on
-        the worker read the approval between sessions, so nothing is asked of them here."""
+        the account read the approval between sessions, so nothing is asked of them here."""
         window = self._body().get("window")
         if window is not None and not isinstance(window, str):
             raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"window": name} or {}.')
-        worker = next((w for w in config.load_settings().workers if w.name == name), None)
-        if worker is None:
-            raise Refused(HTTPStatus.NOT_FOUND, f"No worker named {name}.")
+        account = config.load_settings().account(name)
+        if account is None:
+            raise Refused(HTTPStatus.NOT_FOUND, f"No account named {name}.")
         try:
-            over = accounts.approve(worker, window)
+            over = accounts.approve(account, window)
         except ValueError as error:
             raise Refused(HTTPStatus.CONFLICT, str(error)) from None
-        self._json({"approved": over.window, "until": over.until(time.time()), "usage": worker_usage(worker)})
+        self._json({"approved": over.window, "until": over.until(time.time()), "usage": account_usage(account)})
 
     def route_check_usage(self, name: str) -> None:
         """The page's Check usage now (item zxwv): as `agentloop check-usage`. It waits for the
         account's answer, up to `usage.PROBE_TIMEOUT`; the server answers other requests meanwhile.
-        The loops paused on the worker read the report it keeps as they poll."""
+        The loops paused on the account read the report it keeps as they poll."""
         settings = config.load_settings()
-        worker = settings.worker(name)
-        if worker is None:
-            raise Refused(HTTPStatus.NOT_FOUND, f"No worker named {name}.")
+        account = settings.account(name)
+        if account is None:
+            raise Refused(HTTPStatus.NOT_FOUND, f"No account named {name}.")
         try:
-            checked = accounts.check_usage(worker, engine.of(worker).setting(settings))
+            checked = accounts.check_usage(account, engine.of(account).setting(settings))
         except ValueError as error:
             raise Refused(HTTPStatus.CONFLICT, str(error)) from None
-        self._json({"reported": checked.reported, "line": checked.line, "usage": worker_usage(worker)})
+        self._json({"reported": checked.reported, "line": checked.line, "usage": account_usage(account)})
 
     def route_add_account(self) -> None:
         body = self._body()
@@ -1078,9 +1087,12 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused(HTTPStatus.BAD_REQUEST, 'Send {"claude": folder or null, "name": ...}, or {"engine": "codex", "codex": ...}, or the same with opencode.')
         name = body.get("name") or its.suggest_name(folder)
         if not isinstance(name, str):
-            raise Refused(HTTPStatus.BAD_REQUEST, "A worker's name is text.")
+            raise Refused(HTTPStatus.BAD_REQUEST, "An account's name is text.")
+        worker = body.get("worker")
+        if worker is not None and not isinstance(worker, str):
+            raise Refused(HTTPStatus.BAD_REQUEST, "The worker it is added to is named as text.")
         with self.server.settings_lock:
-            accounts.add_worker(name, folder, its=its)
+            accounts.add_account(name, folder, its=its, worker=worker)
         self._json({"added": name})
 
     def route_default_account(self) -> None:

@@ -1,4 +1,4 @@
-"""A Codex worker from its adding to a commit (item codex-trial), as docs/codex.md sets one up: the
+"""A Codex account from its adding to a commit (item codex-trial), as docs/codex.md sets one up: the
 commands a person gives, a tracker and its definition on overseer-server on loopback, and the fake
 `codex` in the place of the program. The loop takes the item assigned to the worker's account and
 leaves the rest. Skipped where no overseer-server is found."""
@@ -75,7 +75,9 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
 
-def test_a_modelling_worker_takes_its_own_item_and_its_work_is_committed(served, program, tmp_path, monkeypatch, capsys):  # noqa: F811
+@pytest.mark.parametrize("format", [2, 1])
+def test_a_modelling_loop_takes_its_own_item_and_its_work_is_committed(served, program, tmp_path, monkeypatch, capsys, format):  # noqa: F811
+    """Also from a settings file of format 1, which is run as it is (item work-pick)."""
     (served.doc.parent / "proj.project.os").write_text(DEFINITION, encoding="utf-8")
     served.doc.write_text(TRACKER, encoding="utf-8")
     time.sleep(0.3)
@@ -85,7 +87,7 @@ def test_a_modelling_worker_takes_its_own_item_and_its_work_is_committed(served,
                  ["commit", "-q", "--allow-empty", "-m", "start"]):
         git(repo, *args)
 
-    # The worker, then what its Edit on the page saves.
+    # The account, with it the first worker, then what that one's Edit on the page saves.
     assert cli.main(["accounts", "add", str(tmp_path / "codex home"), "--engine", "codex", "--name", "modeller"]) == 0
     raw = config.load_settings().raw
     raw["codex"] = str(program)
@@ -94,7 +96,15 @@ def test_a_modelling_worker_takes_its_own_item_and_its_work_is_committed(served,
     config.save_settings(raw, config.paths().settings)
     assert cli.main(["accounts", "list"]) == 0
     assert "logged in (ChatGPT)" in capsys.readouterr().out
-    assert cli.main(["add", DOC, "--worker", "modeller", "--name", "models", "--repo", f"game={repo}"]) == 0
+    assert cli.main(["add", DOC, "--worker", "main", "--name", "models", "--repo", f"game={repo}"]) == 0
+    if format == 1:
+        raw = config.load_settings().raw
+        its, on = raw["accounts"][0], raw["workers"][0]
+        config.paths().settings.write_text(json.dumps({
+            "format": 1, "codex": raw["codex"], "defaults": {},
+            "workers": [{**its, "overseer": on["overseer"], "assignedOnly": True, "routes": {"high": {"model": "gpt-x"}}}],
+            "loops": [{**raw["loops"][0], "worker": "modeller"}]}), encoding="utf-8")
+    written = config.paths().settings.read_bytes()
 
     script = tmp_path / "script.json"
     script.write_text(json.dumps({"runs": [[
@@ -120,3 +130,7 @@ def test_a_modelling_worker_takes_its_own_item_and_its_work_is_committed(served,
     assert chair["stage"] == "testing" and chair["comments"][-1]["body"] == "Modelled."
     assert [shown(served, handle)["stage"] for handle in ("engine", "menu")] == ["ready", "ready"]
     assert "takes only the items assigned to its account, agent" in out and "1 for no one is left to other loops" in out
+    # No run writes the settings, whichever format they are of.
+    assert config.paths().settings.read_bytes() == written and config.load_settings().converted is (format == 1)
+    status = json.loads((loop.loop_dir("proj", "models") / "status.json").read_text(encoding="utf-8"))
+    assert (status["worker"], status["accountName"]) == ("modeller" if format == 1 else "main", "modeller")

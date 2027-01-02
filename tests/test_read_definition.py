@@ -10,6 +10,8 @@ import pytest
 
 from agentloop import cli, config, definition, server
 
+from fake_accounts import own_workers
+
 HERE = config.this_system()
 ELSEWHERE = next(s for s in ("windows", "macos", "linux") if s != HERE)
 TRACKER = "alice/projects/game.os"
@@ -32,8 +34,8 @@ def home(tmp_path, monkeypatch):
 
 def machine_and_loop(home, mode):
     settings = config.empty_settings()
-    settings["workers"].append({"name": "me", "claude": None,
-                                "overseer": {"server": "http://127.0.0.1:1", "keyFile": str(home["key"])}})
+    settings["accounts"].append({"name": "me", "claude": None})
+    settings["workers"] += own_workers("me", overseer={"server": "http://127.0.0.1:1", "keyFile": str(home["key"])})
     settings["loops"].append({"name": "game", "worker": "me", "repos": {"game": str(home["repo"])},
                               "settings": {"acceptDefinition": mode}, "tracker": TRACKER,
                               "overseer": {"server": "http://127.0.0.1:1", "keyFile": str(home["key"])}})

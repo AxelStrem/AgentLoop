@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agentloop import config
+from agentloop import config, convert
 from agentloop.config import ConfigError
 
 EXAMPLES = Path(__file__).resolve().parent / "fixtures" / "examples"
@@ -49,7 +49,7 @@ def test_settings_layer_over_each_other():
 
 
 @pytest.mark.parametrize("change, where", [
-    (lambda s: s.update(format=2), "format"),
+    (lambda s: s.update(format=3), "format"),
     (lambda s: s["loops"][0].update(worker="account3"), "loops[0].worker"),
     (lambda s: s["loops"][1]["settings"].update(maxIteration=3), "loops[1].settings.maxIteration"),
     (lambda s: s["defaults"].update(routes={"low": {"model": "opus"}}), "defaults.routes.low.effort"),
@@ -98,7 +98,7 @@ def test_wrong_projects_are_refused_where_they_are(changes, where):
 
 
 def test_save_keeps_unknown_keys_and_order(tmp_path):
-    raw = {"zeta": 1, **_example_settings(), "laterKey": {"kept": True}}
+    raw = {"zeta": 1, **convert.to_work_format(_example_settings(), {}), "laterKey": {"kept": True}}
     path = tmp_path / "settings.json"
     config.save_settings(raw, path)
     again = json.loads(path.read_text(encoding="utf-8"))

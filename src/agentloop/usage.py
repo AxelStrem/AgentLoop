@@ -1,4 +1,4 @@
-"""Usage limits: waiting them out, asking whether they lifted early, the usage line, a worker's limits.
+"""Usage limits: waiting them out, asking whether they lifted early, the usage line, an account's limits.
 
 The script's side is `Write-Usage` and the waiting inside `Invoke-Phase` (`$until`, `$resumeAt`,
 the asking every `AskEveryMinutes`, the prompt a resumed session is given). These are library
@@ -17,12 +17,12 @@ Differences from the script, each deliberate:
   began with, an hour when the refusal named none.
 - `usage_line` returns the line (or None), where the script writes it to the host. It says
   nothing when no window is reported, where the script would print an empty list.
-- A worker on an API key (item claude-container) has no five-hour or weekly window: its usage line
+- An account on an API key (item claude-container) has no five-hour or weekly window: its usage line
   says it is billed per use.
-- A worker's own limits (item h87x): `over_limit` says which window of its last report is past
-  the share the worker allows it, so that the loop pauses before its next session. The script has
+- An account's own limits (item h87x): `over_limit` says which window of its last report is past
+  the share its settings allow, so that no session is begun on it. The script has
   nothing like it; its `Test-WeekUsed`, which stopped the loop at a share of the week, is retired.
-- Extra usage, billed past the plan (item 83ys), is a limit of every worker unless its
+- Extra usage, billed past the plan (item 83ys), is a limit of every account unless its
   `extraUsage` allows it, and no approval lifts it: `over_limit` honours none for it.
 - Codex's limits (item codex-usage) are put in the shape of Claude's report by its engine
   (`engine.codex_rate`), so nothing here knows which program gave one.
@@ -53,9 +53,9 @@ RESUME_PROMPT = (
 
 LIFTED_LINE = "The limit has lifted before its time. Resuming."
 
-# Said when a session is ended for using extra usage its worker does not allow (item 83ys).
-OVERAGE_CUT_LINE = ("Ended the session: it began using extra usage, billed past the plan's allowance, which worker "
-                    "{worker} does not allow (its extraUsage setting). Resuming it once the window resets.")
+# Said when a session is ended for using extra usage its account does not allow (item 83ys).
+OVERAGE_CUT_LINE = ("Ended the session: it began using extra usage, billed past the plan's allowance, which account "
+                    "{account} does not allow (its extraUsage setting). Resuming it once the window resets.")
 
 
 def resume_prompt(asked: str) -> str:
@@ -245,11 +245,11 @@ def usage_resets(rate: dict | None) -> dict[str, float]:
 
 
 def per_use_line(account: str) -> str:
-    """The usage line of a worker on an API key, which has no allowance to show."""
+    """The usage line of an account on an API key, which has no allowance to show."""
     return f"Usage on {account}: billed per use (API key), no 5-hour or weekly limit"
 
 
-# A worker's own limits (item h87x)
+# An account's own limits (item h87x)
 
 # How the page and the log name a window; any other is named by its key.
 WINDOW_NAMES = {"five_hour": "5-hour", "seven_day": "weekly", "overage": "extra usage"}
@@ -265,7 +265,7 @@ def window_name(key: str) -> str:
 
 @dataclass
 class Over:
-    """A window past the worker's limit for it: its key, the share used (None for the extra usage,
+    """A window past the account's limit for it: its key, the share used (None for the extra usage,
     which is not reported as a share), the limit, and when it resets (None if not said)."""
 
     window: str
@@ -273,18 +273,18 @@ class Over:
     limit: float
     resets: float | None
 
-    def line(self, worker: str) -> str:
+    def line(self, account: str) -> str:
         if self.window == OVERAGE:
-            what = f"Paused: worker {worker} is using extra usage, which it does not allow"
+            what = f"Paused: account {account} is using extra usage, which it does not allow"
         else:
-            what = (f"Paused: worker {worker} is at {round(self.used * 100)}% of its {window_name(self.window)} allowance "
+            what = (f"Paused: account {account} is at {round(self.used * 100)}% of its {window_name(self.window)} allowance "
                     f"(its limit {round(self.limit * 100)}%)")
         until = f", until it resets {clock(self.resets)}" if self.resets else ""
         if self.window == OVERAGE:
-            # Never approved for a while (item 83ys): only the worker's setting allows it.
+            # Never approved for a while (item 83ys): only the account's setting allows it.
             return f"{what}{until}, or until its extraUsage setting allows it."
         return (f"{what}{until}, or until going on past it is approved - on the page, or with "
-                f"agentloop approve-limit {worker} {self.window}.")
+                f"agentloop approve-limit {account} {self.window}.")
 
     def until(self, now: float) -> float:
         """When an approval of it given now lapses: when the window resets."""
@@ -297,7 +297,7 @@ def using_overage(rate: dict | None) -> bool:
 
 
 def over_limit(rate: dict | None, limits: dict | None, approved: dict | None, now: float) -> Over | None:
-    """The first window of the worker's last report that is at or past its limit and not approved,
+    """The first window of the account's last report that is at or past its limit and not approved,
     or None. A window whose reset has passed is not counted: the report is older than the window.
     `approved` maps a window to when its approval lapses."""
     if not rate or not limits:

@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentloop import cli, commits, config, disk, loop, runner, server, session, unfinished
+from agentloop import accounts, cli, commits, config, disk, loop, runner, server, session, unfinished
 
 from test_commits import git, make_repo
+from fake_accounts import account, put_on, settings_of
 from test_resume import _folders, again, attempts, bare_run, cut_off, done, failed, record, repo  # noqa: F401 - fixtures
 from test_start_afresh import folder  # noqa: F401
 
@@ -114,7 +115,7 @@ def test_a_session_on_another_account_is_told_what_the_first_one_did(tmp_path, m
     log.parent.mkdir(parents=True, exist_ok=True)
     said = [{"type": "assistant", "message": {"content": [{"type": "text", "text": f"Step {n}"}, {"type": "tool_use"}]}} for n in range(9)]
     log.write_text("\n".join(map(json.dumps, said)) + '\nnot json\n{"type":"item.completed","item":{"type":"agent_message","text":"On Codex"}}\n')
-    run = again(tmp_path, monkeypatch, repo, dict(kept, worker="before"), [lambda spec: done()], shown())
+    run = again(tmp_path, monkeypatch, repo, dict(kept, accountName="before"), [lambda spec: done()], shown())
     seen = []
     run._write_interrupted = lambda value, write=run._write_interrupted: seen.append(value) or write(value)
     assert run._loop() == 0
@@ -132,16 +133,13 @@ def test_one_its_session_moved_to_testing_is_seen_to_its_commit_by_a_new_one(tmp
     assert sorted(git(repo, "show", "--name-only", "--format=", "HEAD").split()) == ["code.py", "new.py"]
 
 
-def test_an_auto_loop_does_not_wait_for_a_blocked_account(tmp_path, monkeypatch, repo):
+def test_a_loop_with_another_account_does_not_wait_for_a_blocked_one(tmp_path, monkeypatch, repo):
     kept, sid = cut_off(tmp_path, monkeypatch, repo, READY)
-    run = again(tmp_path, monkeypatch, repo, dict(kept, worker="other"), [], shown())
-    run.auto = True
-    run._settings_now = lambda: SimpleNamespace(worker=lambda name: SimpleNamespace(name=name, engine="claude"))
-    monkeypatch.setattr(loop.engine, "of", lambda worker: loop.engine.CLAUDE)
-    run._candidates = lambda settings: (["acct"], ["other", "acct"])
-    run._take_worker = lambda worker: pytest.fail("went back to it")
+    run = again(tmp_path, monkeypatch, repo, dict(kept, accountName="other"), [], shown(), transcripts={sid})
+    put_on(run, monkeypatch, settings_of(tmp_path, account("acct"), account("other", claude=str(tmp_path))))
+    accounts.save_usage("other", {"status": "rejected", "resetsAt": run.clock.now() + 900}, run.clock.now())
     taken = run.take_interrupted()
-    assert not taken.resume and taken.other_worker == "other"
+    assert not taken.resume and taken.other_account == "other" and run.account.name == "acct"
 
 
 # Not gone on with

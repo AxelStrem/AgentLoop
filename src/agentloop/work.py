@@ -22,6 +22,10 @@ from dataclasses import dataclass
 
 from agentloop import config, engine
 
+# The rows an item may be of: its level's, or `triage` before it has one.
+ITEM_ROWS = ("triage", "trivial", "low", "medium", "high")
+# The rows a session begun for a merge alone may run on, the first a worker has.
+MERGE_ROWS = ("merge", "high", "medium", "triage", "low", "trivial")
 # The route of the format 1 tables each row reads, where it is not of the row's name.
 ROUTE_OF = {"merge": "unassigned", "retry": "high"}
 

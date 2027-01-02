@@ -379,7 +379,7 @@ def _one(kind: Kind, program: str, engine: str, say: Say, on_start: OnStart | No
 
 
 def on_deploy(say: Say) -> None:
-    """As `serve` starts, before any loop does: every program the workers' sessions run on."""
+    """As `serve` starts, before any loop does: every program the accounts' sessions run on."""
     from agentloop import engine, session
 
     settle(say)
@@ -387,7 +387,7 @@ def on_deploy(say: Say) -> None:
         settings = config.load_settings()
     except config.ConfigError:
         return
-    for its in {engine.of(w).program: engine.of(w) for w in settings.workers}.values():
+    for its in {engine.of(a).program: engine.of(a) for a in settings.accounts}.values():
         try:
             program = its.find_program(its.setting(settings))
         except session.SessionError:

@@ -3,7 +3,6 @@
 what the loop passes them and leaves to other loops."""
 import json
 from argparse import Namespace
-from types import SimpleNamespace
 
 import pytest
 
@@ -97,7 +96,8 @@ def test_claim_takes_an_item_for_the_account_by_column_or_mention(server, capsys
 
 def bare_run(assigned_only=True, **settings):
     run = object.__new__(loop.Run)
-    run.worker = SimpleNamespace(manager="boss", assigned_only=assigned_only)
+    run.worker = config.Worker("main", manager="boss", assigned_only=assigned_only)
+    run._choices = lambda row: [row]
     run.settings = {**config.DEFAULTS, "transcribe": {"engine": "whisper"}, **settings}
     run.status = {}
     # No tag rules here (item account-tag-rules), which are read from the settings.

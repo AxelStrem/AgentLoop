@@ -12,6 +12,7 @@ import pytest
 
 from agentloop import accounts, choose, config, engine, fileowner, loop, session, signin
 
+from fake_accounts import put_on
 from test_account_hold import NOW, Clock, home as data, machine  # noqa: F401 - a fixture
 from test_codex import CODEX, Fake, home, plays, spec  # noqa: F401 - a fixture
 from test_resume import bare_run, done, record, repo  # noqa: F401 - a fixture
@@ -82,7 +83,7 @@ def test_a_login_that_cannot_be_renewed_is_signed_out_of_first(tmp_path, monkeyp
     assert "; codex logout; codex login" in CODEX.login_command(None, windows=True)
     ran = []
     monkeypatch.setattr(accounts.subprocess, "run", lambda argv, env: ran.append(argv) or SimpleNamespace(returncode=0))
-    accounts.run_login("codex", config.Worker("c", None, None, engine="codex", codex=str(tmp_path)))
+    accounts.run_login("codex", config.Account("c", engine="codex", codex=str(tmp_path)))
     assert [argv[1] for argv in ran] == ["logout", "login"]
 
 
@@ -90,7 +91,7 @@ def test_a_login_that_cannot_be_renewed_is_signed_out_of_first(tmp_path, monkeyp
 
 def test_held_until_the_login_is_written_anew(data):
     settings = machine(data, [{"name": "a", "claude": "c1"}, {"name": "b", "claude": "c1"}, {"name": "x", "claude": "c2"}])
-    a, b, x = settings.workers
+    a, b, x = settings.accounts
     logged_in(data / "c1")
     signin.note(a, "over", NOW)
     assert signin.lost(settings, a, NOW + 9e6) == signin.lost(settings, b, NOW) == "over" and signin.lost(settings, x, NOW) is None
@@ -103,7 +104,7 @@ def test_held_until_the_login_is_written_anew(data):
 
 def test_with_no_file_it_is_tried_again(data):
     settings = machine(data, [{"name": "a", "claude": "c1"}])
-    a = settings.workers[0]
+    a = settings.accounts[0]
     signin.note(a, "over", NOW)
     assert signin.lost(settings, a, NOW + 60) == "over" and signin.lost(settings, a, NOW + signin.HOLDS + 1) is None
     signin.try_again(a)
@@ -114,19 +115,19 @@ def test_with_no_file_it_is_tried_again(data):
     assert signin.lost(settings, a, NOW) == "over"
 
 
-def test_an_auto_loop_picks_another(data):
-    a = machine(data, [{"name": "a", "claude": "c1"}]).workers[0]
+def test_a_pick_goes_to_another(data):
+    a = machine(data, [{"name": "a", "claude": "c1"}]).accounts[0]
     assert "needs signing in again (over)" in choose.judge(a, None, {}, NOW, signed_out="over").line()
 
 
 def signed_in_run(tmp_path, monkeypatch, repo, sessions):
-    """A run on worker `a`, whose login is a file, in a queue of the one item."""
+    """A run on account `a`, whose login is a file, in a queue of the one item."""
     monkeypatch.setenv("AGENTLOOP_HOME", str(tmp_path / "home"))
     settings = machine(tmp_path, [{"name": "a", "claude": "c1"}])
     logged_in(tmp_path / "c1")
     (tmp_path / "first").mkdir()
     run = bare_run(tmp_path / "first", monkeypatch, repo, sessions, {"item": {**READY, "stage": "testing"}})
-    run.worker = settings.workers[0]
+    put_on(run, monkeypatch, settings)
     picks = [dict(READY)]
     run.read_next = lambda *args: picks.pop(0) if picks else {"signal": "Nothing to work."}
     return run
@@ -162,6 +163,6 @@ def test_one_renewed_meanwhile_is_tried_once_more(tmp_path, monkeypatch, repo):
 
 def test_a_stop_ends_the_wait(tmp_path, monkeypatch, repo):
     run = signed_in_run(tmp_path, monkeypatch, repo, [])
-    signin.note(run.worker, "over", run.clock.now())
+    signin.note(run.account, "over", run.clock.now())
     run.stop_file.write_text("")
     assert run._login_hold() == 0 and run.specs == []

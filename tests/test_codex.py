@@ -126,10 +126,10 @@ def test_its_variables(home):
     assert {"CODEX_", "OPENAI_"} <= set(setup.REFUSED_PREFIXES)
 
 
-def test_its_worker_and_commands(tmp_path, home, monkeypatch):
+def test_its_account_and_commands(tmp_path, home, monkeypatch):
     monkeypatch.setenv("DISPLAY", ":0")
-    on = config.Worker("modeller", None, None, engine="codex", codex=str(home))
-    other = config.Worker("claude", None, None)
+    on = config.Account("modeller", engine="codex", codex=str(home))
+    other = config.Account("claude")
     assert engine.of(on) is CODEX and engine.of(other) is engine.CLAUDE
     assert CODEX.account(on) == str(home) and not engine.same_account(on, other)
     folder = str(home.resolve())
@@ -140,7 +140,7 @@ def test_its_worker_and_commands(tmp_path, home, monkeypatch):
     (tmp_path / "nobody" / ".codex").mkdir(parents=True)
     (tmp_path / "nobody" / ".codex" / "auth.json").write_text("{}")
     assert [(f.name, f.account) for f in CODEX.found([other])] == [("codex", None)]
-    assert CODEX.found([config.Worker("modeller", None, None, engine="codex")]) == []
+    assert CODEX.found([config.Account("modeller", engine="codex")]) == []
 
 
 @pytest.mark.parametrize("system, display, device", [
@@ -251,7 +251,7 @@ def test_what_its_events_say():
 def test_the_loop_waits_a_limit_out_and_resumes(tmp_path, home, monkeypatch):
     script = plays(tmp_path, monkeypatch, [["say", "Half."]], [["shell", "ls"], ["fail", LIMIT]], [["say", "COMMIT: it: done"]])
     run = bare_run(tmp_path, monkeypatch, Fake())
-    run.worker.codex = str(home)
+    run.account.codex = str(home)
     run.variables = CODEX.session_variables(str(home))
     run.run_phase("triage", {"handle": "it"}, {"model": "", "effort": "low"}, "ours", False, None)
     final = run.run_phase("build", {"handle": "it"}, {"model": "", "effort": "high"}, "ours", True, None)

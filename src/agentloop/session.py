@@ -204,16 +204,13 @@ def session_variables(
     sign_in: dict | None = None,
     environ: dict[str, str] | None = None,
     project_env: Any = None,
-    loop_overseer: dict | None = None,
 ) -> dict[str, str | None]:
     """The variables a session runs with, as the script's `$SessionEnv`; None removes one.
 
     `tracker` is what OVERSEER_TRACKER names - the tracker's document name on the server - and
-    `item` is `<project>:<handle>`. `overseer` is the worker's: the server, and its key file.
-    `loop_overseer` is what the loop itself reaches the tracker with: where its key file is another,
-    the guard is told of it too, to keep it from the session as it does the worker's (item rww3).
-    `engine`, `account` and `sign_in` are the worker's too: what its program reads is the engine's
-    to say (`Engine.session_variables`), the sign-in read from `environ`, the app's own. With no
+    `item` is `<project>:<handle>`. `overseer` is the loop's: the server, and its key file,
+    whichever account runs the session. `engine`, `account` and `sign_in` are that account's: what its
+    program reads is the engine's to say (`Engine.session_variables`), the sign-in read from `environ`, the app's own. With no
     engine there are none of those, for what is run beside a session (`agentloop tracker`).
     The template a tracker inherits comes from that server too, so nothing of the machine's
     Overseer is passed on.
@@ -240,9 +237,6 @@ def session_variables(
     if overseer:
         env["OVERSEER_URL"] = str(overseer["server"]).rstrip("/")
         env["OVERSEER_KEY_FILE"] = str(config.expand(overseer["keyFile"]).resolve())
-        loops = str(config.expand(loop_overseer["keyFile"]).resolve()) if loop_overseer else None
-        # None takes away one the app itself was started with, by a session of a loop's.
-        env["AGENTLOOP_LOOP_KEY_FILE"] = loops if loops != env["OVERSEER_KEY_FILE"] else None
         # Where tracker.py keeps its copy of each tracker it reads, for the server to send the text
         # again only once it changed: the machine's, shared by every loop on it.
         env["OVERSEER_CACHE"] = _slashes(config.paths().data / "trackers")
@@ -320,7 +314,7 @@ class Spent:
     write: int = 0
     output: int = 0
     # The tokens of these that `cost` leaves out, for a program that says no cost and a model the
-    # worker gives no price of (item codex-usage).
+    # account gives no price of (item codex-usage).
     unpriced: int = 0
 
 
@@ -372,7 +366,7 @@ class SessionSpec:
     # The loop's own folder, for an engine that writes something before each session
     # (`Engine.prepare`).
     loop_dir: Path | None = None
-    # The worker's prices, for a program that says what it used and not what that cost.
+    # The account's prices, for a program that says what it used and not what that cost.
     prices: dict[str, dict] | None = None
 
 

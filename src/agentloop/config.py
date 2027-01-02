@@ -4,7 +4,7 @@ settings back. A project is only ever read from its tracker (`definition.py`); l
 gone (item drop-bundle-source).
 
 What each file holds is docs/settings.md. The script's side is the start of run-agent-loop.ps1:
-its `$Routes`, `$Escalation`, `$BuildAfterTriage`, `$BuildInTriageUpTo` and `$Trial`, its
+its `$Routes`, `$Escalation`, `$BuildAfterTriage` and `$BuildInTriageUpTo`, its
 parameters, the merge of a project's `.psd1` over them, and `Get-RepoTop`.
 """
 
@@ -21,11 +21,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-FORMAT = 1
 # The format with accounts apart from workers and a table of what each kind of work runs on (item
-# work-settings). `parse_settings` reads it and `convert.py` makes it of the first; no loop runs on
-# it yet, so a settings.json in it is refused, and none is written, until item work-pick.
+# work-settings): the one the app runs on and writes.
 WORK_FORMAT = 2
+# The one before it, still read: `convert.py` makes it the other as the settings are loaded, and the
+# file itself is written anew only when something is saved (item work-pick). A project's definition
+# holds run settings of this format, as older builds read it too.
+FORMAT = 1
+# What a format 1 settings.json is kept as, beside it, when it is first written anew.
+OLD_COPY = "settings.format1.json"
 
 # A repository's, a project's, a worker's or a loop's name.
 NAME = re.compile(r"^[a-z0-9_-]+$")
@@ -47,7 +51,8 @@ ROUTE_KEYS = ("triage", *COMPLEXITIES, "voice", "file")
 WORK_ROWS = ("triage", "trivial", "low", "medium", "high", "retry", "merge", "voice", "file")
 
 # The app's run settings: the script's values, as run-agent-loop.ps1 sets them and its parameters'
-# defaults. The trial's `until` is a date, compared as the script compares `[datetime]"2026-10-29"`.
+# defaults. `routes` and `escalation` are what a choice of a worker's `work` gets for a model or an
+# effort that neither it nor the project names (`work.left_out`), and no setting of a machine's.
 DEFAULTS: dict[str, Any] = {
     "routes": {
         "triage": {"model": "opus", "effort": "medium"},
@@ -59,28 +64,9 @@ DEFAULTS: dict[str, Any] = {
         "voice": {"model": "sonnet", "effort": "medium"},
         "file": {"model": "sonnet", "effort": "medium"},
     },
-    # Not the script's, which has no Codex (item codex-models): the model, effort or both each
-    # route gets on a Codex worker, whose sessions take only the efforts of `routes`, since its
-    # models are Claude's. A route it leaves out, or a field, is Codex's own default model and the
-    # effort `routes` gives; a worker's own `routes` go over it.
-    "codexRoutes": {},
-    # The same for an OpenCode Go worker (item opencode-go); a model left out is `glm-5.3`.
-    "opencodeRoutes": {},
-    # Not the script's, which has one account (item auto-select-agent-modes): how each worker, by
-    # its name, takes part in an auto loop's pick (choose.py) - "exclude", "include", or "force",
-    # picked before the others whatever weekly usage it has left, while its 5-hour window has room.
-    # A worker it does not name is "include" on Claude and "exclude" on another. The machine's to
-    # say, in its defaults or a loop's settings, merged worker by worker - never a project's.
-    "autoWorkers": {},
-    # Not the script's either (item account-tag-rules): the tags an item must have, all of them, and
-    # must not have, any of them, for each worker, by its name, to take it - {"require": [...],
-    # "exclude": [...]}. A worker it does not name takes any item. Only a loop's settings say it,
-    # since tags are each project's own; a copy's go over its original's worker by worker.
-    "workerTags": {},
     "escalation": {"model": "opus", "effort": "medium"},
     "buildAfterTriage": ["medium", "high"],
     "buildInTriageUpTo": 2,
-    "trial": {"until": "2026-10-29", "complexity": "medium", "upTo": 3, "route": {"model": "sonnet", "effort": "high"}},
     "askEveryMinutes": 30,
     "chainUpTo": 3,
     "repeatUpTo": 2,
@@ -134,7 +120,8 @@ DEFAULTS: dict[str, Any] = {
 RETIRED = ("maxIterations", "stopAtWeeklyUse")
 
 # The run settings format 2 has no more in a machine's defaults or a loop's settings, each with where
-# it went. A project's definition may still hold them, as older builds read it too.
+# it went. A project's definition may still hold them, as older builds read it too: its tables of
+# routes are what a choice leaves out (`work.left_out`), and its `trial` is passed over.
 GONE_SETTINGS = {
     "routes": "is gone: a worker's `work` says what each kind of work runs on, and a loop's `work` replaces rows of it",
     "codexRoutes": "is gone: a choice in a worker's or a loop's `work` names the engine and its model",
@@ -159,7 +146,7 @@ WORKER_FIELDS = ("accounts", "overseer", "manager", "assignedOnly", "work")
 # What acceptDefinition may be.
 ACCEPT_DEFINITION = ("auto", "ask")
 
-# What a worker's mode in autoWorkers may be.
+# What a worker's mode in a format 1 file's autoWorkers may be.
 AUTO_MODES = ("exclude", "include", "force")
 
 # What setup may be.
@@ -318,8 +305,8 @@ def check_run_settings(where: str, field: str, settings: Any, format: int = FORM
             else:
                 _check_tags(where, at, value, "account")
             continue
-        if key not in DEFAULTS:
-            known = [name for name in DEFAULTS if format != WORK_FORMAT or name not in GONE_SETTINGS]
+        if key not in DEFAULTS and key not in GONE_SETTINGS:
+            known = [name for name in dict.fromkeys((*DEFAULTS, *GONE_SETTINGS)) if format != WORK_FORMAT or name not in GONE_SETTINGS]
             known += LOOP_SETTINGS if accounts is not None else ()
             raise ConfigError(where, at, f"no such setting; the settings are {', '.join(known)}")
         if key == "routes":
@@ -385,12 +372,6 @@ def check_run_settings(where: str, field: str, settings: Any, format: int = FORM
                 raise ConfigError(where, at, "a number above 0")
         elif not _is_int(value) or value < 0:
             raise ConfigError(where, at, "a whole number, 0 or more")
-
-
-def _check_format(where: str, raw: dict) -> None:
-    """What may be a machine's settings.json: format 1 alone, until a loop can run on format 2."""
-    if raw.get("format") != FORMAT:
-        raise ConfigError(where, "format", f"must be {FORMAT}, the only format this version runs on")
 
 
 def _read_json(path: Path, where: str) -> dict:
@@ -611,19 +592,40 @@ def setup_tool(raw: dict) -> dict | None:
 
 # Machine settings
 
-class _SignedIn:
-    """What a format 2 account and a format 1 worker, which is its account too, both answer of the
-    sign-in and the limits they hold."""
+@dataclass
+class Account:
+    """One sign-in to one provider, and how much of it may be used: what a session runs on. What is
+    kept of it - its usage, its approvals, the record of its sign-in - is in `<data>/workers/<name>/`,
+    where it was while a worker was its own account."""
 
-    sign_in: dict | None
-    limits: dict | None
-    extra_usage: bool
+    name: str
+    # The program its sessions run on, and the folder of its account, under the engine's own name
+    # (items codex-engine, codex-worker, opencode-go): those that are not its engine's are None.
+    engine: str = "claude"
+    claude: str | None = None
+    codex: str | None = None
+    opencode: str | None = None
+    # How its sessions sign in when not by the folder's own login (item claude-container):
+    # {"token": VAR}, on Claude only, or {"apiKey": VAR}, VAR naming the environment variable that holds the secret.
+    # The secret itself is never in the settings.
+    sign_in: dict | None = None
+    # The share of each usage window the loops may use before it is left alone, until the window
+    # resets or going on past it is approved (item h87x): {"five_hour": 0.8, "seven_day": 0.9}, any
+    # window a report names, and "overage", the extra usage, whose one limit is 0.
+    limits: dict | None = None
+    # Whether its sessions may go on into extra usage, billed past the plan's allowance (item
+    # 83ys). False by default: a loop leaves it, or ends the session at work, once a report says extra
+    # usage is being used, and no approval on the page lets it go on.
+    extra_usage: bool = False
+    # On Codex and OpenCode Go, what each model's tokens cost, in dollars per million (item codex-usage):
+    # {"gpt-x": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}. Codex says only the tokens.
+    prices: dict = field(default_factory=dict)
 
     @property
     def enforced_limits(self) -> dict | None:
         """Its limits as the loop holds them: with the extra usage's, 0, unless `extra_usage`
         allows it, which wins over a `limits.overage` of older settings. The extra usage's comes
-        first, so that a worker on it is said to be past that, which no approval lifts, rather than
+        first, so that an account on it is said to be past that, which no approval lifts, rather than
         past a window whose approval would not let it go on."""
         limits = {k: v for k, v in (self.limits or {}).items() if k != "overage"}
         if not self.extra_usage:
@@ -641,73 +643,31 @@ class _SignedIn:
 
 
 @dataclass
-class Account(_SignedIn):
-    """One sign-in to one provider, and how much of it may be used (format 2). Each field is what
-    the worker's of the same name is in format 1."""
+class Worker:
+    """Who does a loop's work, as the tracker knows it, and what runs each kind of it (item
+    work-settings)."""
 
     name: str
-    engine: str = "claude"
-    claude: str | None = None
-    codex: str | None = None
-    opencode: str | None = None
-    sign_in: dict | None = None
-    limits: dict | None = None
-    extra_usage: bool = False
-    prices: dict = field(default_factory=dict)
-
-
-@dataclass
-class Worker(_SignedIn):
-    """Who does a loop's work. In format 1 it is its account too; in format 2 it has `accounts` and
-    `work` in place of the fields an Account has, and of `routes` and `levels`."""
-
-    name: str
-    claude: str | None
-    overseer: dict | None
+    # The server and key file its loops reach their trackers with, and its sessions too, whichever
+    # account runs them: what they write is by the account of that key.
+    overseer: dict | None = None
     # The Overseer username whose items this worker's loops take first, before items flagged first.
     manager: str | None = None
-    # How its sessions sign in when not by the folder's own login (item claude-container):
-    # {"token": VAR}, on Claude only, or {"apiKey": VAR}, VAR naming the environment variable that holds the secret.
-    # The secret itself is never in the settings.
-    sign_in: dict | None = None
-    # The share of each usage window its loops may use before they pause, until the window resets
-    # or going on past it is approved (item h87x): {"five_hour": 0.8, "seven_day": 0.9}, any window
-    # a report names, and "overage", the extra usage, whose one limit is 0.
-    limits: dict | None = None
-    # Whether its sessions may go on into extra usage, billed past the plan's allowance (item
-    # 83ys). False by default: a loop pauses, or ends the session at work, once a report says extra
-    # usage is being used, and no approval on the page lets it go on.
-    extra_usage: bool = False
     # Whether its loops take only the items for the account its key signs in as, by their `for`
     # column or a mention, and leave those for no one to other loops (item assigned-only).
     assigned_only: bool = False
-    # The program its sessions run on, and on Codex the account's folder, as `claude` is on Claude
-    # (items codex-engine, codex-worker), and `opencode` on OpenCode Go (item opencode-go): those
-    # that are not its engine's are None.
-    engine: str = "claude"
-    codex: str | None = None
-    # Its own model, effort or both for the routes it names, laid over the loop's (item
-    # codex-worker): {"high": {"model": ..., "effort": ...}}.
-    routes: dict = field(default_factory=dict)
-    # On Codex and OpenCode Go, what each model's tokens cost, in dollars per million (item codex-usage):
-    # {"gpt-x": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}. Codex says only the tokens.
-    prices: dict = field(default_factory=dict)
-    opencode: str | None = None
-    # The complexities, out of COMPLEXITIES, of the items its loops may take, an item with none yet
-    # being `unassigned` (item worker-levels). None for all of them.
-    levels: list[str] | None = None
-    # Format 2: the names of the accounts it may use, and for each kind of work it takes, by
-    # WORK_ROWS, the choices of what runs it, as `_work` gives them (`work.choices` fills them in).
+    # The names of the accounts it may use, and for each kind of work it takes, by WORK_ROWS, the
+    # choices of what runs it, as `_work` gives them (`work.choices` fills them in).
     accounts: list[str] = field(default_factory=list)
     work: dict[str, list[dict]] = field(default_factory=dict)
 
 
-# What a worker's `signIn` may name, and the variable claude reads each from.
+# What an account's `signIn` may name, and the variable claude reads each from.
 SIGN_IN = {"token": "CLAUDE_CODE_OAUTH_TOKEN", "apiKey": "ANTHROPIC_API_KEY"}
 VARIABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# The programs a worker's sessions may run on, each also the name of the worker's setting that
-# holds its account's folder (engine.py).
+# The programs an account's sessions may run on, each also the name of the account's setting that
+# holds its folder (engine.py).
 ENGINES = ("claude", "codex", "opencode")
 # How a message names each.
 ENGINE_LABELS = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode Go"}
@@ -736,55 +696,13 @@ class Loop:
     overseer: dict | None = None
 
 
-# What a loop's `worker` names to have its worker picked for it, before each item it takes afresh,
-# among the workers that reach its tracker as it does (item auto-worker-choice, choose.py).
-AUTO = "auto"
-
-
-def auto_base(settings: "Settings", loop: Loop) -> "Worker | None":
-    """The worker an auto loop reaches its tracker as, and starts on until its first pick: any, when
-    the loop names its own server and key file, else one that names a server - the default worker
-    if it will do, else the first that does. A Claude worker when one will do, since a worker that
-    `autoWorkers` does not name takes part only on Claude; else a worker on another engine, for a
-    machine whose auto loops are on those alone (item auto-select-agent-modes). None when no
-    worker would do."""
-    able = [w for w in settings.workers if loop.overseer or w.overseer]
-    default = settings.default_worker
-    for group in ([w for w in able if w.engine == "claude"], able):
-        if default in group:
-            return default
-        if group:
-            return group[0]
-    return None
-
-
-def loop_worker(settings: "Settings", loop: Loop, worker: str | None = None) -> "Worker | None":
-    """The worker a loop - or a run of it on the worker named in place of its own - is on: for
-    `auto`, its base worker (`auto_base`)."""
-    name = worker or loop.worker
-    return auto_base(settings, loop) if name == AUTO else settings.worker(name)
-
-
 def overseer_for(settings: "Settings", loop: Loop, worker: str | None = None) -> dict | None:
     """The server and key file a loop reaches its tracker with: its own, else its worker's - or
     the worker's named in place of it, for a run on another worker. None when neither names one."""
     if loop.overseer:
         return loop.overseer
-    found = loop_worker(settings, loop, worker)
+    found = settings.worker(worker or loop.worker)
     return found.overseer if found else None
-
-
-def session_overseer(loop: Loop, worker: "Worker", reach: dict | None) -> dict | None:
-    """The server and key file a session on `worker` reaches the tracker with, so that what it writes
-    there is by that worker's account (item rww3): the loop's own, when it names one, else the
-    worker's. `reach` is what the loop itself reaches the tracker with, and is the session's too when
-    the worker names none on that server: settings changed under a running loop never send a session
-    to another server than the loop's."""
-    if not reach or loop.overseer or not worker.overseer:
-        return reach
-    theirs = worker.overseer
-    same = str(theirs.get("server") or "").rstrip("/") == str(reach.get("server") or "").rstrip("/")
-    return theirs if same else reach
 
 
 def parse_address(text: str) -> tuple[str | None, str]:
@@ -849,8 +767,10 @@ class Settings:
     # The loops in the order and the groups a person put them in on the page (item loop-tree): each
     # entry a loop's name or {"name", "loops"}, a group. Only loops that are there, once each.
     loop_tree: list = field(default_factory=list)
-    # The accounts, in format 2; a format 1 file has none, each worker being its own.
     accounts: list[Account] = field(default_factory=list)
+    # Whether they were read from a format 1 file, which the first save writes anew, keeping it
+    # beside as OLD_COPY. `raw` is the format 2 they were made into.
+    converted: bool = False
 
     def account(self, name: str) -> Account | None:
         return next((a for a in self.accounts if a.name == name), None)
@@ -873,14 +793,14 @@ class Settings:
 
 
 def empty_settings() -> dict:
-    return {"format": FORMAT, "workers": [], "loops": [], "defaults": {}}
+    return {"format": WORK_FORMAT, "accounts": [], "workers": [], "loops": [], "defaults": {}}
 
 
 def load_settings(path: Path | None = None) -> Settings:
-    """This machine's settings.json; a missing one is an empty one."""
+    """This machine's settings.json; a missing one is an empty one, and a format 1 one is made
+    format 2 in memory, the file left as it is for the loops of an older build that read it too."""
     path = path or paths().settings
     raw = _read_json(path, path.name) if path.exists() else empty_settings()
-    _check_format(path.name, raw)
     return parse_settings(raw, path)
 
 
@@ -888,7 +808,7 @@ WINDOW = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def _limits(where: str, at: str, raw) -> dict | None:
-    """A worker's `limits`: null, or each window's share, 0 to 1, or null for none. The extra
+    """An account's `limits`: null, or each window's share, 0 to 1, or null for none. The extra
     usage, `overage`, is reported as used or not and never as a share, so its one limit is 0."""
     if raw is None:
         return None
@@ -908,15 +828,9 @@ def _limits(where: str, at: str, raw) -> dict | None:
     return limits or None
 
 
-def _worker_routes(where: str, at: str, raw: Any) -> dict:
-    """A worker's `routes`: for each route it names, a model, an effort or both. What it leaves
-    out, or gives as null, is the loop's."""
-    return _partial_routes(where, at, raw, "the loop's")
-
-
 def _partial_routes(where: str, at: str, raw: Any, beneath: str) -> dict:
-    """Routes laid over others, a worker's or the run setting `codexRoutes` or `opencodeRoutes`: for each route named,
-    a model, an effort or both, what is left out or null being `beneath`'s. The nulls are dropped."""
+    """Format 1 routes laid over others, a worker's or the run setting `codexRoutes` or `opencodeRoutes`: for each route
+    named, a model, an effort or both, what is left out or null being `beneath`'s. The nulls are dropped."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -957,15 +871,11 @@ def _prices(where: str, at: str, raw: Any, its_engine: str, what: str) -> dict:
     return prices
 
 
-def _levels(where: str, at: str, raw: Any) -> list[str] | None:
-    """A worker's `levels`, in the scale's order; None, no limit, when it names every one. An empty
-    list would be a worker that takes nothing, which is said rather than kept."""
-    if raw is None:
-        return None
-    if not isinstance(raw, list) or not raw or any(c not in COMPLEXITIES for c in raw):
+def _check_levels(where: str, at: str, raw: Any) -> None:
+    """A format 1 worker's `levels`. An empty list would be a worker that takes nothing, which is
+    said rather than kept."""
+    if raw is not None and (not isinstance(raw, list) or not raw or any(c not in COMPLEXITIES for c in raw)):
         raise ConfigError(where, at, "one or more of the levels its loops may take: " + ", ".join(COMPLEXITIES) + "; absent or null for all")
-    levels = [c for c in COMPLEXITIES if c in raw]
-    return levels if len(levels) < len(COMPLEXITIES) else None
 
 
 def _account_fields(where: str, at: str, w: dict, what: str) -> dict:
@@ -1102,12 +1012,35 @@ def _accounts(where: str, raw: dict) -> list[Account]:
 
 
 def parse_settings(raw: dict, path: Path) -> Settings:
-    """The settings checked, in either format. Only `load_settings` and `save_settings` hold to the
-    one a loop can run on."""
-    where = path.name
+    """The settings checked, and made format 2 if they are in format 1: those are checked as they
+    are written first, so that what is wrong is said of the field the file has."""
     form = raw.get("format")
     if form not in (FORMAT, WORK_FORMAT) or isinstance(form, bool):
-        raise ConfigError(where, "format", f"must be {FORMAT} or {WORK_FORMAT}, the formats this version reads")
+        raise ConfigError(path.name, "format", f"must be {FORMAT} or {WORK_FORMAT}, the formats this version reads")
+    found = _parsed(raw, path)
+    if form == WORK_FORMAT:
+        return found
+    from agentloop import convert  # convert imports this module
+
+    found = _parsed(convert.to_work_format(raw, _kept_definitions(found.loops)), path)
+    found.converted = True
+    return found
+
+
+def _kept_definitions(loops: list[Loop]) -> dict[str, dict]:
+    """The definition each loop keeps a copy of, by the loop's name, for those that have one: what
+    its project says of routes, which the conversion leaves the project to say again."""
+    from agentloop import definition, loop as loop_mod  # both import this module
+
+    kept = {l.name: definition.kept(loop_mod.loop_dir(l.project, l.name), l.tracker) for l in loops}
+    return {name: held["definition"] for name, held in kept.items() if held}
+
+
+def _parsed(raw: dict, path: Path) -> Settings:
+    """The settings of either format, checked. Those of format 1 are only checked: what their
+    workers said of accounts and routes is not in what is returned."""
+    where = path.name
+    form = raw["format"]
     apart = form == WORK_FORMAT
     # Local bundles are gone (item drop-bundle-source). An empty list, as settings written before
     # then hold, means nothing and is let be; one that names a bundle is a loop that would no
@@ -1128,8 +1061,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             raise ConfigError(where, f"{at}.name", "missing, or not lower case letters, digits, - and _")
         if any(other.name == name for other in workers):
             raise ConfigError(where, f"{at}.name", f'a second worker named "{name}"')
-        if name == AUTO and not apart:
-            raise ConfigError(where, f"{at}.name", f'"{AUTO}" is not a worker name: a loop names it to have its worker picked for it')
+        if name == "auto" and not apart:
+            raise ConfigError(where, f"{at}.name", f'"auto" is not a worker name: a loop names it to have its worker picked for it')
         overseer = w.get("overseer")
         if overseer is not None:
             if not isinstance(overseer, dict) or not _text(overseer.get("server")) or not _text(overseer.get("keyFile")):
@@ -1151,13 +1084,12 @@ def parse_settings(raw: dict, path: Path) -> Settings:
                     raise ConfigError(where, f"{at}.{key}", went)
             its = _names(where, f"{at}.accounts", [] if w.get("accounts") is None else w["accounts"], accounts)
             work = _work(where, f"{at}.work", {} if w.get("work") is None else w["work"], accounts, its)
-            workers.append(Worker(name, None, overseer, manager, assigned_only=assigned_only, accounts=its,
-                                  work={row: choices for row, choices in work.items() if choices}))
+            workers.append(Worker(name, overseer, manager, assigned_only, its, {row: choices for row, choices in work.items() if choices}))
             continue
-        workers.append(Worker(name, overseer=overseer, manager=manager, assigned_only=assigned_only,
-                              routes=_worker_routes(where, f"{at}.routes", w.get("routes")),
-                              levels=_levels(where, f"{at}.levels", w.get("levels")),
-                              **_account_fields(where, at, w, "worker")))
+        _partial_routes(where, f"{at}.routes", w.get("routes"), "the loop's")
+        _check_levels(where, f"{at}.levels", w.get("levels"))
+        _account_fields(where, at, w, "worker")
+        workers.append(Worker(name, overseer, manager, assigned_only))
 
     # Each loop's own keys checked first, then each copy filled in from the loop it is like, which
     # may come after it in the file.
@@ -1181,8 +1113,8 @@ def parse_settings(raw: dict, path: Path) -> Settings:
             if not isinstance(l.get("tracker"), str) or tracker_project(l["tracker"]) is None:
                 raise ConfigError(where, f"{at}.tracker", "the tracker's name on the server, e.g. alice/projects/x.os")
         if like is None or "worker" in l:
-            if (apart or l.get("worker") != AUTO) and not any(w.name == l.get("worker") for w in workers):
-                went = ": auto is gone, as every worker picks from its own accounts" if l.get("worker") == AUTO else ""
+            if (apart or l.get("worker") != "auto") and not any(w.name == l.get("worker") for w in workers):
+                went = ": auto is gone, as every worker picks from its own accounts" if l.get("worker") == "auto" else ""
                 raise ConfigError(where, f"{at}.worker", f'no worker named "{l.get("worker")}"{went}')
         repos = l.get("repos", {})
         if not isinstance(repos, dict):
@@ -1331,7 +1263,8 @@ def load_machine(path: Path | None = None) -> Machine:
 
 # Run settings, layered
 
-# The run settings whose layers merge route by route: one that names `low` replaces `low` only.
+# The run settings whose layers merge route by route: one that names `low` replaces `low` only. Those
+# of format 1 are here for its conversion and for a project's.
 ROUTE_SETTINGS = ("routes", "codexRoutes", "opencodeRoutes", "autoWorkers", "workerTags", *LOOP_SETTINGS)
 
 
@@ -1350,9 +1283,9 @@ def merge_layers(*layers: dict | None) -> dict:
 
 def effective_settings(*layers: dict | None) -> dict:
     """The app's defaults, then each layer in turn: the machine's `defaults`, the project's
-    `settings`, the loop's `settings`. `routes`, `codexRoutes` and `opencodeRoutes` merge per route, and
-    `autoWorkers` and `workerTags` per worker, `work` per row and `accountTags` per account, as the script
-    merges a project's Routes over `$Routes`; every other key replaces."""
+    `settings`, the loop's `settings`. `work` merges per row and `accountTags` per account, as the script
+    merges a project's Routes over `$Routes`, and so do the tables a project still gives; every other
+    key replaces."""
     result = copy.deepcopy(DEFAULTS)
     for layer in layers:
         for key, value in (layer or {}).items():
@@ -1494,13 +1427,31 @@ def save_json(path: Path, data: dict) -> None:
 
 
 def save_settings(raw: dict, path: Path | None = None) -> Settings:
-    """Checks the settings, then writes them; a change that would not load is never written."""
+    """Checks the settings, then writes them, in format 2 whatever they were given in; a change that
+    would not load is never written. A format 1 file there is first kept as OLD_COPY beside it - the
+    first one only, as a later one is not what the machine ran on before."""
     path = path or paths().settings
-    _check_format(path.name, raw)
     settings = parse_settings(raw, path)
+    raw = settings.raw
+    settings.converted = False
     # The empty `bundles` settings written before bundles went (item drop-bundle-source) is
     # dropped as soon as the settings are written again.
     if raw.get("bundles") == []:
         del raw["bundles"]
+    _keep_old(path)
     save_json(path, raw)
     return settings
+
+
+def _keep_old(path: Path) -> None:
+    """A format 1 settings file kept beside itself before it is written in format 2."""
+    beside = path.with_name(OLD_COPY)
+    if beside.exists() or not path.exists():
+        return
+    try:
+        old = _read_json(path, path.name)
+    except ConfigError:
+        # Nothing that could be read is being lost, and a file that is damaged can be saved over.
+        return
+    if old.get("format") == FORMAT:
+        save_json(beside, old)

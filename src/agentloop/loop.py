@@ -3,8 +3,7 @@ the records of each session.
 
 The script's side is the heart of run-agent-loop.ps1: `Get-Prompt`, `Get-ItemContext`,
 `Read-Tracker`, `Get-RouteName`, `Get-Signature`, `Format-Figure`, `Test-Tried`, `Add-Attempt`,
-`Add-WorkRecord`, `Invoke-Phase`, `Complete-Session`, `Note-Outcome`, `Get-Repeats`, `Test-Trial`,
-`Get-Plan`, `Invoke-Item`, `Get-NextInSession`, the preamble that finds the project's tracker and
+`Add-WorkRecord`, `Invoke-Phase`, `Complete-Session`, `Note-Outcome`, `Get-Repeats`, `Get-Plan`, `Invoke-Item`, `Get-NextInSession`, the preamble that finds the project's tracker and
 repositories, and the main loop around them. One `Run` is one loop, as one run of the script is;
 several at once are runner.py's. Running a session is session.py's, waiting out a limit
 usage.py's, committing commits.py's: this decides what each is asked, and records what came of it.
@@ -37,9 +36,15 @@ Differences from the script, each deliberate:
   That leaves a gap - the loop that had it ends, and the script starts before another retakes it -
   which is let be: the script only ever adds a loop that ignores claims.
 - attempts.jsonl is appended by every loop of the project, each line under a lock beside it.
-- Time - the trial's date, the waits, the pause between items - goes through a `Clock` a test
+- Time - the waits, the pause between items - goes through a `Clock` a test
   replaces.
-- Each usage report is also kept as the worker's last (`accounts.save_usage`), so the page can show
+- What a session runs on is the worker's `work` (items work-settings, work-pick, work.py), in place of
+  the script's `$Routes`, `$Escalation` and `$Trial`: for each kind of work, by its row, choices of an
+  account, a model, an effort and a priority. The worker is who the loop is to the tracker - its key,
+  its manager, `assignedOnly` - the whole run, and every session writes with that key; the account is a
+  sign-in, picked for each item (`self.account`, `pick_for`). `Test-Tried`'s other model is the row
+  `retry`, which may be on another account altogether.
+- Each usage report is also kept as the account's last (`accounts.save_usage`), so the page can show
   it before a loop runs. It is kept as each report comes, during a session too; the script
   reports usage only between iterations.
 - `dry` is a start that stops where the first session would begin, writing its prompts; the
@@ -87,43 +92,43 @@ Differences from the script, each deliberate:
 - A run has no limit on its items, and the queue none on the items flagged asked (item no-limits):
   it works until nothing on the tracker can be worked, or something else ends it. The script stops
   after `-MaxIterations` items, and on ten items flagged asked.
-- A worker may have limits of its own, a share of each usage window (item h87x): past one, the
-  loop runs no session - before an item, before a triage's build, before going on to another item
+- An account may have limits of its own, a share of each usage window (item h87x): past one, no
+  session is begun on it - for an item, a triage's build, or going on to another item
   in a session - until the window resets or going on past it is approved (`_pause`). The script
   has none; its `-StopAtWeeklyUse` (`Test-WeekUsed`) stopped the loop at a share of the week, and
-  is retired here: a worker's weekly limit pauses its loops there instead. Its account holds it
-  there too (item pause-group-claims-during-limit-wait, `_refused`): while the newest report any
-  worker on the same Claude folder kept refuses the account until a reset still ahead - another
-  loop waiting out the limit, say - or has a window used up and the worker allows no extra usage,
-  the loop claims no item and runs no session, reading the reports again without asking the
+  is retired here. What the account last reported holds it
+  too (item pause-group-claims-during-limit-wait, `_refused`): while the newest report any
+  account on the same Claude folder kept refuses it until a reset still ahead - another
+  loop waiting out the limit, say - or has a window used up and no extra usage is allowed,
+  no session is begun on it, the reports being read again without asking the
   account, whose every answer would be billed. Only this machine's reports are seen.
-- A worker allows no extra usage, billed past the plan, unless its `extraUsage` says so (item
+- An account allows no extra usage, billed past the plan, unless its `extraUsage` says so (item
   83ys): a session that reports using it is ended on that report and resumed once the window
   resets, waited out without asking the account, whose every answer would be billed. The script
   has nothing like it.
-- A loop's worker may be `auto` (item auto-worker-choice, choose.py): the run picks one of the
-  workers before each item it takes afresh, by the usage each account has left and the other loops
-  at work, and waits only when every one is blocked (`_choose`). A triage's build, an item gone on
-  to in the same session, and a cut-off session taken up stay on the worker their session ran on.
-  Every run says in auto.json which worker it is on. The script runs on one account.
+- Each item begun afresh is picked an account for (items auto-worker-choice, work-pick, choose.py): of
+  its row's choices, the first priority with one that is not blocked, and in it by the usage each
+  has left and the other loops at work. A loop waits only when every account of what is left is blocked
+  (`_wait_for_any`, `_awaiting`), and one with a single account waits on that one as it always did
+  (`_pause`). A triage's build and an item gone on to in the same session are built there only where the
+  session's account is among the first for them now (`route_here`); a cut-off session taken up, and
+  one kept for its parts, go back to the account they ran on. Every run says in auto.json which
+  account it is on. The script runs on one account.
 - An item stays the loop's until its work is upstream (item held-items): a session that ends
   without its commit leaves it claimed, marked halted in the tracker, and the next start goes on
   with it first (`take_interrupted`). Where it cannot, the changes go on a branch and the clone is
   left clean, for whichever loop here takes the item next (unfinished.py). A drive that is full, or
   nearly, is waited out (disk.py). The script lets go of the item and leaves the changes.
-- An account whose login is over holds the loops on it until a person has signed in again (item
-  signed-out, signin.py, `_login_hold`); an auto loop picks another. The script stops on it, or
+- An account whose login is over holds the loops with no other until a person has signed in again
+  (item signed-out, signin.py, `_login_hold`); the rest pick another. The script stops on it, or
   waits an hour for the word "limit" in what claude says.
-- The tags an item must have and must not have for a worker to take it may be set for each loop,
-  the run setting `workerTags` (item account-tag-rules): `read_next` gives `tracker.py next
-  --takers` the rules of the worker the loop is on - of every worker not blocked, for `auto`, which
-  picks again when the one it picked is not for the item (`_suit`). When all that is left is for
-  workers that are blocked, the loop waits for one of them (`_awaiting`) and does not end as on an
-  empty queue. A triage's own build, a cut-off session taken up, what is at testing, voice messages
-  and quick-add requests are not held to it. The script has no such rules.
-- A worker may be limited to items of certain levels, its own `levels` (item worker-levels), which
-  go with its tag rule to `--takers` and work as it does, but that a triage builds its item only if
-  its worker may take the level it gave it: one account can triage, and others build.
+- The tags an item must have and must not have for an account to take it may be set for each loop,
+  the run setting `accountTags` (item account-tag-rules): `read_next` gives `tracker.py next
+  --takers` the rules of every account not blocked, with the rows each runs. When all that is left is for
+  accounts that are blocked, the loop waits for one of them (`_awaiting`) and does not end as on an
+  empty queue; an item in a row nobody here runs, or kept by its tags, is left and counted. A triage's
+  own build, a cut-off session taken up, what is at testing, voice messages and quick-add requests
+  are not held to the tags. The script has no such rules.
 - A session that goes on to a build - its own triage's, or an item at ready it asked for - takes
   the item's own effort when that is higher, and leaves an item rated for a higher model to a new
   session (item same-session-model-effort, `carried_route`). The script stays on the route the
@@ -132,7 +137,7 @@ Differences from the script, each deliberate:
   transcribed before an item is taken, and in the idle wait as the tracker changes (item
   voice-loop, `hear`) - before the build a triage goes on to and the item a session goes on to as
   well, which take an item without a pick (item voice102): the engine (voice.py), then a one-turn call with no tools on the `voice`
-  route makes the text clear English, which `tracker.py heard` writes under the recording, with a
+  row makes the text clear English, which `tracker.py heard` writes under the recording, with a
   work record of kind `voice`. The item is claimed while it is transcribed and let go of after,
   without being made this loop's account's; one claimed already is left alone (item voice-tweaks).
   A usage limit that stops the clean-up call is waited out as a session's is (`wait_limit`), the
@@ -180,9 +185,9 @@ Differences from the script, each deliberate:
   script never knows a session was cut off: the next session takes its changes for the owner's.
 - A session that left its item waiting on parts it split it into is kept, and carried on once the queue
   gives this loop the item again (item split-resume, `take_kept`): kept-sessions.json beside status.json
-  names it, its worker, route, scratch folder and context. A new session is begun as ever where it
-  cannot be: on another worker, for a higher model, past `chainContextUpTo`, or after `SCRATCH_DAYS`.
-  The loop neither holds the item meanwhile nor waits for a worker for it. The script clears every
+  names it, its account, route, scratch folder and context. A new session is begun as ever where it
+  cannot be: with its account blocked, for a higher model, past `chainContextUpTo`, or after `SCRATCH_DAYS`.
+  The loop neither holds the item meanwhile nor waits for an account for it. The script clears every
   session once its work is committed.
 - Only Windows has been tried: this machine is Windows.
 """
@@ -201,12 +206,12 @@ import sys
 import tempfile
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, disk, engine, session, setup, signin, sync, tools, unfinished, usage, voice, watch
+from agentloop import accounts, brew, build, choose, cliupdate, colours, commits, config, definition, disk, engine, session, setup, signin, sync, tools, unfinished, usage, voice, watch, work
 from agentloop.aside import Asked
 
 # The pause between clean iterations, in seconds.
@@ -217,11 +222,6 @@ COMMIT_FIXES = 2
 
 # The pauses before tracker.py is asked again for what the loop cannot go on without, in seconds.
 TRACKER_PAUSES = (5, 15, 60)
-
-# How long what the server said of a worker's account holds before an auto loop asks again whether
-# it may work the tracker, and how long after no answer, in seconds.
-ACCESS_HOLDS = 600
-ACCESS_RETRY = 60
 
 # How long the scratch folder of a session that never came to its commit is kept, in days, and a
 # session kept until the parts of its item are done.
@@ -253,14 +253,18 @@ def check_transcribe_only(name: str, settings: dict) -> None:
 
 # Small things the script does inline
 
+# What keeps items from accounts, as tracker.py's `kept_by` names it, and as the output says it.
+REASONS = {"tags": "tags", "level": "kind of work"}
+
+
 def kept_reasons(reasons: Iterable[list[str]]) -> list[str]:
-    """What keeps items from workers, "tags" and "level" (tracker.py's `kept_by`), each said once."""
+    """What keeps items from accounts, "tags" and "level" (tracker.py's `kept_by`), each said once."""
     said = {what for each in reasons for what in each}
-    return [what for what in ("tags", "level") if what in said]
+    return [what for what in REASONS if what in said]
 
 
 def by_its(reasons: list[str] | None) -> str:
-    return f", by its {' and '.join(reasons)}" if reasons else ""
+    return f", by its {' and '.join(REASONS[what] for what in reasons)}" if reasons else ""
 
 
 def called(route: dict) -> str:
@@ -376,6 +380,13 @@ def _split(item: dict | None) -> bool:
 def kind_of(item: dict) -> str:
     """The kind of session an item gets where it stands."""
     return "discuss" if item.get("discuss") else "build" if item.get("stage") == "ready" else "triage"
+
+
+def row_of(item: dict) -> str:
+    """The row of a worker's `work` an item runs on (item work-pick), as tracker.py's `row_of` has it:
+    its level's for a build, and `triage` for anything else, or a build with no level."""
+    level = item.get("complexity")
+    return level if kind_of(item) == "build" and level in work.ITEM_ROWS else "triage"
 
 
 def _sessions_on(item: dict | None) -> int:
@@ -766,10 +777,10 @@ def run_lock(project: str, path: Path, wait: float = 0.0) -> Iterator[RunLock]:
         yield RunLock(project, name, mutex, others)
 
 
-# Extra usage, which a worker may not allow (item 83ys)
+# Extra usage, which an account may not allow (item 83ys)
 
 class OverageGuard:
-    """Ends a session on its first rate report of extra usage when its worker allows none (item
+    """Ends a session on its first rate report of extra usage when its account allows none (item
     83ys). claude goes on into extra usage by itself once a window runs out, if the account lets
     it; the loop's limits are looked at only between sessions, so one session could otherwise
     spend extra usage for as long as it runs. At most what the call that report came with cost is
@@ -851,8 +862,8 @@ class Resume:
     fresh: bool = False
     # The logs of the session cut off, and of those before it on the item.
     logs: list[str] = field(default_factory=list)
-    # The worker the session cut off ran on, where this one is on another, which has none of it.
-    other_worker: str | None = None
+    # The account the session cut off ran on, where this one is on another, which has none of it.
+    other_account: str | None = None
     # The work an earlier loop handed over, which the session cut off had been given.
     handed: dict | None = None
 
@@ -862,9 +873,8 @@ class Resume:
 class Run:
     """One loop on one project, as one run of run-agent-loop.ps1 is."""
 
-    # Whether the loop's worker is `auto`, and whether it says in auto.json which worker it is on
-    # (item auto-worker-choice): both set as a run is made, and off for one a test builds bare.
-    auto = False
+    # Whether it says in auto.json which account it is on (item auto-worker-choice): set as a run is
+    # made, and off for one a test builds bare.
     choosing = False
     # The id an engine's program gave a session, by the id the loop began it with, for a program
     # that names its sessions itself (item engine-seam): empty for Claude, which is given one.
@@ -872,8 +882,8 @@ class Run:
     engine_ids: dict[str, str] = {}
     # The tokens of the run that its cost leaves out, their model's price not known (item codex-usage).
     run_unpriced = 0
-    # An auto loop's: the worker its last item was on, which a second pick for an item weighs as
-    # the first did, and the workers not blocked at its last look (item account-tag-rules).
+    # The account its last item was on, which the pick for the next weighs, and the accounts not
+    # blocked at its last look (item account-tag-rules).
     before_pick: str | None = None
     offered: set[str] | frozenset[str] = frozenset()
     # The items claimed whose session has not come to its commit: this loop's until its next start has
@@ -927,34 +937,24 @@ class Run:
         self.machine = machine
         self.loop = loop
         worker_name = worker or loop.worker
-        # An auto loop picks its worker before each item it takes afresh (item auto-worker-choice);
-        # until its first pick it is on the worker it reaches its tracker as.
-        self.auto = worker_name == config.AUTO
         self.choosing = True
-        # The workers left out of its picks and why, as last said (_left_out).
+        # The accounts left out of its picks and why, as last said (_left_out), and the kinds of work
+        # of its own that waited for an account, each said once (_ready).
         self.told_left_out: dict[str, str] = {}
-        # What the server said of each other key's access to the tracker: when it is to be asked
-        # again, and why the worker with it may not work (_access_refused).
-        self.access: dict[str, tuple[float, str | None]] = {}
-        found = config.loop_worker(machine.settings, loop, worker_name)
+        self.told_waiting: set[str] = set()
+        found = machine.settings.worker(worker_name)
         if found is None:
-            if self.auto:
-                raise LoopError("The loop's worker is auto, but no worker names an Overseer server to reach its tracker with.")
             raise LoopError(f'No worker named "{worker_name}" in the settings.')
+        if not found.accounts:
+            raise LoopError(f"Worker {found.name} has no accounts to run a session on: add one, with agentloop accounts add --worker {found.name}.")
+        # Who the loop is to the tracker, the whole run; what its sessions run on is `self.account`,
+        # picked for each item.
         self.worker = found
         self.project = loop.project
-        # A token or key the worker names that is not set is refused at the start, not by the
-        # first session after a triage's worth of waiting (item claude-container).
-        try:
-            if not self.auto:
-                self.engine.sign_in_variables(found.sign_in)
-        except session.SessionError as error:
-            raise LoopError(str(error)) from None
 
         # The tracker is a document on an Overseer server, named as it is there, reached at the
-        # server the loop names, else its worker (item loop-from-url), with the key of the account
-        # the loop acts as. An auto loop keeps to it whichever worker it is on, whose sessions have
-        # that worker's own (item rww3, config.session_overseer).
+        # server the loop names, else its worker (item loop-from-url), with the key of the Overseer
+        # account the loop acts as, and its sessions too, whichever account runs them.
         overseer = config.overseer_for(machine.settings, loop, worker_name)
         key = config.expand(overseer["keyFile"]) if overseer else None
         if not overseer or not key.is_file():
@@ -1025,7 +1025,7 @@ class Run:
         self.lock_file = lock_path(self.project, loop.name)
         self.lock: RunLock | None = None
         cliupdate.settle(lambda line: self.say(f" {line}", "DarkYellow"))
-        self.program = self.engine.find_program(self.engine.setting(machine.settings))
+        self._begin_on_first()
 
         # The run's state, as the script keeps it in its script scope.
         self.started_at = ""
@@ -1033,7 +1033,7 @@ class Run:
         self.run_cost = 0.0
         self.last_rate: dict | None = None
         self.killed = False
-        # A stop or a kill asked while paused at a worker's limit, before a triage's build.
+        # A stop or a kill asked while paused at an account's limit, before a triage's build.
         self.limit_stopped = False
         # How the run ended, when a person or the queue ended it rather than an error: "stop",
         # "kill", "autoOff", "empty" or "update" (items autoloops-start, autoloops-update). Written
@@ -1107,16 +1107,38 @@ class Run:
         self.told_newer: str | None = None
         self.update_looked: float | None = None
 
-    @property
-    def engine(self) -> engine.Engine:
-        """The engine the worker's sessions run on. An auto loop's pick may change it, and
-        `_take_worker` then changes `program` with it."""
-        return engine.of(self.worker)
+    def _begin_on_first(self) -> None:
+        """The run on the first of its accounts that can be used, until the pick for its first item.
+        One with a single account is refused here when that one cannot sign in, rather than by its
+        first session after a triage's worth of waiting (item claude-container)."""
+        settings = self.machine.settings
+        every = self._every(settings)
+        if not every:
+            raise LoopError(f"Worker {self.worker.name} takes no {'voice messages' if self.transcribe_only() else 'items'} for this loop: "
+                            "no row of its work names an account it has.")
+        self.account = settings.account(every[0])
+        one = self._only_one(settings)
+        if one is not None:
+            self.account = one
+            try:
+                self.engine.sign_in_variables(one.sign_in)
+            except session.SessionError as error:
+                raise LoopError(str(error)) from None
+        else:
+            out = self._unusable(settings, every)
+            self.account = settings.account(next((name for name in every if name not in out), every[0]))
+        self.program = self.engine.find_program(self.engine.setting(settings))
 
     @property
-    def account(self) -> str | None:
-        """The account the worker's sessions run on, as its engine takes it."""
-        return self.engine.account(self.worker)
+    def engine(self) -> engine.Engine:
+        """The engine the account's sessions run on. A pick may change it, and `_take_account` then
+        changes `program` with it."""
+        return engine.of(self.account)
+
+    @property
+    def account_folder(self) -> str | None:
+        """The folder the account's sessions run on, as its engine takes it."""
+        return self.engine.account(self.account)
 
     def engine_id(self, session_id: str) -> str:
         """The id the engine knows a session by, of the one the loop began it with."""
@@ -1181,28 +1203,12 @@ class Run:
 
     def _keep_rate(self, rate: dict) -> None:
         try:
-            accounts.save_usage(self.worker.name, rate, self.clock.now())
+            accounts.save_usage(self.account.name, rate, self.clock.now())
         except OSError:
             # The page's record of it only; the loop goes on without it.
             pass
 
     # Settings, by the script's names
-
-    @property
-    def routes(self) -> dict:
-        """The routes on the worker the loop is on: the settings', with the worker's own model or
-        effort over each it names. Where a project's models are not the engine's - Codex, OpenCode
-        Go - the settings' `routes` give only the effort, the engine's own setting (`codexRoutes`,
-        `opencodeRoutes`) the model, the effort or both over that, and the worker's own over both; a
-        model none of them names is the engine's default, or on Codex none, the program's own (items
-        codex-worker, codex-models, opencode-go)."""
-        if self.engine.project_models:
-            over, none = {}, {}
-        else:
-            over, none = self.settings.get(self.engine.routes_setting) or {}, {"model": self.engine.default_model}
-        own = self.worker.routes
-        return {name: {**route, **none, **over.get(name, {}), **own.get(name, {})}
-                for name, route in self.settings["routes"].items()}
 
     def _s(self, key: str):
         return self.settings[key]
@@ -1244,8 +1250,8 @@ class Run:
 
     def read_next(self, *args: str) -> dict | None:
         """`tracker.py next`: the item to take, or the signal. A worker with a manager asks for that
-        user's items first, one that takes only its account's items for those alone, and its
-        workers' rules are given with it; every `next` goes through here so that they cannot differ."""
+        user's items first, one that takes only its account's items for those alone, and the rules
+        of its accounts are given with it; every `next` goes through here so that they cannot differ."""
         rules = self._next_rules(self._takers(in_session="--prefer" in args))
         answer = self.read_tracker("next", *args, *rules)
         # A question answered by a click in the asking comment frees its item, which may be the
@@ -1269,87 +1275,169 @@ class Run:
                 *(("--assigned-only",) if self.assigned_only() else ()),
                 *(("--takers", json.dumps(takers)) if takers is not None else ()))
 
-    # Which items a worker may take, by their tags (item account-tag-rules) and level (worker-levels)
+    # What runs each kind of work (items work-settings, work-pick)
+
+    def _choices(self, row: str, settings: config.Settings | None = None) -> list[work.Choice]:
+        """What a row of the worker's `work` is run by, as the settings are now, so that a change on
+        the page reaches the next pick: the choices with an account of the worker's, the run's one
+        model in the place of theirs if it has one. None for work this loop does not take."""
+        settings = settings or self._settings_now()
+        worker, loop = settings.worker(self.worker.name) or self.worker, settings.loop(self.loop.name) or self.loop
+        found = work.choices(worker, loop, row, self.project_def.settings, settings.accounts)
+        return [replace(c, route=self._one_model(c.route, engine.ENGINES[c.engine])) for c in found if c.accounts]
+
+    def _rows(self) -> tuple[str, ...]:
+        """The rows of what this loop takes: items', or for one that only transcribes, its calls'."""
+        return ("voice", "file") if self.transcribe_only() else work.ITEM_ROWS
+
+    def _every(self, settings: config.Settings) -> list[str]:
+        """The accounts that run some of what this loop takes, in the settings' order."""
+        serving = {name for row in self._rows() for c in self._choices(row, settings) for name in c.accounts}
+        return [a.name for a in settings.accounts if a.name in serving]
+
+    def _only_one(self, settings: config.Settings) -> config.Account | None:
+        """The account, where the loop has no other to go to: it then waits on that one's own limits
+        and sign-in, with its figures and its **Go on** (`_pause`), rather than for any of several."""
+        every = self._every(settings)
+        if len(every) > 1:
+            out = self._unusable(settings, every)
+            every = [name for name in every if name not in out]
+        return settings.account(every[0]) if len(every) == 1 else None
+
+    def _unusable(self, settings: config.Settings, names: Iterable[str]) -> dict[str, str]:
+        """Why each of the accounts that has no sign-in to use, or whose engine's program is not on this
+        machine (item auto-engine-program), cannot be used. Looked for at each pick, so that one
+        made good meanwhile is used."""
+        missing: dict[str, str | None] = {}
+        out = {}
+        for name in names:
+            account = settings.account(name)
+            if account is None:
+                continue
+            its = engine.of(account)
+            # The run's own engine has its program already.
+            if its.name not in missing and not (its is self.engine and getattr(self, "program", None)):
+                try:
+                    its.find_program(its.setting(settings))
+                    missing[its.name] = None
+                except session.SessionError as error:
+                    missing[its.name] = str(error)
+            why = missing.get(its.name) or choose.no_sign_in(account)
+            if why:
+                out[name] = why
+        return out
+
+    def _pick(self, choices: list[work.Choice], *, only: list[str] | None = None, take: bool = True, busy: bool = True) -> choose.Picked:
+        """`choose.pick` among the choices, with what this run knows. An OSError when who works where
+        cannot be read."""
+        settings = self._settings_now()
+        one = self._only_one(settings)
+        out = self._unusable(settings, [name for c in choices for name in c.accounts])
+        if one is not None:
+            out.pop(one.name, None)
+        return choose.pick(settings, self.loop, self.tracker, choices, alive=self._alive_other, last=self.before_pick,
+                           now=self.clock.now(), take=take, busy=busy, only=only, left_out=out, alone=one.name if one else None)
+
+    def _pick_or_first(self, choices: list[work.Choice], **how) -> choose.Picked:
+        """`_pick`, or the first that could do where who works where cannot be read."""
+        try:
+            return self._pick(choices, **how)
+        except OSError as error:
+            settings, only = self._settings_now(), how.get("only")
+            for choice in sorted(choices, key=lambda c: c.priority):
+                for name in choice.accounts:
+                    account = settings.account(name)
+                    if account is not None and (only is None or name in only):
+                        self.say(f" Who works where could not be read ({type(error).__name__}); taking {name}.", "DarkYellow")
+                        return choose.Picked(account, choice, [choose.Judged(account, choice.priority)])
+            return choose.Picked(None)
+
+    # Which items an account may take, by their tags (item account-tag-rules) and the work it runs
 
     def _rules(self, settings: config.Settings) -> dict[str, dict]:
-        """workerTags and the workers' `levels` as they are now, each worker with a rule to it, so
-        that a change on the page reaches the next look; the run's own tags when the loop is not in
-        the settings just now. Only a loop's settings say the tags, and only a worker its levels."""
+        """The rule of each account of the worker's that has one: its tags of the loop's `accountTags`
+        as they are now, and the rows it runs where those are not all. An account that only runs a
+        build after a failed one has no row of its own, and its tags are still asked after."""
         found = settings.loop(self.loop.name)
-        tags = (found.settings if found is not None else self.settings).get("workerTags") or {}
-        rules = {name: rule for name, rule in tags.items() if rule.get("require") or rule.get("exclude")}
-        for worker in settings.workers:
-            if worker.levels is not None:
-                rules[worker.name] = {**rules.get(worker.name, {}), "levels": worker.levels}
+        tags = (found.settings if found is not None else self.settings).get("accountTags") or {}
+        runs: dict[str, list[str]] = {}
+        for row in (*work.ITEM_ROWS, "retry"):
+            for c in self._choices(row, settings):
+                for name in c.accounts:
+                    runs.setdefault(name, [])
+                    if row != "retry" and row not in runs[name]:
+                        runs[name].append(row)
+        rules = {}
+        for name, rows in runs.items():
+            rule = {k: v for k, v in (tags.get(name) or {}).items() if v}
+            if len(rows) < len(work.ITEM_ROWS):
+                rule["work"] = rows
+            rules[name] = rule
         return rules
 
     def _takers(self, in_session: bool = False) -> dict[str, dict] | None:
-        """The workers the next item may be taken on, each with its rule: the one the run is on, or
-        for `auto` every one it may pick that is not blocked. None when no rule bears on them, and
-        `next` is asked as ever. A session going on to another item (`in_session`) stays on its
-        worker, whichever that is."""
+        """The accounts the next item may be taken on, each with its rule: every one that is not
+        blocked. None when no rule bears on them, and `next` is asked as ever. A session going on to
+        another item (`in_session`) stays on its account, whichever that is."""
         # One that only transcribes takes no item.
         if self.transcribe_only():
             return None
         settings = self._settings_now()
         rules = self._rules(settings)
-        if not rules:
+        if in_session:
+            rule = rules.get(self.account.name, {"work": []})
+            return {self.account.name: rule} if rule else None
+        free, _ = self._candidates(settings, rules)
+        self.offered = set(free)
+        # With none free there is nothing to offer, whatever the rules.
+        if free and not any(rules.values()):
             return None
-        if self.auto and not in_session:
-            free, every = self._candidates(settings)
-            self.offered = set(free)
-            # A worker's levels are there for every loop, also one that never picks it.
-            if not any(name in rules for name in every):
-                return None
-            return {name: rules.get(name, {}) for name in free}
-        return {self.worker.name: rules[self.worker.name]} if self.worker.name in rules else None
+        return {name: rules[name] for name in free}
 
-    def _candidates(self, settings: config.Settings) -> tuple[list[str], list[str]]:
-        """The workers an auto loop may pick that are not blocked now, best first, and all of them."""
-        modes = self._auto_modes(settings)
-        refused = self._refused_workers(settings, modes)
+    def _candidates(self, settings: config.Settings, rules: dict[str, dict]) -> tuple[list[str], list[str]]:
+        """The accounts with a rule that are not blocked now, best first, and all of them that can be
+        used. The loop's only one counts as free: it is waited on by itself, before an item (`_pause`)."""
+        one = self._only_one(settings)
+        alone = [one.name] if one is not None else []
         try:
-            judged = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other, now=self.clock.now(),
-                                 take=False, modes=modes, refused=refused).judged
+            picked = self._pick([work.Choice("", [name], {}) for name in rules], take=False)
         except OSError:
-            every = [w.name for w in choose.candidates(settings, self.loop, modes, refused)]
-            return every, every
-        return [j.worker.name for j in judged if not j.blocked], [j.worker.name for j in judged]
-
-    def _suit(self, item: dict) -> bool:
-        """Whether the run is on a worker that may take the item. An auto loop, whose pick was made
-        before the item was known, picks again among those that may when it is not; one that
-        was the best of all is the best of those too. False when none of them is free any more."""
-        takers = item.get("takers")
-        if not self.auto or takers is None or self.worker.name in takers:
-            return True
-        by = by_its((item.get("barred") or {}).get(self.worker.name))
-        self.say(f" Auto: {item['handle']} is not for {self.worker.name}{by}; it is for {', '.join(takers)}.", "Cyan")
-        self._choose(wait=False, only=takers)
-        return self.worker.name in takers
+            return list(rules), list(rules)
+        free = [j.account.name for j in picked.judged if not j.blocked]
+        return [*(name for name in alone if name not in free), *free], [j.account.name for j in picked.judged]
 
     def _awaiting(self, answer: dict) -> list[str]:
-        """With nothing to take, the workers the next item is for when each of them is blocked now:
-        an auto loop waits for them rather than end. Empty when no item is so held."""
+        """With nothing to take, the accounts the next item is for when each of them is blocked now:
+        the loop waits for them rather than end. Empty when no item is so held."""
         waited: list[str] = []
         by: list[str] = []
-        if self.auto and answer.get("tagged"):
+        said = ""
+        if answer.get("tagged"):
             settings = self._settings_now()
-            free, every = self._candidates(settings)
+            rules = self._rules(settings)
+            free, every = self._candidates(settings, rules)
             if set(free) != set(every):
-                rules = self._rules(settings)
-                wider = self.read_tracker("next", *self._next_rules({name: rules.get(name, {}) for name in every})) or {}
+                wider = self.read_tracker("next", *self._next_rules({name: rules[name] for name in every})) or {}
                 waited = list(wider.get("takers") or [])
                 by = kept_reasons(why for name, why in (wider.get("barred") or {}).items() if name in free)
+                said = f"{wider.get('handle')} is only for {', '.join(waited)}{by_its(by)}{',' if by else ' -'}"
+        if not waited:
+            # Nor are the calls this loop makes of its own left for a loop that may never come.
+            row = ("voice" if self._unheard(answer) and self.transcribing() else
+                   "file" if self._requests(answer) and self._files() else None)
+            if row and not self._ready(row):
+                waited = list(dict.fromkeys(name for c in self._choices(row) for name in c.accounts))
+                said = f"What waits to be {'transcribed' if row == 'voice' else 'filed'} is for {', '.join(waited)} -"
         if waited != (self.status.get("awaiting") or []):
             if waited:
-                self.say(f" {wider['handle']} is only for {', '.join(waited)}{by_its(by)}{',' if by else ' -'} none of them free now. Waiting until one is.", "Yellow")
+                self.say(f" {said} none of them free now. Waiting until one is.", "Yellow")
             self._status(awaiting=waited, awaitingBy=by)
         return waited
 
     def _newly_free(self) -> bool:
-        """Whether a worker blocked at the last look is free now."""
-        return bool(set(self._candidates(self._settings_now())[0]) - self.offered)
+        """Whether an account blocked at the last look is free now."""
+        settings = self._settings_now()
+        return bool(set(self._candidates(settings, self._rules(settings))[0]) - self.offered)
 
     def lift_answered(self, handles: list[str]) -> bool:
         """`tracker.py answered` for the items next named as answered by a click: their asked flags
@@ -1568,8 +1656,8 @@ class Run:
                     + ("The owner asked for a new session in its place rather than for that one to go on, and this is it: "
                        "you have none of its conversation, and what it concluded is only what the item, its files and its log show."
                        if r.fresh else
-                       f"It ran on another account, {r.other_worker}, and its conversation cannot be carried on from this one, so this is a new session in its place."
-                       if r.other_worker else f"{self.engine.name} never saved its conversation, so this is a new session in its place."))
+                       f"It ran on another account, {r.other_account}, and its conversation cannot be carried on from this one, so this is a new session in its place."
+                       if r.other_account else f"{self.engine.name} never saved its conversation, so this is a new session in its place."))
         if mine:
             text += (" The changes it made are still in the working tree, uncommitted: " + ", ".join(mine) + ". "
                      f"They are that session's work on {h}, not the owner's: AUTOTASK.md's rule to leave uncommitted changes alone does not hold for them. "
@@ -1882,40 +1970,85 @@ class Run:
 
     # Routing
 
-    def trial_applies(self, item: dict | None) -> bool:
-        """`Test-Trial`: until its date, items of its complexity and of its points or fewer. Never
-        on an engine its model is not for."""
-        trial = self._s("trial") if self.engine.project_models else None
-        if not trial or not item or item.get("complexity") != trial["complexity"]:
-            return False
-        if datetime.fromtimestamp(self.clock.now()) >= datetime.strptime(trial["until"], "%Y-%m-%d"):
-            return False
-        return points_of(item) <= trial["upTo"]
+    def pick_for(self, item: dict, take: bool = True) -> Plan | None:
+        """What kind of session an item begun afresh gets, the account it runs on - the run is on it
+        from here - and its route (`Get-Plan`, whose one account is the script's): `choose.pick` among
+        the choices of the item's row, of the accounts `next` said may take it. None when none of
+        those is free now."""
+        row = row_of(item)
+        kind = kind_of(item)
+        picked = self._pick_or_first(self._choices(row), only=item.get("takers"), take=take)
+        if picked.account is not None and kind == "build":
+            route = picked.choice.route
+            again = self._retry(item, route)
+            if again:
+                # Any account the tags allow, whatever levels it takes.
+                retried = self._pick_or_first(again, only=item.get("suits"), take=take)
+                if retried.account is not None:
+                    self.say(f"  {called(route)} has had its go at {item['handle']}; this build is on {called(retried.choice.route)}.", "DarkYellow")
+                    picked = retried
+        several = self._only_one(self._settings_now()) is None
+        if several:
+            self.say(f" {picked.line()}{self._left_out(picked)}", "Cyan")
+        if picked.account is None or not self._take_account(picked.account):
+            return None
+        if several:
+            self._login_warning()
+        return Plan(kind, picked.choice.route)
 
-    def plan(self, item: dict) -> Plan:
-        """What kind of session an item gets, and on which route (`Get-Plan`)."""
-        if item.get("discuss"):
-            # Thoughts only, at whatever stage: nothing is built, so no complexity to route by.
-            plan = Plan("discuss", self.routes["triage"])
-        elif item.get("stage") == "ready":
-            route = self.routes.get(item.get("complexity")) or self.routes["unassigned"]
-            if self.trial_applies(item):
-                route = self._s("trial")["route"]
-            escalation = self._s("escalation")
-            if self.engine.project_models and route["model"] != escalation["model"] and self.tried(item["handle"], route["model"]):
-                self.say(f"  {route['model']} has had its go at {item['handle']}; this build is on {escalation['model']}.", "DarkYellow")
-                route = escalation
-            plan = Plan("build", route)
-        else:
-            plan = Plan("triage", self.routes["triage"])
-        plan.route = self._one_model(plan.route)
-        return plan
+    def _retry(self, item: dict, route: dict) -> list[work.Choice]:
+        """The choices for a build whose model, `route`'s, has had its go at the item: those of the row
+        `retry` on another model. None when it has not, and the build is its level's (`Test-Tried`'s
+        side of `Get-Plan`)."""
+        others = [c for c in self._choices("retry") if called(c.route) != called(route)]
+        return others if others and self.tried(item["handle"], called(route)) else []
 
-    def _one_model(self, route: dict) -> dict:
+    def route_here(self, item: dict, best: bool) -> dict | None:
+        """The route of an item in a session already begun, which stays on its account: that of the
+        choice of the item's row the account is in, or None when it is in none. With `best`, only a
+        choice of the first priority that an account is free for: an item that now goes to another
+        account first is for a new session there, not one of this account's that is at hand."""
+        name = self.account.name
+        free: set[str] = set()
+        if best:
+            settings = self._settings_now()
+            one = self._only_one(settings)
+            free = {name} if one is not None and one.name == name else set()
+
+        def on(choices: list[work.Choice]) -> tuple[bool, dict | None]:
+            """Whether anything serves it now, and the route here."""
+            if best:
+                try:
+                    judged = self._pick(choices, take=False).judged
+                except OSError:
+                    judged = []
+                usable = free | {j.account.name for j in judged if not j.blocked}
+                choices = [c for c in choices if usable & set(c.accounts)]
+                choices = [c for c in choices if c.priority == min(c.priority for c in choices)]
+                if name not in usable:
+                    return bool(choices), None
+            return bool(choices), next((c.route for c in sorted(choices, key=lambda c: c.priority) if name in c.accounts), None)
+
+        _, route = on(self._choices(row_of(item)))
+        if route is None or kind_of(item) != "build":
+            return route
+        again = self._retry(item, route)
+        if again:
+            served, other = on(again)
+            if other is not None or (best and served):
+                return other
+        return route
+
+    def _merge_choices(self) -> list[work.Choice]:
+        """What runs a session of its own on a merge: the row `merge`, or the first the worker has of
+        those for items."""
+        return next((found for row in work.MERGE_ROWS if (found := self._choices(row))), [])
+
+    def _one_model(self, route: dict, its: engine.Engine) -> dict:
         """A route, or the one model the run is set to in its place."""
-        # The settings' one model is a Claude one, as their routes' are; one given for this run alone
-        # (`run --model`) is for the worker it is on.
-        model = self._s("model") if self.engine.project_models else self.overrides.get("model")
+        # The settings' one model is a Claude one; one given for this run alone (`run --model`) is
+        # for whatever it runs on.
+        model = self._s("model") if its.project_models else self.overrides.get("model")
         return {"model": model, "effort": ""} if model else route
 
     def say(self, line: str, colour: str | None = None) -> None:
@@ -1949,9 +2082,9 @@ class Run:
                 route=session.Route(route["model"], route.get("effort") or None), workdir=self.workdir,
                 system_file=self.system_file, settings=self.session_settings, log=log,
                 variables=dict(self.variables), state_file=self.state_file, item=item["handle"],
-                loop_dir=self.loop_dir, prices=self.worker.prices,
+                loop_dir=self.loop_dir, prices=self.account.prices,
             )
-            login = signin.stamp(self.worker)
+            login = signin.stamp(self.account)
             guard = OverageGuard(self._extra_usage_allowed(), self.on_start)
             r = session.run_session(spec, on_event=guard.watch(show), on_start=guard.started)
             final = r.final
@@ -1985,39 +2118,39 @@ class Run:
                 self.out("")
                 self.say(f"  [{final.get('subtype')}: {r.turns} turns, {figure(round(r.ms / 60000, 1))} min, {spent_text(share, unpriced)}]", "DarkGray")
             if guard.cut:
-                # Ended on its first report of extra usage, which the worker does not allow (item
+                # Ended on its first report of extra usage, which the account does not allow (item
                 # 83ys): what it changed stays in the tree, and it is resumed once the window resets.
-                self.say(usage.OVERAGE_CUT_LINE.format(worker=self.worker.name), "DarkYellow")
+                self.say(usage.OVERAGE_CUT_LINE.format(account=self.account.name), "DarkYellow")
                 if not self.wait_limit(guard.rate or r.rate, probing=False):
                     return None
             elif self._lost_login(self.engine.signed_out(r), login):
                 return final
-            elif not self.engine.limited(r, per_use=self.engine.per_use(self.worker)):
+            elif not self.engine.limited(r, per_use=self.engine.per_use(self.account)):
                 return final
             elif not self.wait_limit(r.rate):
                 return None
             # A session stopped before it was saved has nothing to carry on from, and starts again.
-            if self.engine.find_transcript(known, self.account):
+            if self.engine.find_transcript(known, self.account_folder):
                 resume = True
                 prompt = usage.resume_prompt(asked)
 
     def _lost_login(self, why: str | None, was: list[int] | None) -> bool:
-        """Whether a call on the worker's account was stopped as it has to be signed in to again
+        """Whether a call on the account was stopped as it has to be signed in to again
         (`why`), kept for every loop on it (signin.py). `was` is the login's stamp before the call:
         one written since, by another session that renewed it, is tried once more first."""
         self.signed_out = why
         if why is None:
             self.login_retried = False
             return False
-        now = signin.stamp(self.worker)
+        now = signin.stamp(self.account)
         if now is not None and now != was and not self.login_retried:
             self.login_retried = True
             return True
-        signin.note(self.worker, why, self.clock.now())
+        signin.note(self.account, why, self.clock.now())
         return True
 
     def wait_limit(self, rate: dict | None, variables: dict[str, str | None] | None = None, probing: bool = True) -> bool:
-        """Waits out the usage limit a call on this worker's account was stopped by, as `Invoke-Phase`
+        """Waits out the usage limit a call on the account was stopped by, as `Invoke-Phase`
         does: marked waiting on the page until the limit resets, asking every `askEveryMinutes`
         whether it has lifted sooner, and going by the reset the account then names (item ncmd): Codex
         may refuse a call with a sentence and no report. False when a kill ended the wait. A session's wait and a
@@ -2026,7 +2159,7 @@ class Run:
         session's to ask in."""
         variables = self.variables if variables is None else variables
         told: usage.Waiting | None = None
-        # A worker that allows no extra usage asks no more once an asking was answered on extra
+        # An account that allows no extra usage is asked no more once an asking was answered on extra
         # usage, nor at all after a session was ended for using it (item 83ys): each asking would
         # be billed past the plan. It waits for the reset instead.
         allowed = self._extra_usage_allowed()
@@ -2077,7 +2210,7 @@ class Run:
             self.say(line, colour)
 
     def resume_command(self, session_id: str) -> str:
-        return self.engine.resume_command(self.engine_id(session_id), self.workdir, self.account)
+        return self.engine.resume_command(self.engine_id(session_id), self.workdir, self.account_folder)
 
     def complete_session(self, prompt_kind: str, kind: str, item: dict, route: dict, session_id: str,
                          resume: bool, from_: str | None, resumed: Resume | None = None) -> bool:
@@ -2132,9 +2265,9 @@ class Run:
             "item": item["handle"], "stage": item.get("stage"), "kind": kind, "promptKind": prompt_kind,
             "route": route, "session": self.engine_id(session_id), "scratch": _slashes(self.scratch) if self.scratch else None,
             "started": self._now(), "resumes": self.resumes_of(resumed), "before": commits.snapshot_record(before),
-            # The worker the session is on: an auto loop takes it up on the same, whose folder
-            # holds its transcript.
-            "worker": self.worker.name,
+            # The account the session is on: it is taken up on the same, whose folder holds its
+            # transcript. A record of an older build has it under `worker`.
+            "accountName": self.account.name,
             # Whether the tracker says that this loop has it, so that a person who frees it there is heard.
             "marked": self.marked,
             "logs": [*(log for log in (resumed.logs if resumed is not None else [])), str(log)],
@@ -2190,9 +2323,9 @@ class Run:
     def _set_variables(self, item: dict, author: str) -> None:
         self.variables = session.session_variables(
             author=author, scratch=self.scratch, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
-            overseer=config.session_overseer(self.loop, self.worker, self.overseer), loop_overseer=self.overseer,
-            sign_in=self.worker.sign_in, project_env=self.project_env,
+            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account_folder,
+            overseer=self.overseer,
+            sign_in=self.account.sign_in, project_env=self.project_env,
         )
 
     def settle_session(self, item: dict, kind: str, route: dict, session_id: str,
@@ -2243,7 +2376,7 @@ class Run:
         if failed:
             if self.signed_out:
                 self.wait_login = True
-                self.say(f"The session was stopped, as {self.worker.name} needs signing in again: {self.signed_out}. {item['handle']} stays this loop's, its changes uncommitted.", "Red")
+                self.say(f"The session was stopped, as {self.account.name} needs signing in again: {self.signed_out}. {item['handle']} stays this loop's, its changes uncommitted.", "Red")
                 return False
             if self._out_of_room(str(final.get("result") or "")):
                 self.out_of_room = True
@@ -2395,26 +2528,35 @@ class Run:
         `own_changes` when a cut-off session goes on, whose changes are in the clones. False when the
         loop has to stop, before the item is claimed."""
         session_id = str(uuid.uuid4())
-        route = self._one_model(self.routes["unassigned"])
+        route: dict = {}
         context = self.session_context
         runs: list[str] = []
+        # The item's own account, which the merge's row may not name, and its variables there.
+        its, variables = self.account, self.variables
 
-        def settle(work, given) -> str | None:
+        def settle(with_, given) -> str | None:
+            if not runs:
+                route.update(self._begin_merge(item))
             runs.append(session_id)
             self.found = True
             try:
-                return work(given, item, route, session_id, resume=len(runs) > 1)
+                return with_(given, item, route, session_id, resume=len(runs) > 1)
             finally:
                 self.found = False
 
-        stopped = self._until_through(lambda: sync.pull(
-            self.repos, self.worktrees, lambda conflict: settle(self.resolve_conflict, conflict), lambda combined: settle(self.check_combined, combined),
-            asked.aside(), self.say, tries=self._s("pushTries"), killed=self._killed, own_changes=own_changes))
-        # The item's own session starts with nothing of this one's.
-        self.session_context = context
-        if stopped is None:
+        try:
+            stopped = self._until_through(lambda: sync.pull(
+                self.repos, self.worktrees, lambda conflict: settle(self.resolve_conflict, conflict), lambda combined: settle(self.check_combined, combined),
+                asked.aside(), self.say, tries=self._s("pushTries"), killed=self._killed, own_changes=own_changes))
+            if stopped is None and runs:
+                self.engine.remove_transcript(self.engine_id(session_id), self.account_folder)
+        finally:
+            # The item's own session starts with nothing of this one's.
+            self.session_context = context
             if runs:
-                self.engine.remove_transcript(self.engine_id(session_id), self.account)
+                self._take_account(its)
+                self.variables = variables
+        if stopped is None:
             return True
         if self.killed:
             remove(self.kill_file)
@@ -2447,7 +2589,7 @@ class Run:
                 self._status(pushProblem=why)
                 for _ in range(int(minutes * 60 / usage.POLL_SECONDS)):
                     if self._stop_asked("waiting to push or pull"):
-                        # Asked while it waited, as at a worker's limit: no fault of the loop's.
+                        # Asked while it waited, as at an account's limit: no fault of the loop's.
                         self.limit_stopped = True
                         return stopped
                     self.clock.sleep(usage.POLL_SECONDS)
@@ -2472,6 +2614,21 @@ class Run:
             self.kept.discard(handle)
             self.release(handle)
 
+    def _begin_merge(self, item: dict) -> dict:
+        """The run on the account of a merge's own session, with its variables, and its route: picked
+        as an item's is; where none is free, the one the run is on if it may, else the first, for the
+        session to wait out its limit itself."""
+        choices = self._merge_choices()
+        picked = self._pick_or_first(choices, take=False)
+        account, choice = picked.account, picked.choice
+        if account is None:
+            choice = next((c for c in choices if self.account.name in c.accounts), choices[0])
+            name = self.account.name if self.account.name in choice.accounts else choice.accounts[0]
+            account = self._settings_now().account(name) or self.account
+        self._take_account(account)
+        self._set_variables(item, signature(called(choice.route), choice.route))
+        return choice.route
+
     def _settle_unsent(self) -> int | None:
         """Before anything else, the commits the last run could not push (item unpushed-finished):
         pushed now, or set aside, and only then are their items let go of, and finished if nobody is
@@ -2482,7 +2639,8 @@ class Run:
             handle = sorted(self.kept)[0]
             self.say(f" {', '.join(sorted(self.kept))}: the last run of this loop left the commit unpushed. It is pushed first.", "Yellow")
             item = self.read_tracker("show", handle, "--json") or {"handle": handle}
-            route = self._one_model(self.routes["unassigned"])
+            choices = self._merge_choices()
+            route = choices[0].route if choices else {"model": "", "effort": ""}
             self.scratch = self.scratch_of(str(uuid.uuid4()))
             self.scratch.mkdir(parents=True, exist_ok=True)
             self.went_on_from = None
@@ -2633,19 +2791,22 @@ class Run:
         # held for a person, is not built in the same session either (`Invoke-Item` builds it
         # regardless; the queue's rule is the one kept here).
         if (kind == "triage" and _free(now) and now.get("stage") == "ready"
-                and (now.get("complexity") in self._s("buildAfterTriage") or small) and not self.trial_applies(now)):
-            # Unlike its tags, the level it gave the item is held to the worker's own, as they are
-            # now, so that one account can triage what others build (item worker-levels).
-            levels = self._worker_now().levels
-            if levels is not None and now.get("complexity") not in levels:
-                self.say(f"  {item['handle']} is at level {now.get('complexity')}, which {self.worker.name} does not take: its build is left to a new session, on a worker that does.", "Cyan")
+                and (now.get("complexity") in self._s("buildAfterTriage") or small)):
+            # Unlike its tags, which row the level it gave the item is, and who runs that first, is held
+            # to, as the settings are now: one account can triage what others build.
+            planned = self.route_here(now, best=True)
+            if planned is None:
+                whose = list(dict.fromkeys(name for c in self._choices(row_of(now)) for name in c.accounts))
+                others = [name for name in whose if name != self.account.name]
+                self.say(f"  {item['handle']} is at level {now.get('complexity')}, which "
+                         + (f"is for {', '.join(others or whose)}{' first' if others != whose else ''}: its build is left to a new session, not this one on {self.account.name}." if whose
+                            else f"{self.worker.name} does not take: its build is left to another loop."), "Cyan")
                 return True
-            planned = self.plan(now).route
             build_route = carried_route(route, planned)
             if build_route is None:
                 self.say(f"  {item['handle']} is for {route_name(planned)}: its build is left to a new session, not this one on {route_name(route)}.", "Cyan")
                 return True
-            # Past the worker's own limit, the build waits until it resets or going on is approved.
+            # Past the account's own limit, the build waits until it resets or going on is approved.
             if self._pause(between=False) is not None:
                 self.limit_stopped = True
                 self.say(f"The triage of {item['handle']} is committed. To build it by hand in the same session:", "Yellow")
@@ -2704,23 +2865,24 @@ class Run:
         elif self.stop_file.exists() or self.kill_file.exists():
             why = "a stop was asked for"
         elif self._over() is not None:
-            why = f"{self.worker.name} is past one of its usage limits"
+            why = f"{self.account.name} is past one of its usage limits"
         elif (held := self._refused()) is not None:
-            why = f"{self.worker.name}'s account is {held[0]}"
+            why = f"{self.account.name} is {held[0]}"
         if not why:
             # Heard first, as before any pick (item voice102).
             nxt = self.hear(self.read_next("--prefer", asked), "--prefer", asked)
             if asked in ((nxt or {}).get("tagged") or []):
                 by = (nxt.get("taggedBy") or {}).get(asked) or ["tags"]
-                why = f"its {' and '.join(by)} {'keeps' if by == ['level'] else 'keep'} it from {self.worker.name}"
+                why = f"its {' and '.join(REASONS[what] for what in by)} {'keeps' if by == ['level'] else 'keep'} it from {self.account.name}"
             elif not nxt or nxt.get("signal") or not nxt.get("preferred"):
                 why = "it is not free to take now"
             elif nxt.get("stage") == "ready" and not nxt.get("discuss") and self.tried(nxt["handle"], called(route)):
                 why = f"{called(route)} has had its go at building it"
             elif self.repeats(nxt["handle"], nxt.get("stage"), route["model"]) >= self._s("repeatUpTo"):
                 why = f"sessions of this run have left it at {nxt.get('stage')} {self._s('repeatUpTo')} times"
-            elif nxt.get("stage") == "ready" and not nxt.get("discuss"):
-                planned = self.plan(nxt).route
+            elif (planned := self.route_here(nxt, best=True)) is None:
+                why = f"{self.account.name} is not the first to run it now"
+            elif kind_of(nxt) == "build":
                 carried = carried_route(route, planned)
                 if carried is None:
                     why = f"it is for {route_name(planned)}, and this session is on {route_name(route)}"
@@ -2734,7 +2896,7 @@ class Run:
     def usage_line(self) -> None:
         account = self._account_name()
         line = usage.usage_line(self.last_rate, account)
-        if not line and self.engine.per_use(self.worker):
+        if not line and self.engine.per_use(self.account):
             line = usage.per_use_line(account)
         if line:
             self.say("  " + line, "DarkCyan")
@@ -2748,8 +2910,46 @@ class Run:
 
     def transcribing(self) -> bool:
         # A voice message is assigned to no one: a loop that takes only what is assigned to its
-        # account leaves them to the others.
-        return not self.assigned_only() and str((self._s("transcribe") or {}).get("engine") or "off") != "off"
+        # account leaves them to the others, and so does one whose worker does not take the work.
+        return (not self.assigned_only() and str((self._s("transcribe") or {}).get("engine") or "off") != "off"
+                and bool(self._choices("voice")))
+
+    def _files(self) -> bool:
+        """Whether this loop files quick-add requests, as `transcribing` is for voice messages."""
+        return not self.assigned_only() and bool(self._choices("file"))
+
+    def _ready(self, row: str) -> bool:
+        """Whether a call of the loop's own on a row may be made now. With several accounts and none
+        of the row's free, it is left for a later look rather than waited for with the loop's items;
+        on the loop's only one, or one that is free, it is made, and waits out a limit itself."""
+        settings = self._settings_now()
+        one = self._only_one(settings)
+        choices = self._choices(row, settings)
+        if one is None or not any(one.name in c.accounts for c in choices):
+            if self._pick_or_first(choices, take=False).account is None:
+                if row not in self.told_waiting:
+                    self.told_waiting.add(row)
+                    self.say(f"  None of the accounts that {'transcribe' if row == 'voice' else 'file requests'} is free now; that work waits for one.", "DarkGray")
+                return False
+        self.told_waiting.discard(row)
+        return True
+
+    @contextlib.contextmanager
+    def _on_row(self, row: str) -> Iterator[dict]:
+        """The run on the account a call of its own on a row is made on, its route given, and then
+        back on the one it was on, whose session may be at work."""
+        was, program = self.account, self.program
+        choices = self._choices(row)
+        picked = self._pick_or_first(choices, take=False)
+        choice = picked.choice or choices[0]
+        try:
+            account = picked.account or self._settings_now().account(choice.accounts[0])
+            if account is not None:
+                self._take_account(account, system=False)
+            yield choice.route
+        finally:
+            self.account, self.program = was, program
+            self._show_account()
 
     def transcribe_only(self) -> bool:
         """Whether this loop only transcribes (item transcribe-only)."""
@@ -2794,23 +2994,32 @@ class Run:
         - asked again after them, with the same `args`, so that the items they held are free to
         take. With transcription off they stay held, for a loop that transcribes. An item whose
         transcription failed is not tried again this run. A loop that takes only its account's items
-        files no request and hears nothing, as neither is assigned to anyone. A round that wrote
+        files no request and hears nothing, as neither is assigned to anyone; nor does one whose worker
+        has no `file` or no `voice` row. A round that wrote
         nothing ends it: what is left cannot be heard now."""
         if self.assigned_only():
             return answer
         # A quick-add request is filed first, one a look: what it files may be the item to take.
-        waiting = [a for a in (answer or {}).get("inbox") or [] if a not in self.inbox_failed and a not in self.inbox_left]
-        if waiting and self.status and not self._killed() and self.quick_add():
+        if (self._requests(answer) and self.status and not self._killed() and self._files() and self._ready("file")
+                and self.quick_add()):
             answer = self.read_next(*args) or answer
         for _ in range(3):
             # A kill in a wait for a usage limit ends the hearing: nothing more is called.
             if not answer or not self.transcribing() or self._killed():
                 return answer
-            waiting = [h for h in answer.get("unheard") or [] if h not in self.unheard_failed]
-            if not waiting or not self.transcribe(waiting):
+            waiting = self._unheard(answer)
+            if not waiting or not self._ready("voice") or not self.transcribe(waiting):
                 return answer
             answer = self.read_next(*args)
         return answer
+
+    def _unheard(self, answer: dict | None) -> list[str]:
+        """The items next names with voice messages this run has not failed on."""
+        return [h for h in (answer or {}).get("unheard") or [] if h not in self.unheard_failed]
+
+    def _requests(self, answer: dict | None) -> list[str]:
+        """The quick-add requests next names that this run has neither failed on nor left."""
+        return [a for a in (answer or {}).get("inbox") or [] if a not in self.inbox_failed and a not in self.inbox_left]
 
     def _voice_failed(self, handle: str, why: str) -> None:
         self.unheard_failed[handle] = why
@@ -2935,7 +3144,6 @@ class Run:
         mine = next((i for i, c in enumerate(comments) if at is not None and _moment(c.get("at")) == at), None)
         if mine is None:
             return "the comment that holds it is gone"
-        route = self.routes["voice"]
         prompt = voice.cleanup_prompt(
             description=self.project_def.description, handle=h, title=str(shown.get("title") or ""),
             before=comments[:mine], comment=str(comments[mine].get("body") or ""), people=people, heard=heard,
@@ -2943,9 +3151,11 @@ class Run:
         # A usage limit is waited out as a session's is, and the call made again after it, with
         # the item still claimed: given up on, the loop would hear its own claim and release as a
         # change, and try again about once a minute (item transcribe-wait).
-        r = self._one_turn(prompt, route, self.loop_dir / "voice", h, f"  {h}: its voice message waits")
+        with self._on_row("voice") as route:
+            r = self._one_turn(prompt, route, self.loop_dir / "voice", h, f"  {h}: its voice message waits")
+            program = self.engine.name
         if r is None or isinstance(r, str):
-            return r if r is None else f"{self.engine.name} could not be run for the cleanup ({r})"
+            return r if r is None else f"{program} could not be run for the cleanup ({r})"
         final = r.final
         text = str((final or {}).get("result") or "").strip()
         if not final or final.get("is_error") or not text:
@@ -2959,16 +3169,16 @@ class Run:
         what the call's OVERSEER_ITEM names, `waits` what the output says while it waits."""
         variables = session.session_variables(
             author=signature(called(route), route), scratch=folder, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item}", engine=self.engine, account=self.account,
-            overseer=config.session_overseer(self.loop, self.worker, self.overseer), loop_overseer=self.overseer,
-            sign_in=self.worker.sign_in, project_env=self.project_env)
+            item=f"{Path(self.tracker).stem}:{item}", engine=self.engine, account=self.account_folder,
+            overseer=self.overseer,
+            sign_in=self.account.sign_in, project_env=self.project_env)
         while True:
             spec = session.SessionSpec(
                 engine=self.engine, program=self.program, session_id=str(uuid.uuid4()), resume=False, prompt=prompt,
                 route=session.Route(route["model"], route.get("effort") or None), workdir=folder,
                 system_file=None, settings=None, log=self.log_dir / f"loop-{self.started_at}-voice.jsonl",
-                variables=variables, one_turn=True, loop_dir=self.loop_dir, prices=self.worker.prices)
-            login = signin.stamp(self.worker)
+                variables=variables, one_turn=True, loop_dir=self.loop_dir, prices=self.account.prices)
+            login = signin.stamp(self.account)
             try:
                 r = session.run_session(spec, on_start=self.on_start)
             except OSError as error:
@@ -2977,13 +3187,13 @@ class Run:
                 # Nothing to carry on from: the call is over once it has answered. The spec has the
                 # id the program gave it, if it named it itself.
                 with contextlib.suppress(OSError):
-                    self.engine.remove_transcript(spec.session_id, self.account)
+                    self.engine.remove_transcript(spec.session_id, self.account_folder)
             if r.rate:
                 self._took_rate(r.rate)
             if (self._lost_login(self.engine.signed_out(r), login)
-                    or not self.engine.limited(r, per_use=self.engine.per_use(self.worker))):
+                    or not self.engine.limited(r, per_use=self.engine.per_use(self.account))):
                 return r
-            self.say(f"{waits} - {self.worker.name} is at a usage limit.", "DarkYellow")
+            self.say(f"{waits} - {self.account.name} is at a usage limit.", "DarkYellow")
             if not self.wait_limit(r.rate, variables):
                 return None
 
@@ -3175,14 +3385,15 @@ class Run:
             if people is None:
                 listed = self.read_tracker("people")
                 people = listed if isinstance(listed, list) else []
-            route = self.routes["voice"]
             prompt = voice.request_cleanup_prompt(description=self.project_def.description, people=people,
                                                   heard=words, author=author, text=str(request.get("text") or ""))
-            r = self._one_turn(prompt, route, folder, "quick-add", f"  The quick-add request of {added} waits")
+            with self._on_row("voice") as route:
+                r = self._one_turn(prompt, route, folder, "quick-add", f"  The quick-add request of {added} waits")
+                program = self.engine.name
             if r is None:
                 return None
             if isinstance(r, str):
-                return f"{self.engine.name} could not be run for the cleanup ({r})"
+                return f"{program} could not be run for the cleanup ({r})"
             text = str((r.final or {}).get("result") or "").strip()
             if not r.final or r.final.get("is_error") or not text:
                 return f"the cleanup call failed ({(r.final or {}).get('subtype') or 'no result'})"
@@ -3206,16 +3417,17 @@ class Run:
         if not isinstance(labels, dict):
             return "tracker.py could not list the project's tags"
         milestones = (listed or {}).get("milestones") or {}
-        route = self.routes["file"]
         prompt = voice.filing_prompt(description=self.project_def.description, labels=labels, items=items,
                                      milestones=milestones, text=str(request.get("text") or ""),
                                      author=str(request.get("owner") or "someone"))
-        self.say(f"  The quick-add request of {added}: working out its item on {route_name(route)}", "Cyan")
-        r = self._one_turn(prompt, route, folder, "quick-add", f"  The quick-add request of {added} waits")
+        with self._on_row("file") as route:
+            self.say(f"  The quick-add request of {added}: working out its item on {route_name(route)}", "Cyan")
+            r = self._one_turn(prompt, route, folder, "quick-add", f"  The quick-add request of {added} waits")
+            program = self.engine.name
         if r is None:
             return None
         if isinstance(r, str):
-            return f"{self.engine.name} could not be run for the filing ({r})"
+            return f"{program} could not be run for the filing ({r})"
         self._count(r.spent.cost, r.spent.unpriced)
         answer = str((r.final or {}).get("result") or "")
         if not r.final or r.final.get("is_error") or not answer.strip():
@@ -3318,7 +3530,7 @@ class Run:
             self._beside_others(lock.others)
             self.lock = lock
             self.status = {}
-            self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, auto=self.auto, state="running", pid=os.getpid(),
+            self._status(loop=self.loop.name, project=self.project, worker=self.worker.name, accountName=self.account.name, state="running", pid=os.getpid(),
                          started=self._now(), item=None, title=None, kind=None, session=None, cost=0.0, unpriced=0,
                          usage=None, usageResets=None, until=None, limit=None, ended=None, exit=None, killed=False, error=None,
                          heldWhy=None, transcribe=self.transcribing(), transcribeOnly=self.transcribe_only(),
@@ -3496,11 +3708,7 @@ class Run:
                         status = ended
                         break
                     self._begin_again()
-                    # The usage of every account may have changed in it too: an auto loop picks
-                    # again, keeping the worker it has when none is free now.
-                    if self.auto:
-                        self._choose(wait=False)
-                    else:
+                    if self._only_one(self._settings_now()) is not None:
                         self._note_choice(busy=True)
                 # A kill while a voice message waited out a usage limit: no item is taken after it.
                 if self._killed():
@@ -3509,15 +3717,17 @@ class Run:
                     self.say("Stopped at once, as asked, between items.", "Yellow")
                     break
 
-                if self._short() or self._login_lost():
+                if self._short():
                     # Filled since the look, as in a long idle wait: held for at the top.
                     self.iteration -= 1
                     continue
-                if not self._suit(item):
-                    # Blocked since the look: looked at again, on whoever is free then.
+                plan, parted = self.take_kept(item)
+                if plan is None:
+                    # Every account it is for blocked since the look: looked at again, and waited
+                    # for at the top where no other is free.
+                    self.iteration -= 1
                     self.clock.sleep(COOLDOWN)
                     continue
-                plan, parted = self.take_kept(item)
                 kind, route = plan.kind, plan.route
                 # Picked again at the stage sessions on the same model left it at, an item would get
                 # the same session again - once more is allowed, as a session may say what the next
@@ -3539,6 +3749,7 @@ class Run:
                 session_id = str(uuid.uuid4())
                 self.scratch = self.scratch_of(session_id)
             self.scratch.mkdir(parents=True, exist_ok=True)
+            self.before_pick = self.account.name
             self.session_context = parted["context"] if parted is not None else 0
             from_ = None
             chained = 0
@@ -3572,7 +3783,7 @@ class Run:
                 self.clock.sleep(COOLDOWN)
                 continue
             if stopping and self.wait_login:
-                # The same, on another worker or once a person has signed in.
+                # The same, on another account or once a person has signed in.
                 self.wait_login = False
                 self.clock.sleep(COOLDOWN)
                 continue
@@ -3662,11 +3873,12 @@ class Run:
         held = len(answer.get("tagged") or [])
         if held:
             by = kept_reasons((answer.get("taggedBy") or {}).values())
-            kept = f"{'its' if held == 1 else 'their'} {' and '.join('levels' if what == 'level' and held > 1 else what for what in by)}"
-            said = " and ".join({"tags": "this loop's workerTags", "level": "the workers' levels" if self.auto else "its levels"}[what] for what in by)
+            kept = f"{'its' if held == 1 else 'their'} {' and '.join(REASONS[what] for what in by)}"
+            said = " and ".join({"tags": "this loop's accountTags", "level": f"the table of what {self.worker.name}'s work runs on"}[what] for what in by)
+            one = self._only_one(self._settings_now())
             self.say(f" {'1 item is' if held == 1 else f'{held} items are'} free, but "
-                     + (f"kept by {kept} from {'every worker free now' if self.auto else self.worker.name}, as {said} say." if by
-                        else "no worker is free now."), "Cyan")
+                     + (f"kept by {kept} from {one.name if one else 'every account free now'}, as {said} say{'s' if by == ['level'] else ''}." if by
+                        else "no account is free now."), "Cyan")
 
     def _idle(self, awaiting: list[str] | None = None) -> dict | None:
         """Waits, spending no session, until `tracker.py next` offers an item, and returns it; None
@@ -3681,7 +3893,7 @@ class Run:
         it. The set times stay, for a stream that cannot be heard, and for an item freed by one in
         another project's tracker, which this one's stream does not tell of.
 
-        `awaiting` names the blocked workers the items left are for, by their tags and level (`_awaiting`):
+        `awaiting` names the blocked accounts the items left are for, by their tags and the work they are (`_awaiting`):
         it looks as soon as one is free too, and, with Auto start off, ends once none is awaited."""
 
         def wait() -> float:
@@ -3769,7 +3981,7 @@ class Run:
         whatever `autoStart` says, until a stop or a kill, or a newer build to move to. What `next`
         offers is never taken: no item is planned, claimed for work or committed, and nothing in the
         repositories is touched, so no setup script, Brewfile or definition to accept is waited on.
-        It takes no seat on the bench, which says who waits for work. A worker's limits still hold
+        It takes no seat on the bench, which says who waits for work. Its accounts' limits still hold
         it, since each transcript's clean-up call is on the voice route, and a usage limit that
         stops that call is waited out in it (`wait_limit`). 0 however it ends; a look
         that fails is tried again at the next."""
@@ -3814,7 +4026,7 @@ class Run:
                         self.lock.retake()
                     self._pause()
                     if self.ended_by in ("stop", "kill"):
-                        # Asked while paused at a worker's limit.
+                        # Asked while paused at an account's limit.
                         return 0
                     self._status(state="running", until=None)
                     answer = self.hear(self.spawn_due(self.read_next()))
@@ -4119,20 +4331,11 @@ class Run:
             remove(self.interrupted_file)
             return None
         fresh = bool(record.get("fresh"))
-        # A new session needs no transcript, so an auto loop keeps the worker it picked for it.
-        if not fresh and self.auto and record.get("worker") and record["worker"] != self.worker.name:
-            settings = self._settings_now()
-            on = settings.worker(str(record["worker"]))
-            # Never onto another engine: a session begun on one, before the loop was set to auto, is
-            # begun again on this. Nor onto one past a limit, or that may not work now: the worker
-            # picked begins a new session, given the first one's work, rather than wait.
-            if on is not None and engine.of(on) is self.engine:
-                if self._may_go_back(settings, on.name):
-                    self.say(f" Auto: back on {on.name}, which the cut-off session on {handle} ran on.", "Cyan")
-                    self._take_worker(on)
-                    self._note_choice(busy=True)
-                else:
-                    self.say(f" Auto: {on.name}, which the cut-off session on {handle} ran on, is not free; a new session on {self.worker.name} goes on from its work.", "Cyan")
+        # On the account it ran on, unless that one may not be used now: a new session on another, given
+        # the first one's work, rather than wait for it. A new session needs no transcript, and is
+        # picked for as any is.
+        ran_on = str(record.get("accountName") or record.get("worker") or "")
+        blocked = None if fresh or not ran_on else self._go_back(ran_on, f"the cut-off session on {handle}")
         now = self._show_waiting(handle)
         if now is None:
             return None
@@ -4169,16 +4372,15 @@ class Run:
         logs = [str(log) for log in record.get("logs") or []]
         handed = record.get("handed") if isinstance(record.get("handed"), dict) else None
         scratch = Path(record["scratch"]) if record.get("scratch") else self.scratch_of(old_session)
-        if not fresh and self.engine.find_transcript(old_session, self.account):
+        if not fresh and blocked is None and self.engine.find_transcript(old_session, self.account_folder):
             # The same session carried on, whatever has become of its item since: it is finishing
             # what it began, and its prompt says to move nothing again if it is done.
             self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}, begun {record.get('started')}); carrying it on.", "Yellow")
             return Resume(picked, kind, route, old_session, "resume", True, before, scratch, files, resumes + 1, logs=logs, handed=handed)
         # Nothing to carry on, or not wanted: a new session on the item, and never on one now held
         # for a person, or waiting for another.
-        elsewhere = str(record["worker"]) if record.get("worker") and record["worker"] != self.worker.name else None
         because = ("a new session was asked for in its place" if fresh
-                   else f"it ran on {elsewhere}, and this loop is on {self.worker.name} now" if elsewhere
+                   else f"it ran on {ran_on}, which {blocked}" if blocked
                    else f"{self.engine.name} never saved its session")
         done = now.get("stage") not in ("filed", "planning", "ready") and not now.get("discuss")
         # One its own session moved on to testing is seen to its commit; at any other stage, the
@@ -4187,21 +4389,40 @@ class Run:
             return not_taken(f"{because}, and the item is at {now.get('stage')}"
                              f"{', flagged ' + ', '.join(_flags(now)) if _flags(now) else ''} now, where no new session may take it", hand_over=True)
         # Planned as the queue would plan it - or, at testing, as it was when the first one took it.
-        plan = self.plan(dict(now, stage=record.get("stage") or "ready") if done else now)
+        planned = dict(now, stage=record.get("stage") or "ready") if done else now
+        while (plan := self.pick_for(planned)) is None:
+            if not self._choices(row_of(planned)):
+                return not_taken(f"{because}, and {self.worker.name} takes no such item now", hand_over=True)
+            if self._wait_for_any((row_of(planned),)) is not None:
+                self.wait_ended = True
+                return None
+            self.clock.sleep(COOLDOWN)
+        elsewhere = ran_on if not fresh and ran_on and ran_on != self.account.name else None
         new_session = str(uuid.uuid4())
         self.say(f" {handle}: its session was cut off before its commit ({record.get('ended')}), and {because}; a new session takes it up.", "Yellow")
         # The mark, if any, stays until the new session writes a record of its own.
         return Resume(now, plan.kind, plan.route, new_session, plan.kind, False, before,
                       self.scratch_of(new_session), files, resumes + 1, fresh, logs, elsewhere, handed)
 
-    def _may_go_back(self, settings: config.Settings, name: str) -> bool:
-        """Whether an auto loop may go back to the worker a cut-off session ran on: one it does not
-        pick from is left to its own limits, looked at before the session."""
-        on = settings.worker(name)
-        if on is not None and self._access_refused(on):
-            return False
-        free, every = self._candidates(settings)
-        return name in free or name not in every
+    def _go_back(self, name: str, what: str) -> str | None:
+        """The run on the account a session ran on, to carry it on there, or why not, as the end of a
+        sentence about the account. The loop's only one is waited on before, and gone back to
+        whatever its limits."""
+        settings = self._settings_now()
+        account = settings.account(name)
+        if account is None or name not in (settings.worker(self.worker.name) or self.worker).accounts:
+            return f"is not one of {self.worker.name}'s accounts now"
+        one = self._only_one(settings)
+        if one is None or one.name != name:
+            picked = self._pick_or_first([work.Choice(account.engine, [name], {})], take=False)
+            if picked.account is None:
+                return "is not free"
+        if name != self.account.name:
+            if not self._take_account(account):
+                return "cannot be used here"
+            self.say(f" Back on {name}, which {what} ran on.", "Cyan")
+        self._note_choice(busy=True)
+        return None
 
     def _show_waiting(self, handle: str) -> dict | None:
         """The item of a cut-off session as the tracker has it now, asked for until it answers: no
@@ -4327,11 +4548,15 @@ class Run:
         """The sessions kept, by the handle of the item each is kept for. One whose record does not
         say what carrying it on takes is left out."""
         def whole(r) -> bool:
-            return (isinstance(r, dict) and all(isinstance(r.get(key), str) and r[key] for key in ("session", "scratch", "worker"))
+            return (isinstance(r, dict) and all(isinstance(r.get(key), str) and r[key] for key in ("session", "scratch", "accountName"))
                     and r.get("engine") in engine.ENGINES and isinstance(r.get("route"), dict) and isinstance(r["route"].get("model"), str)
                     and all(isinstance(r.get(key), (int, float)) for key in ("context", "at", "sessions")))
 
-        return {handle: r for handle, r in (read_record(kept_sessions_path(self.loop_dir)) or {}).items() if whole(r)}
+        def named(r):
+            # A record of an older build has its account's name under `worker`.
+            return {"accountName": r.get("worker"), **r} if isinstance(r, dict) else r
+
+        return {handle: r for handle, given in (read_record(kept_sessions_path(self.loop_dir)) or {}).items() if whole(r := named(given))}
 
     def _write_kept(self, records: dict[str, dict]) -> None:
         path = kept_sessions_path(self.loop_dir)
@@ -4349,7 +4574,7 @@ class Run:
         name = self.engine_id(session_id)
         spent = self.session_spent.get(name)
         self._write_kept({**self._kept_sessions(), item["handle"]: {
-            "session": name, "worker": self.worker.name, "engine": self.engine.name, "account": self.account, "route": route,
+            "session": name, "accountName": self.account.name, "engine": self.engine.name, "account": self.account_folder, "route": route,
             "scratch": _slashes(self.scratch), "context": self.session_context, "at": self.clock.now(),
             # The sessions that have worked the item, this one's record included, which was written
             # after `now` was read: more of them later are another's, which this one knows nothing of.
@@ -4365,7 +4590,7 @@ class Run:
         records = self._kept_sessions()
         waiting = [handle for handle, r in records.items() if r["session"] == name]
         if not waiting:
-            session.clear_session(self.engine, name, self.scratch, self.account)
+            session.clear_session(self.engine, name, self.scratch, self.account_folder)
             return
         # It may have gone on to other items since it was noted.
         spent = self.session_spent.get(name)
@@ -4418,40 +4643,38 @@ class Run:
                 self.say(f" The session kept for {handle} is let go of: {why}.", "DarkGray")
                 self._drop_kept(handle)
 
-    def take_kept(self, item: dict) -> tuple[Plan, dict | None]:
+    def take_kept(self, item: dict) -> tuple[Plan | None, dict | None]:
         """The plan for an item picked, and the record of the session that split it when that one is to
-        be carried on with it, now that its parts are done: on the route `carried_route` gives it, and
-        an auto loop back on the worker it ran on. None for a new session, as for any item, which is
-        said with why where one had been kept; that one is cleared as the new one begins."""
+        be carried on with it, now that its parts are done: back on the account it ran on, and on the
+        route `carried_route` gives it. None for a new session, as for any item, which is
+        said with why where one had been kept; that one is cleared as the new one begins. No plan
+        when no account the item is for is free (`pick_for`)."""
         handle = item["handle"]
         record = self._kept_sessions().get(handle)
         if record is None:
-            return self.plan(item), None
-        picked = self.worker
+            return self.pick_for(item), None
         why = self._not_carried(item, record)
-        plan = self.plan(item)
         if why is None:
-            route = carried_route(record["route"], plan.route)
-            if route is None:
-                why = f"the item is for {route_name(plan.route)}, and it was on {route_name(record['route'])}"
-                if self.worker is not picked:
-                    self._take_worker(picked)
-                    self._note_choice(busy=True)
-                    plan = self.plan(item)
-            else:
-                plan.route = route
+            planned = self.route_here(item, best=False)
+            route = carried_route(record["route"], planned) if planned is not None else None
+            if planned is None:
+                why = f"{self.account.name}, which it ran on, does not take the item now"
+            elif route is None:
+                why = f"the item is for {route_name(planned)}, and it was on {route_name(record['route'])}"
         if why is not None:
-            self.say(f" {handle}: the session that split it is not carried on, as {why}; a new session takes the item.", "Cyan")
+            plan = self.pick_for(item)
+            if plan is not None:
+                self.say(f" {handle}: the session that split it is not carried on, as {why}; a new session takes the item.", "Cyan")
             return plan, None
         self.say(f" {handle}: its parts are done; carrying on the session that split it.", "Cyan")
         if isinstance(record.get("spent"), dict):
             with contextlib.suppress(TypeError):
                 self.session_spent.setdefault(record["session"], session.Spent(**record["spent"]))
-        return plan, record
+        return Plan(kind_of(item), route), record
 
     def _not_carried(self, item: dict, record: dict) -> str | None:
-        """Why the session kept for an item cannot be carried on with it, or None, with an auto loop
-        then on the worker the session ran on. No worker is waited for."""
+        """Why the session kept for an item cannot be carried on with it, or None, with the run then on
+        the account the session ran on. No account is waited for."""
         if self._kept_too_old(record):
             return f"it is older than {SCRATCH_DAYS} days"
         if record["context"] > self._s("chainContextUpTo"):
@@ -4459,36 +4682,17 @@ class Run:
         why = self._worked_since(item["handle"], record)
         if why:
             return why
-        name = record["worker"]
-        on = self.worker
-        if name != on.name:
-            elsewhere = f"it ran on {name}, and this loop is on {on.name} now"
-            if not self.auto:
-                return elsewhere
-            settings = self._settings_now()
-            on = settings.worker(name)
-            # Never onto another engine, as for a session cut off (`take_interrupted`).
-            if on is None or engine.of(on) is not self.engine:
-                return elsewhere
-            takers = item.get("takers")
-            if takers is not None and name not in takers:
-                return f"it ran on {name}, which may not take the item now"
-            if not self._may_go_back(settings, name):
-                return f"it ran on {name}, which is not free"
-        if self.engine.name != record["engine"]:
-            return f"it ran on {record['engine']}, and {on.name} is on {self.engine.name} now"
-        if not self.engine.find_transcript(record["session"], self.engine.account(on)):
-            return f"{self.engine.name} has no transcript of it any more"
-        if on.name != self.worker.name:
-            picked = self.worker
-            self._take_worker(on)
-            # One auto does not pick from is held to its own limits, which `_may_go_back` leaves out.
-            if self._over() is not None or self._refused() is not None or self._login_lost():
-                self._take_worker(picked)
-                return f"it ran on {name}, which is not free"
-            self.say(f" Auto: back on {name}, which the session that split {item['handle']} ran on.", "Cyan")
-            self._note_choice(busy=True)
-        return None
+        name = record["accountName"]
+        takers = item.get("takers")
+        if takers is not None and name not in takers:
+            return f"it ran on {name}, which may not take the item now"
+        on = self._settings_now().account(name)
+        if on is not None and engine.of(on).name != record["engine"]:
+            return f"it ran on {record['engine']}, and {name} is on {engine.of(on).name} now"
+        if on is not None and not engine.of(on).find_transcript(record["session"], engine.of(on).account(on)):
+            return f"{engine.of(on).name} has no transcript of it any more"
+        blocked = self._go_back(name, f"the session that split {item['handle']}")
+        return f"it ran on {name}, which {blocked}" if blocked else None
 
     # Room on the drives (item held-items)
 
@@ -4569,35 +4773,44 @@ class Run:
     # An account to be signed in to again (item signed-out)
 
     def _login_lost(self) -> str | None:
-        return signin.lost(self._settings_now(), self._worker_now(), self.clock.now())
+        return signin.lost(self._settings_now(), self._account_now(), self.clock.now())
 
     def _login_hold(self) -> int | None:
-        """Begins no session while the worker's account has to be signed in to again, and goes on by
-        itself once it is; an auto loop has picked another worker by now, or waits in `_choose`. None
+        """Begins no session while the loop's only account has to be signed in to again, and goes on by
+        itself once it is; with several, the pick passes one over, and `_wait_for_any` waits. None
         to go on; 0 when a stop or a kill ended the wait. A login that works but cannot be renewed is
         only told of."""
+        settings = self._settings_now()
         if self.iteration == 0:
-            signin.try_again(self.worker)
+            for name in (settings.worker(self.worker.name) or self.worker).accounts:
+                if (account := settings.account(name)) is not None:
+                    signin.try_again(account)
+        if self._only_one(settings) is None:
+            return None
         why = self._login_lost()
         if why:
-            worker = self._worker_now()
-            how = signin.how(worker)
-            self.say(f" {worker.name} needs signing in again: {why}. No session runs until it is; the loop goes on by itself then. Sign in with:", "Red")
+            account = self._account_now()
+            how = signin.how(account)
+            self.say(f" {account.name} needs signing in again: {why}. No session runs until it is; the loop goes on by itself then. Sign in with:", "Red")
             self.say(f"  {how}", "Yellow")
-            self._status(state="held", heldFor="login", heldWhy=f"{worker.name} needs signing in again: {why}", heldDo=how,
+            self._status(state="held", heldFor="login", heldWhy=f"{account.name} needs signing in again: {why}", heldDo=how,
                          item=None, title=None, kind=None, session=None, until=None, limit=None)
             while self._login_lost():
                 if self._stop_asked("waiting for a sign-in"):
                     return 0
                 self.clock.sleep(usage.POLL_SECONDS)
-            self.say(f" {worker.name} is signed in again; going on.", "Green")
+            self.say(f" {account.name} is signed in again; going on.", "Green")
             self._status(state="running", heldFor=None, heldWhy=None, heldDo=None)
-        warning = signin.warning(self._worker_now())
+        self._login_warning()
+        return None
+
+    def _login_warning(self) -> None:
+        account = self._account_now()
+        warning = signin.warning(account)
         if warning != self.status.get("loginWarning"):
             if warning:
-                self.say(f" {self.worker.name}: {warning}, with: {signin.how(self._worker_now())}", "Yellow")
+                self.say(f" {account.name}: {warning}, with: {signin.how(account)}", "Yellow")
             self._status(loginWarning=warning)
-        return None
 
     # Files left uncommitted (item leftfiles)
 
@@ -4701,79 +4914,15 @@ class Run:
         self._status(state="running", heldFor=None)
         return None
 
-    # The auto worker (item auto-worker-choice, choose.py)
+    # The pick (items auto-worker-choice, work-pick, choose.py)
 
     def _settings_now(self) -> config.Settings:
-        """The settings as they are now, so that a worker added or changed on the page is one a
+        """The settings as they are now, so that an account added or changed on the page is one a
         pick sees; the run's own when they cannot be read just now."""
         try:
             return config.load_settings()
         except (config.ConfigError, OSError):
             return self.machine.settings
-
-    def _auto_modes(self, settings: config.Settings) -> dict:
-        """autoWorkers as it is now - the machine's defaults, then the loop's own settings, which a
-        project's never say - so that a change on the page reaches the next pick; the run's own
-        when the loop is not in the settings just now."""
-        found = settings.loop(self.loop.name)
-        if found is None:
-            return dict(self.settings.get("autoWorkers") or {})
-        # A run's own override replaces it whole, as it does at the start.
-        if "autoWorkers" in self.overrides:
-            return dict(self.overrides["autoWorkers"])
-        return config.effective_settings(settings.defaults, found.settings)["autoWorkers"]
-
-    def _refused_workers(self, settings: config.Settings, modes: dict) -> dict[str, str]:
-        """The workers a pick could take but for their account, which may not work the tracker (item
-        rww3), or their engine's program, which is not on this machine (item auto-engine-program),
-        and why. Looked for at each pick, so that a program installed meanwhile is used."""
-        missing: dict[str, str | None] = {}
-        out = {}
-        for w in choose.candidates(settings, self.loop, modes):
-            its = engine.of(w)
-            # The run's own engine has its program already.
-            if its is not self.engine and its.name not in missing:
-                try:
-                    its.find_program(its.setting(settings))
-                    missing[its.name] = None
-                except session.SessionError as error:
-                    missing[its.name] = str(error)
-            why = missing.get(its.name) or self._access_refused(w)
-            if why:
-                out[w.name] = why
-        return out
-
-    def _access_refused(self, worker: config.Worker) -> str | None:
-        """Why a session on the worker could not record its work, or None: its account may not edit
-        the tracker, or read its text. Asked of the server for a key other than the loop's own, and
-        again after ACCESS_HOLDS, so that a tracker shared meanwhile is worked without a restart.
-        No answer is no refusal: what was last said stands, and it is asked again sooner."""
-        theirs = config.session_overseer(self.loop, worker, self.overseer)
-        if not theirs or choose.same_key(theirs, self.overseer):
-            return None
-        key = str(config.expand(theirs["keyFile"]).resolve())
-        now = self.clock.now()
-        until, why = self.access.get(key, (0.0, None))
-        if now < until:
-            return why
-        done = _run_tracker(self.tracker, {**self.tracker_env, "OVERSEER_KEY_FILE": key}, "access")
-        try:
-            said = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else None
-        except ValueError:
-            said = None
-        if not isinstance(said, dict):
-            self.access[key] = (now + ACCESS_RETRY, why)
-            return why
-        if not said.get("account"):
-            why = "the server refuses its key"
-        elif not said.get("edit"):
-            why = f"its account, {said['account']}, cannot edit this tracker"
-        elif not said.get("text"):
-            why = f"its account, {said['account']}, cannot read this tracker's text"
-        else:
-            why = None
-        self.access[key] = (now + ACCESS_HOLDS, why)
-        return why
 
     def _alive_other(self, name: str, entry: dict) -> bool:
         """Whether another loop's line in auto.json is of a loop still running: its run lock held."""
@@ -4781,12 +4930,12 @@ class Run:
         return bool(config.NAME.match(project)) and bool(config.NAME.match(name)) and lock_held(lock_path(project, name))
 
     def _note_choice(self, busy: bool) -> None:
-        """This loop's line in auto.json, which auto loops pick by - a loop on a worker of its own
-        writes one too. A line that cannot be written only leaves the picks the less informed."""
+        """This loop's line in auto.json, which every loop picks by, also one with a single account.
+        A line that cannot be written only leaves the picks the less informed."""
         if not self.choosing:
             return
         try:
-            choose.note(self.loop.name, self.project, self.tracker, self.worker.name, busy, self.clock.now())
+            choose.note(self.loop.name, self.project, self.tracker, self.account.name, busy, self.clock.now())
         except OSError:
             pass
 
@@ -4798,148 +4947,120 @@ class Run:
         except OSError:
             pass
 
-    def _take_worker(self, worker: config.Worker) -> None:
-        """The run on another worker from its next session: its sessions' Claude folder, sign-in,
-        limits and manager are the worker's, and its last usage the one the worker last reported.
-        The loop reaches the tracker as before; a session, with its worker's own key, as
-        `_set_variables` makes its variables (item rww3). The run stays on the worker it has when
-        the other's engine has no program here, which a pick has looked for already."""
-        changed = worker.name != self.worker.name
+    def _take_account(self, account: config.Account, system: bool = True) -> bool:
+        """The run on another account from its next session: its sessions' folder, sign-in and limits
+        are the account's, and its last usage the one the account last reported. The tracker is
+        reached as before, whichever it is. False, and the run stays on the account it has, when
+        the other's engine has no program here, which a pick has looked for already. `system` is
+        false for a call that has no system prompt."""
         was = self.engine
-        its = engine.of(worker)
+        its = engine.of(account)
         if its is not was:
             try:
                 program = its.find_program(its.setting(self._settings_now()))
             except session.SessionError as error:
-                self.say(f" Auto: {worker.name} cannot be used ({error}); staying on {self.worker.name}.", "DarkYellow")
-                return
+                self.say(f" {account.name} cannot be used ({error}); staying on {self.account.name}.", "DarkYellow")
+                return False
             self.program = program
-        self.worker = worker
-        # A pick may move the run to a worker on another engine (item auto-select-agent-modes):
-        # its sessions then need that engine's guide and settings, written as the run's were.
-        if self.engine is not was and self.system_file.exists():
+        changed = account.name != self.account.name
+        self.account = account
+        # An account on another engine needs that engine's guide and settings, written as the run's
+        # were (item auto-select-agent-modes).
+        if system and self.engine is not was and self.system_file.exists():
             self._write_system()
         if changed:
-            last = accounts.last_usage(worker.name)
-            self.last_rate = last[1] if last else None
-            self._status(worker=worker.name, usage=usage.usage_line(self.last_rate, self.engine.account_name(self.account)),
-                         usageResets=usage.usage_resets(self.last_rate))
+            self._show_account()
+        return True
+
+    def _show_account(self) -> None:
+        """The account the run is on, and the usage it last reported, for the page."""
+        if self.status.get("accountName") == self.account.name:
+            return
+        last = accounts.last_usage(self.account.name)
+        self.last_rate = last[1] if last else None
+        self._status(accountName=self.account.name, usage=usage.usage_line(self.last_rate, self.engine.account_name(self.account_folder)),
+                     usageResets=usage.usage_resets(self.last_rate))
 
     def _left_out(self, picked: choose.Picked) -> str:
-        """The end of a pick's line that names the workers left out of it (item auto-left-out):
+        """The end of a pick's line that names the accounts left out of it (item auto-left-out):
         empty when it is what the run last said. Asked only for a line that is printed."""
         if picked.left_out == self.told_left_out:
             return ""
         self.told_left_out = picked.left_out
         return f". {picked.left_line()}" if picked.left_out else ""
 
-    def _choose(self, wait: bool = True, busy: bool = True, only: list[str] | None = None) -> int | None:
-        """An auto loop's pick of the worker for its next item (choose.pick), said with why. When
-        every worker it may be on is blocked it waits, as `_pause` does, until one is free - or,
-        without `wait`, stays on the worker it has. None to go on; 0 when a stop or a kill ended
-        the wait. `only` names the workers the item found may be taken on (`_suit`), a second pick
-        for the one item."""
+    def _wait_for_any(self, rows: tuple[str, ...]) -> int | None:
+        """While every account that runs one of those rows is blocked, runs no session, as `_pause`
+        does for the loop's only one, and says each with why. None to go on; 0 when a stop or a kill
+        ended the wait."""
         told = None
-        paused = False
-        if only is None:
-            self.before_pick = self.worker.name if self.iteration > 0 else None
         while True:
-            try:
-                settings = self._settings_now()
-                modes = self._auto_modes(settings)
-                refused = self._refused_workers(settings, modes)
-                picked = choose.pick(settings, self.loop, self.tracker, alive=self._alive_other,
-                                     last=self.before_pick, now=self.clock.now(), busy=busy,
-                                     modes=modes, only=only, refused=refused)
-            except OSError as error:
-                on = settings.worker(only[0]) if only else None
-                if on is not None:
-                    self._take_worker(on)
-                self.say(f" Auto: who works where could not be read ({type(error).__name__}); staying on {self.worker.name}.", "DarkYellow")
-                return None
-            if picked.worker is not None:
-                before = self.worker.name
-                self._take_worker(picked.worker)
-                if self.worker.name != picked.worker.name:
-                    # Not taken after all, as `_take_worker` said: the pick wrote it in auto.json.
-                    self._note_choice(busy)
-                # Said for each item; while waiting for work, only when it moves to another worker.
-                elif busy or picked.worker.name != before:
-                    self.say(f" {picked.line()}{self._left_out(picked)}", "Cyan")
-                if paused:
+            picked = self._pick_or_first([c for row in rows for c in self._choices(row)], take=False)
+            if picked.account is not None:
+                if told is not None:
                     self._status(state="running", until=None, limit=None, over=None)
                 return None
-            if not wait:
-                self.say(f" {picked.line()}{self._left_out(picked)}. Staying on {self.worker.name} for now.", "DarkYellow")
-                return None
-            seen = (tuple((j.worker.name, j.blocked, j.until) for j in picked.judged), picked.left_out)
+            seen = (tuple((j.account.name, j.blocked, j.until) for j in picked.judged), picked.left_out)
             if seen != told:
                 told = seen
-                paused = True
                 until = usage.local(picked.until).isoformat(timespec="seconds") if picked.until else None
                 if not picked.judged:
-                    self.say(" Auto: no worker reaches this loop's tracker with a sign-in to use"
-                             f"{self._left_out(picked)}. Waiting until one does.", "Yellow")
+                    self.say(f" No account of {self.worker.name} can be used for this loop's work{self._left_out(picked)}. Waiting until one can.", "Yellow")
                 else:
                     self.say(f" {picked.line()}{self._left_out(picked)}. Waiting until one is free.", "Yellow")
-                self._status(item=None, title=None, kind=None, session=None)
-                self._status(state="paused", until=until, limit="auto", over=None)
+                self._status(state="paused", until=until, limit="auto", over=None, item=None, title=None, kind=None, session=None)
             if self._stop_asked("paused at a usage limit"):
                 self._status(over=None)
                 return 0
             self.clock.sleep(usage.POLL_SECONDS)
 
-    def _worker_now(self) -> config.Worker:
-        """The worker as the settings say now, so that the page's Edit reaches a loop already
-        running; settings that cannot be read just now leave it as it was."""
-        try:
-            found = next((w for w in config.load_settings().workers if w.name == self.worker.name), None)
-            if found is not None:
-                return found
-        except (config.ConfigError, OSError):
-            pass
-        return self.worker
+    def _account_now(self) -> config.Account:
+        """The account as the settings say now, so that the page's Edit reaches a loop already
+        running; the run's own when they do not name it."""
+        return self._settings_now().account(self.account.name) or self.account
 
     def _extra_usage_allowed(self) -> bool:
-        """Whether the worker lets its sessions use extra usage, billed past the plan (item 83ys)."""
-        return self._worker_now().extra_usage
+        """Whether the account's sessions may use extra usage, billed past the plan (item 83ys)."""
+        return self._account_now().extra_usage
 
     def _over(self) -> usage.Over | None:
-        """The window the worker is past its own limit in, unapproved (item h87x), its limits read
+        """The window the account is past its own limit in, unapproved (item h87x), its limits read
         from the settings each time."""
-        return accounts.over_limit(self._worker_now(), self.clock.now())
+        return accounts.over_limit(self._account_now(), self.clock.now())
 
     def _refused(self) -> tuple[str, float | None] | None:
-        """Why the account the worker is on holds its loops, by the newest report any worker on it
-        kept, and until when if known - or None (`choose.refused`). An auto loop's pick judges it
-        so already; this holds a loop on a worker of its own while another loop on the account
+        """Why the account holds its loops, by the newest report kept under any name it has in the
+        settings, and until when if known - or None (`choose.refused`). A pick judges it
+        so already; this holds a loop with the one account while another loop on it
         waits out a usage limit (item pause-group-claims-during-limit-wait)."""
-        worker = self._worker_now()
+        account = self._account_now()
         try:
-            report = choose.account_report(self._settings_now(), worker)
+            report = choose.account_report(self._settings_now(), account)
         except OSError:
-            report = accounts.last_usage(self.worker.name)
-        # A worker allowed extra usage goes on past a used-up window, as it did before; a refusal
+            report = accounts.last_usage(account.name)
+        # An account allowed extra usage goes on past a used-up window, as it did before; a refusal
         # holds it all the same.
-        return choose.refused(report, self.clock.now(), windows=not worker.extra_usage)
+        return choose.refused(report, self.clock.now(), windows=not account.extra_usage)
 
     def _pause(self, between: bool = True) -> int | None:
-        """Runs no session while the worker is past one of its own limits (item h87x): until the
+        """Runs no session while the account is past one of its own limits (item h87x): until the
         window resets, or going on past it is approved - on the page, or with `agentloop
         approve-limit` - as `_hold` waits for a definition's Accept. A session already running is
-        never ended for it, so one may go a little past - but for extra usage its worker does not
+        never ended for it, so one may go a little past - but for extra usage its account does not
         allow, which ends it on its first report (`OverageGuard`, item 83ys). None to go on; 0 when a stop or a kill
         ended the wait. `between` items, no item is at work; before a build, its item still is. The
         script has nothing like it.
 
-        An auto loop picks its worker here between items instead (`_choose`), and waits only when
-        every worker it may be on is blocked; before a build, it stays on the worker of the triage,
-        whose session the build carries on."""
+        That is for a loop with one account, `between` items. One with several waits here only when
+        every one that runs its work is blocked (`_wait_for_any`), and is picked for once the item
+        is known."""
         if between:
             # Looked at while waiting for work too, which is not being at work on the account.
             busy = self.status.get("state") != "idle"
-            if self.auto:
-                return self._choose(busy=busy)
+            one = self._only_one(self._settings_now())
+            if one is None:
+                return self._wait_for_any(self._rows())
+            self._take_account(one)
             self._note_choice(busy=busy)
         over = self._over()
         held = self._refused() if over is None else None
@@ -4954,7 +5075,7 @@ class Run:
                 if between:
                     self._status(item=None, title=None, kind=None, session=None)
                 if over is not None:
-                    self.say(f" {over.line(self.worker.name)}", "Yellow")
+                    self.say(f" {over.line(self.account.name)}", "Yellow")
                     resets = usage.local(over.resets).isoformat(timespec="seconds") if over.resets else None
                     self._status(state="paused", until=resets, limit=over.window, held=None, over={
                         "window": over.window, "name": usage.window_name(over.window),
@@ -4964,7 +5085,7 @@ class Run:
                     # (item pause-group-claims-during-limit-wait): no item is claimed, and the
                     # account is not asked, which would be billed; its reports are read again.
                     why, until = held
-                    self.say(f" {self.worker.name}'s account is {why}: no item is taken until it is usable again.", "Yellow")
+                    self.say(f" {self.account.name} is {why}: no item is taken until it is usable again.", "Yellow")
                     resets = usage.local(until).isoformat(timespec="seconds") if until else None
                     self._status(state="paused", until=resets, limit="account", over=None, held=why)
             if self._stop_asked("paused at a usage limit"):
@@ -4978,11 +5099,11 @@ class Run:
             over = self._over()
             held = self._refused() if over is None else None
         if last is not None:
-            approved = accounts.approvals(self.worker.name).get(last.window, 0) > self.clock.now()
+            approved = accounts.approvals(self.account.name).get(last.window, 0) > self.clock.now()
             why = "going on past it was approved" if approved else "it has reset"
-            self.say(f" Going on: {self.worker.name}'s {usage.window_name(last.window)} limit holds no more, as {why}.", "Green")
+            self.say(f" Going on: {self.account.name}'s {usage.window_name(last.window)} limit holds no more, as {why}.", "Green")
         if last_held is not None:
-            self.say(f" Going on: {self.worker.name}'s account is usable again.", "Green")
+            self.say(f" Going on: {self.account.name} is usable again.", "Green")
         self._status(state="running", until=None, limit=None, over=None, held=None)
         return None
 
@@ -5057,24 +5178,26 @@ class Run:
                 self.say(item["signal"], "Green")
                 self._say_tagged(item)
                 return 1
-            # An auto loop's pick is only made as it runs; here, no more than a worker that may
-            # take the item, the best of them, with nothing written of it.
-            takers = item.get("takers")
-            on = self._settings_now().worker(takers[0]) if self.auto and takers and self.worker.name not in takers else None
+        # The account it would run on, with nothing written of it; the first that runs it where none is
+        # free now, since nothing is spent here.
+        plan = self.pick_for(item, take=False)
+        if plan is None:
+            choices = sorted(self._choices(row_of(item)), key=lambda c: c.priority)
+            if not choices:
+                self.say(f"{self.worker.name} takes no such item: it has no row {row_of(item)} in its work.", "Red")
+                return 1
+            on = self._settings_now().account(choices[0].accounts[0])
             if on is not None:
-                was = self.engine
-                self.worker = on
-                if self.engine is not was:
-                    self._write_system()
-        plan = self.plan(item)
+                self._take_account(on)
+            plan = Plan(kind_of(item), choices[0].route)
         session_id = str(uuid.uuid4())
         # Named in the prompt as a session's would be, but not made: no session will use it.
         self.scratch = self.scratch_of(session_id)
         self.variables = session.session_variables(
             author=signature(called(plan.route), plan.route), scratch=self.scratch, tracker=self.tracker,
-            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account,
-            overseer=config.session_overseer(self.loop, self.worker, self.overseer), loop_overseer=self.overseer,
-            sign_in=self.worker.sign_in, project_env=self.project_env,
+            item=f"{Path(self.tracker).stem}:{item['handle']}", engine=self.engine, account=self.account_folder,
+            overseer=self.overseer,
+            sign_in=self.account.sign_in, project_env=self.project_env,
         )
         prompt_file = dry / "prompt.md"
         prompt_file.write_bytes(self.prompt(plan.kind, item, None).encode("utf-8"))
@@ -5094,14 +5217,14 @@ class Run:
         if self.ended_by in ("kill", "stop", "autoOff"):
             return self.ended_by
         if self.limit_stopped:
-            # A stop or a kill asked while paused at a worker's limit.
+            # A stop or a kill asked while paused at an account's limit.
             return "stop"
         if error or code != 0:
             return "error"
         return self.ended_by or "done"
 
     def _stopped_cleanly(self) -> bool:
-        # A kill, or a stop while paused at a worker's limit, is a stop asked for; anything else is
+        # A kill, or a stop while paused at an account's limit, is a stop asked for; anything else is
         # for the owner to look at.
         return self.killed or self.limit_stopped
 

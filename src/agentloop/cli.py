@@ -49,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run one loop in the terminal, as run-agent-loop.ps1 does")
     run.add_argument("loop", help="the loop's name, in the settings; add names it after its project")
     run.add_argument("--model", help="every session on this model, at its default effort (model)")
-    run.add_argument("--worker", help="this run on another worker of the settings: another account, or auto to pick a Claude one before each item")
+    run.add_argument("--worker", help="this run on another worker of the settings than the loop's")
     run.add_argument("--colour", choices=["auto", "always", "never"], default="auto",
                      help="the script's colours, as ANSI codes: auto gives them to a terminal unless NO_COLOR is set")
     run.add_argument("--dry", action="store_true",
@@ -94,12 +94,12 @@ def _parser() -> argparse.ArgumentParser:
     read_def = sub.add_parser("read-definition", help="read a stopped loop's definition from its tracker again, as a start "
                                                       "would, and show what changed")
     read_def.add_argument("loop")
-    approve = sub.add_parser("approve-limit", help="let a worker's loops go on past one of its usage limits until that window resets")
-    approve.add_argument("worker")
-    approve.add_argument("window", nargs="?", help="five_hour, seven_day, ...; the first it is past when left out. Extra usage (overage) is never approved: a worker's extraUsage setting allows it")
-    check = sub.add_parser("check-usage", help="ask a worker's account for its usage now, as the page's Check usage now: one short "
+    approve = sub.add_parser("approve-limit", help="let the loops on an account go on past one of its usage limits until that window resets")
+    approve.add_argument("account")
+    approve.add_argument("window", nargs="?", help="five_hour, seven_day, ...; the first it is past when left out. Extra usage (overage) is never approved: an account's extraUsage setting allows it")
+    check = sub.add_parser("check-usage", help="ask an account for its usage now, as the page's Check usage now: one short "
                                                "haiku reply, billed past the plan if the account is still on extra usage; no model call on Codex or OpenCode Go")
-    check.add_argument("worker")
+    check.add_argument("account")
     build = sub.add_parser("build", help="make a runnable copy of the app at another path")
     build.add_argument("--to", help="where to build; the settings' install field when left out")
     sub.add_parser("version", help="print the version")
@@ -107,16 +107,17 @@ def _parser() -> argparse.ArgumentParser:
                                              "for a project's script run by hand - agentloop tracker <loop> append ...")
     tracker.add_argument("loop")
     tracker.add_argument("args", nargs=argparse.REMAINDER, help="the command and its arguments, as tracker.py takes them")
-    acc = sub.add_parser("accounts", help="this machine's Claude, Codex and OpenCode Go accounts: list them, add one as a worker, log one in")
+    acc = sub.add_parser("accounts", help="this machine's Claude, Codex and OpenCode Go accounts: list them, add one, log one in")
     acc_sub = acc.add_subparsers(dest="action", metavar="action")
-    acc_sub.add_parser("list", help="the workers, whether each is logged in, and the folders found not yet added (the default)")
-    add = acc_sub.add_parser("add", help="add a worker on a Claude config folder, or with --engine codex on a Codex one")
+    acc_sub.add_parser("list", help="the accounts, whether each is logged in, the folders found not yet added, and the workers on them (the default)")
+    add = acc_sub.add_parser("add", help="add an account on a Claude config folder, or with --engine codex on a Codex one")
     add.add_argument("folder", help="the config folder, or default for the default account (~/.claude, ~/.codex or ~/.codex-opencode)")
     add.add_argument("--engine", choices=["claude", "codex", "opencode"], default="claude",
                      help="what its sessions run on; opencode is Codex on OpenCode Go's models")
-    add.add_argument("--name", help="the worker's name; the one list suggests when left out")
-    login = acc_sub.add_parser("login", help="print the command that logs a worker's account in, for this OS's shell, or run it")
-    login.add_argument("worker")
+    add.add_argument("--name", help="the account's name; the one list suggests when left out")
+    add.add_argument("--worker", help="the worker that is to use it too; with no worker yet, one is made for it, main")
+    login = acc_sub.add_parser("login", help="print the command that logs an account in, for this OS's shell, or run it")
+    login.add_argument("account")
     login.add_argument("--run", action="store_true",
                        help="run it in this terminal (docker exec -it): claude prints an address to open on any machine and reads the code back")
     default = acc_sub.add_parser("default", help="the worker a new loop starts with")
@@ -132,7 +133,7 @@ def _parser() -> argparse.ArgumentParser:
     new.add_argument("--key-stdin", action="store_true",
                      help="read the agents' key from standard input - asked for unseen on a terminal - and keep it in a "
                           "file only you can read, in the config folder's keys/; never on the command line")
-    new.add_argument("--worker", help="the worker, and so the account, it runs on; the default worker when left out")
+    new.add_argument("--worker", help="the worker it is on, whose work says which accounts run it; the default worker when left out")
     new.add_argument("--name", help="the loop's name; the project's when left out")
     new.add_argument("--repo", action="append", metavar="NAME=PATH", help="where a repository the project names is; asked for when left out")
     new.add_argument("--place", action="append", metavar="NAME=PATH", help="where a place the project names is; asked for when left out")
@@ -211,8 +212,8 @@ def _import_psd1(args: argparse.Namespace) -> int:
     print("Then add its loop on this machine, from its tracker:")
     print(f"  {done.add_line()}")
     if done.converted.claude:
-        print(f"Its sessions ran on the account in {done.converted.claude}: add it as a worker "
-              f"(agentloop accounts add {done.converted.claude}) and give add its --worker.")
+        print(f"Its sessions ran on the account in {done.converted.claude}: add it "
+              f"(agentloop accounts add {done.converted.claude}), and give add the --worker that uses it.")
     return 0
 
 
@@ -225,17 +226,28 @@ def _accounts(args: argparse.Namespace) -> int:
             its = engine.ENGINES[args.engine]
             folder = its.normalize(args.folder)
             name = args.name or its.suggest_name(folder)
-            accounts.add_worker(name, folder, its=its)
-            print(f"worker  {name}  {its.name}  {folder or '(default account)'}")
+            first = not settings.workers
+            made = accounts.add_account(name, folder, its=its, worker=args.worker)
+            print(f"account {name}  {its.name}  {folder or '(default account)'}")
+            on = accounts.FIRST_WORKER if first else args.worker
+            if first:
+                print(f"worker  {on}  made with it, for every kind of work")
+            elif on is None:
+                print(f"No worker uses it yet. Name it in a worker's accounts, on the page or in {made.path.name}, and its work's rows by engine "
+                      "take it from there; or next time add it with --worker <name>.")
+            elif not accounts.rows_of(made, on, name):
+                print(f"worker  {on}  may use it, but no row of its work runs on {its.name}: give one a choice that does.")
+            else:
+                print(f"worker  {on}  uses it for {', '.join(accounts.rows_of(made, on, name))}")
             return 0
         if args.action == "login":
-            worker = settings.worker(args.worker)
-            if worker is None:
-                raise config.ConfigError(settings.path.name, "workers", f'no worker named "{args.worker}"')
-            its = engine.of(worker)
+            account = settings.account(args.account)
+            if account is None:
+                raise config.ConfigError(settings.path.name, "accounts", f'no account named "{args.account}"')
+            its = engine.of(account)
             if args.run:
-                return accounts.run_login(its.find_program(its.setting(settings)), worker)
-            print(its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(its.account(worker)))
+                return accounts.run_login(its.find_program(its.setting(settings)), account)
+            print(signin.how(account))
             return 0
         if args.action == "default":
             accounts.set_default(args.worker)
@@ -244,34 +256,35 @@ def _accounts(args: argparse.Namespace) -> int:
         # unless another is there to say the rest of it.
         programs: dict[engine.Engine, str] = {}
         absent: dict[engine.Engine, session.SessionError] = {}
-        for its in {engine.of(worker) for worker in settings.workers} or {engine.CLAUDE}:
+        for its in {engine.of(account) for account in settings.accounts} or {engine.CLAUDE}:
             try:
                 programs[its] = its.find_program(its.setting(settings))
             except session.SessionError as error:
                 absent[its] = error
         if absent and not programs:
             raise next(iter(absent.values()))
-        default = settings.default_worker
-        for worker in settings.workers:
-            mark = "*" if default and worker.name == default.name else " "
-            its = engine.of(worker)
-            account = its.account(worker)
+        for account in settings.accounts:
+            its = engine.of(account)
+            folder = its.account(account)
             if its in absent:
                 login = engine.Login("unknown", its.name, detail=str(absent[its]))
             else:
-                login = its.status(programs[its], account, sign_in=worker.sign_in)
-            print(f"{mark} {worker.name:<16} {its.name:<8} {account or '(default account)':<28} {login.line()}")
-            print(f"  {'':<16} {its.sign_in_line(account, worker.sign_in)}")
-            wrong = signin.trouble(settings, worker)
+                login = its.status(programs[its], folder, sign_in=account.sign_in)
+            print(f"  {account.name:<16} {its.name:<8} {folder or '(default account)':<28} {login.line()}")
+            print(f"  {'':<16} {its.sign_in_line(folder, account.sign_in)}")
+            wrong = signin.trouble(settings, account)
             if wrong:
                 print(f"  {'':<16} {wrong}")
             if login.state != "in" or wrong:
-                how = its.sign_in_hint(worker.sign_in) if worker.sign_in else its.login_command(account)
-                print(f"  {'':<16} log in with: {how}")
+                print(f"  {'':<16} log in with: {signin.how(account)}")
         for its in engine.ENGINES.values():
             on = "" if its is engine.CLAUDE else f" --engine {its.name}"
-            for f in its.found(settings.workers):
+            for f in its.found(settings.accounts):
                 print(f"  {f.name:<16} {its.name:<8} {f.account or '(default account)':<28} not added: agentloop accounts add {f.account or 'default'}{on}")
+        default = settings.default_worker
+        for worker in settings.workers:
+            mark = "*" if default and worker.name == default.name else " "
+            print(f"{mark} worker {worker.name}: {', '.join(worker.accounts) or 'no accounts'}")
         return 0
     except (config.ConfigError, session.SessionError) as error:
         print(f"agentloop accounts: {error}", file=sys.stderr)
@@ -639,23 +652,23 @@ def _approve_limit(args: argparse.Namespace) -> int:
     except config.ConfigError as error:
         print(f"agentloop approve-limit: {error}", file=sys.stderr)
         return 2
-    worker = next((w for w in settings.workers if w.name == args.worker), None)
-    if worker is None:
-        known = ", ".join(w.name for w in settings.workers) or "none"
-        print(f"agentloop approve-limit: no worker named {args.worker}. The workers are: {known}", file=sys.stderr)
+    account = settings.account(args.account)
+    if account is None:
+        known = ", ".join(a.name for a in settings.accounts) or "none"
+        print(f"agentloop approve-limit: no account named {args.account}. The accounts are: {known}", file=sys.stderr)
         return 2
     try:
-        over = accounts.approve(worker, args.window)
+        over = accounts.approve(account, args.window)
     except ValueError as error:
         print(f"agentloop approve-limit: {error}", file=sys.stderr)
         return 1
     lapses = usage.clock(over.until(usage.Clock().now()))
-    print(f"{worker.name}'s loops go on past its {usage.window_name(over.window)} limit until {lapses}, when it resets.")
+    print(f"{account.name}'s loops go on past its {usage.window_name(over.window)} limit until {lapses}, when it resets.")
     return 0
 
 
 def _check_usage(args: argparse.Namespace) -> int:
-    """`check-usage` (item zxwv): as the page's Check usage now. 0 when the worker is past none of
+    """`check-usage` (item zxwv): as the page's Check usage now. 0 when the account is past none of
     its limits now, 1 when it still is, or the account could not be asked."""
     from agentloop import accounts, config, engine
 
@@ -664,13 +677,13 @@ def _check_usage(args: argparse.Namespace) -> int:
     except config.ConfigError as error:
         print(f"agentloop check-usage: {error}", file=sys.stderr)
         return 2
-    worker = settings.worker(args.worker)
-    if worker is None:
-        known = ", ".join(w.name for w in settings.workers) or "none"
-        print(f"agentloop check-usage: no worker named {args.worker}. The workers are: {known}", file=sys.stderr)
+    account = settings.account(args.account)
+    if account is None:
+        known = ", ".join(a.name for a in settings.accounts) or "none"
+        print(f"agentloop check-usage: no account named {args.account}. The accounts are: {known}", file=sys.stderr)
         return 2
     try:
-        checked = accounts.check_usage(worker, engine.of(worker).setting(settings))
+        checked = accounts.check_usage(account, engine.of(account).setting(settings))
     except ValueError as error:
         print(f"agentloop check-usage: {error}", file=sys.stderr)
         return 1

@@ -20,6 +20,8 @@ import pytest
 
 from agentloop import colours, config, engine, loop, session, voice
 
+from fake_accounts import account, put_on, settings_of
+
 TOOL = Path(__file__).resolve().parents[1] / "src" / "agentloop" / "tools" / "tracker.py"
 DOC = "agent/proj.os"
 TYPED = "2026-11-29T10:00:00.123456+00:00"
@@ -366,9 +368,7 @@ def bare_run(served, monkeypatch, *, transcribe=True, filing=None):
     run.loop = SimpleNamespace(name="l", overseer=None)
     run.project_env = {}
     run.on_start = None
-    run.project_def = SimpleNamespace(description="A project for tests.")
-    run.worker = SimpleNamespace(name="acct", claude=None, routes={}, prices={}, sign_in=None, sign_in_kind="login", extra_usage=False,
-                                 assigned_only=False)
+    put_on(run, monkeypatch, settings_of(folder, account("acct")))
     run.prompts = []
     answers = {**FILING, **(filing or {})}
 

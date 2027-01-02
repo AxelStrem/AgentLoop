@@ -1,6 +1,6 @@
 """What a Codex session used, and what happens at a limit (item codex-usage): the rollout read beside
 the stream, its limits as a rate report, the account asked through the app server, and the cost by
-the worker's prices. Sessions run on `fake_codex.py`; the last tests run the Codex installed here,
+the account's prices. Sessions run on `fake_codex.py`; the last tests run the Codex installed here,
 if there is one, against loopback."""
 import base64
 import json
@@ -186,11 +186,11 @@ def test_check_usage(tmp_path, home, monkeypatch):
     script.write_text(json.dumps({"runs": [], "asked": [asked(100), asked(3)]}))
     its = Fake()
     its.find_program = lambda setting=None: "codex"
-    monkeypatch.setattr(engine, "of", lambda worker: its)
-    worker = config.Worker("w", None, None, engine="codex", codex=str(home), limits={"five_hour": 0.8})
-    still = accounts.check_usage(worker)
+    monkeypatch.setattr(engine, "of", lambda account: its)
+    account = config.Account("w", engine="codex", codex=str(home), limits={"five_hour": 0.8})
+    still = accounts.check_usage(account)
     assert still.reported and still.over.window == "five_hour"
-    assert accounts.check_usage(worker).over is None
+    assert accounts.check_usage(account).over is None
     assert accounts.last_usage("w")[1]["unifiedWindows"]["five_hour"]["utilization"] == 0.03
 
 
@@ -213,7 +213,7 @@ def on_codex(tmp_path, home, monkeypatch, prices: dict) -> loop.Run:
     monkeypatch.setenv("AGENTLOOP_HOME", str(tmp_path / "app"))
     run = bare_run(tmp_path, monkeypatch, Fake())
     del run.wait_limit
-    run.worker.codex, run.worker.prices = str(home), prices
+    run.account.codex, run.account.prices = str(home), prices
     run.variables = CODEX.session_variables(str(home))
     run.clock = Moved(RESET - 3600)
     return run
@@ -323,16 +323,16 @@ def test_tokens_with_no_price_are_said_as_tokens(tmp_path, home, monkeypatch):
 
 # Its prices
 
-def test_the_prices_of_a_worker(tmp_path):
+def test_the_prices_of_an_account(tmp_path):
     given = {"gpt-x.1": {"input": 2, "cachedInput": 0, "output": 10.5}}
     assert parsed(tmp_path, engine="codex", prices=given).prices == {"gpt-x.1": {"input": 2.0, "cachedInput": 0.0, "output": 10.5}}
     assert parsed(tmp_path, engine="codex", prices=None).prices == {}
     for wrong, where in (([], "prices"), ({"m": {"input": 1, "output": 2}}, "prices.m"), ({"m": 3}, "prices.m"),
                          ({"m": {"input": None, "cachedInput": 1, "output": 2}}, "prices.m.input"),
                          ({"m": {"input": 1, "cachedInput": -1, "output": 2}}, "prices.m.cachedInput")):
-        with pytest.raises(ConfigError, match=f"workers\\[0\\].{where}: "):
+        with pytest.raises(ConfigError, match=f"accounts\\[0\\].{where}: "):
             parsed(tmp_path, engine="codex", prices=wrong)
-    with pytest.raises(ConfigError, match="prices are a Codex worker's"):
+    with pytest.raises(ConfigError, match="prices are a Codex account's"):
         parsed(tmp_path, prices=given)
 
 

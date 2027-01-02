@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from agentloop import config, definition, loop, runner, server
+from fake_accounts import own_workers
 from test_read_definition import TRACKER, call, folder_of, serve_definition
 
 def git(folder, *args):
@@ -37,7 +38,8 @@ def made(tmp_path, monkeypatch):
     key = tmp_path / "key.txt"
     key.write_text("k" * 20, encoding="utf-8")
     settings = config.empty_settings()
-    settings["workers"] += [{"name": "me", "claude": None}, {"name": "other", "claude": str(tmp_path / "other")}]
+    settings["accounts"] += [{"name": "me", "claude": None}, {"name": "other", "claude": str(tmp_path / "other")}]
+    settings["workers"] += own_workers("me", "other")
     settings["loops"] += [
         {"name": "game", "tracker": TRACKER, "worker": "me", "repos": {"game": str(first), "notes": str(first)},
          "overseer": {"server": SERVER, "keyFile": str(key)}},

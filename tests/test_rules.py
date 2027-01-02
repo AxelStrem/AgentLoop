@@ -318,7 +318,6 @@ def test_the_shipped_templates_rule_is_spawned(served):
 def looping(served, monkeypatch, **worker):
     run = bare_run(served, monkeypatch)
     run.rules_failed = set()
-    run.worker.manager = None
     vars(run.worker).update(worker)
     # next as the tracker says it, without the rest a real run keeps of its answer.
     run.read_next = lambda *args: run.read_tracker("next", *args, *(("--assigned-only",) if run.assigned_only() else ()))
@@ -381,17 +380,17 @@ def test_nothing_is_spawned_in_a_dry_run_or_once_a_kill_is_asked_for(served, mon
     assert run.spawn_due(answer) is answer
 
 
-def test_the_first_answer_stands_when_next_fails_after_a_spawn(tmp_path):
-    run = transcribing_run(tmp_path, [None])
+def test_the_first_answer_stands_when_next_fails_after_a_spawn(tmp_path, monkeypatch):
+    run = transcribing_run(tmp_path, monkeypatch, [None])
     run.status, run.rules_failed = {"state": "running"}, set()
     run.read_tracker = lambda *args: {"rule": "weekly", "spawned": True}
     answer = {"handle": "alpha", "rules": ["weekly"]}
     assert run.spawn_due(answer) is answer
 
 
-def test_a_loop_that_only_transcribes_spawns_and_hears_what_it_made(tmp_path):
+def test_a_loop_that_only_transcribes_spawns_and_hears_what_it_made(tmp_path, monkeypatch):
     clock = Clock()
-    run = transcribing_run(tmp_path, [{"signal": "empty", "rules": ["weekly"]}, {"signal": "empty", "unheard": ["weekly-1"]},
+    run = transcribing_run(tmp_path, monkeypatch, [{"signal": "empty", "rules": ["weekly"]}, {"signal": "empty", "unheard": ["weekly-1"]},
                                       {"signal": "empty"}], clock)
     run.rules_failed = set()
     asked = []
@@ -401,9 +400,9 @@ def test_a_loop_that_only_transcribes_spawns_and_hears_what_it_made(tmp_path):
     assert asked == [("spawn", "weekly")] and run.transcribed == [["weekly-1"]]
 
 
-def test_an_idle_loop_spawns_and_takes_what_it_made(tmp_path):
+def test_an_idle_loop_spawns_and_takes_what_it_made(tmp_path, monkeypatch):
     made = {"handle": "weekly-1", "stage": "filed"}
-    run = transcribing_run(tmp_path, [{"signal": "empty", "rules": ["weekly"]}, made], autoStart=True, transcribeOnly=False,
+    run = transcribing_run(tmp_path, monkeypatch, [{"signal": "empty", "rules": ["weekly"]}, made], autoStart=True, transcribeOnly=False,
                            autoStartMinutes=0.01)
     run.rules_failed = set()
     run._note_choice = lambda busy: None
