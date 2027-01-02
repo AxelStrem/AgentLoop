@@ -7,7 +7,8 @@ and press Send. The game goes on at once, and the report is sent behind it. A lo
 item, as it does any quick-add request on the tracker's page.
 
 It is plain GDScript, for Godot 4.5 and later. It is kept in `godot/addons/agentloop_feedback` of
-this repository.
+this repository. Before Godot 4.7, a game that quits while a report is being prepared may print
+`resources still in use at exit`. That is harmless.
 
 ## Setting it up
 

@@ -59,8 +59,17 @@ def game(tmp_path):
     return SimpleNamespace(run=run, project=project, home=home)
 
 
-def _clean(run):
-    assert "SCRIPT ERROR" not in run.said and "ERROR:" not in run.said, run.said
+def _clean(run, cut_off=False):
+    """What the scenario found, once the engine has complained of nothing. `cut_off`: the game ends while a coroutine of
+    a contributor awaits another. Godot before 4.7 never frees such a pair, and says at exit that their scripts are
+    still in use. That does no harm, and the plugin could only prevent it by waking them in a game that is ending. It
+    can go once 4.7 is the oldest Godot supported."""
+    said = run.said
+    version = re.search(r"^Godot Engine v(\d+)\.(\d+)", said, re.M)
+    assert version, said
+    if cut_off and (int(version[1]), int(version[2])) < (4, 7):
+        said = re.sub(r"^ERROR: \d+ resources still in use at exit", "", said, flags=re.M)
+    assert "SCRIPT ERROR" not in said and "ERROR:" not in said, run.said
     return run.result
 
 
@@ -514,7 +523,7 @@ def test_a_key_is_corrected_where_the_failure_is_said(served, game, wrong_key):
 
 
 def test_a_part_that_fails_late_or_never_answers_can_be_left_out(served, game):
-    result = _clean(game.run("parts", *_server(served)))
+    result = _clean(game.run("parts", *_server(served)), cut_off=True)
     assert result["refused"] == "Not like this." and result["open"]
     assert result["late"].startswith("The part broke.") and "not ready in time" in result["never"]
     assert result["late_again"] == result["never_again"] == ""
@@ -524,7 +533,7 @@ def test_a_part_that_fails_late_or_never_answers_can_be_left_out(served, game):
 
 
 def test_a_game_that_ends_while_it_sends_leaves_no_recording(served, game):
-    assert _clean(game.run("ended", *_server(served))) == {"at_work": 1}
+    assert _clean(game.run("ended", *_server(served)), cut_off=True) == {"at_work": 1}
     assert [f for f in game.home.rglob("*") if f.suffix in (".wav", ".webm")] == []
 
 
