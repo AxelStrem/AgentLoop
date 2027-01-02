@@ -1,9 +1,10 @@
 extends Node
 ## The autoload. The hotkey takes the game's picture, pauses the game and opens the overlay; closing it puts the
-## game back as it was. It does nothing in an exported game.
+## game back as it was, and what was sent goes on its way behind the game. It does nothing in an exported game.
 
 signal opened
 signal closed
+## A report has arrived in the tracker.
 signal sent
 
 const Settings = preload("settings.gd")
@@ -16,6 +17,10 @@ const Snapshot = preload("snapshot.gd")
 const Facts = preload("facts.gd")
 const Overlay = preload("overlay.gd")
 const Sender = preload("sender.gd")
+const Outbox = preload("outbox.gd")
+const FailedPanel = preload("failed_panel.gd")
+const Hold = preload("hold.gd")
+const Background = preload("background.gd")
 
 var settings: Settings = Settings.new()
 var voice: Voice = Voice.new()
@@ -25,18 +30,18 @@ var errors: Errors = Errors.new()
 var snapshot: Snapshot = Snapshot.new(errors)
 ## Null while it is closed.
 var overlay: Overlay
+## Null unless a report has failed and waits for a decision.
+var failed_panel: FailedPanel
+var outbox: Outbox
 ## The sections of a report after the typed words, in this order.
 var contributors: Array[Contributor] = []
 
 var _facts: Facts
+## Of the report in the overlay.
 var _sender: Sender
 var _hotkey: Key = KEY_NONE
-var _was_paused: bool = false
-var _mouse_mode: Input.MouseMode = Input.MOUSE_MODE_VISIBLE
-## The game's own dialog that had the keyboard when the overlay opened, or null.
-var _focused: Window
-## Dialogs that are not exclusive while the overlay is open: see _set_exclusive_aside().
-var _set_aside: Array[Window] = []
+## While one of the two windows is open.
+var _hold: Hold
 
 
 func _init() -> void:
@@ -52,6 +57,11 @@ func _ready() -> void:
 		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	settings.read()
+	outbox = Outbox.new()
+	outbox.setup(settings)
+	outbox.sent.connect(sent.emit)
+	outbox.failed.connect(_on_failed)
+	add_child(outbox)
 	_facts = Facts.new()
 	# The snapshot runs code of the game's, whose errors are not those of the moment: so the errors are taken before.
 	contributors = [voice, pictures, picks, errors, snapshot, _facts]
@@ -62,13 +72,17 @@ func _ready() -> void:
 	# The root hears of every key before a dialog drawn inside it does. A dialog that is a window of the system's gets
 	# its keys by itself. _input() would hear of neither while a dialog has the focus.
 	_listen(get_tree().root)
-	for window: Node in _windows():
+	for window: Node in Hold.windows(get_tree()):
 		_listen(window)
 	get_tree().node_added.connect(_listen)
 
 
 func _exit_tree() -> void:
+	voice.finish()
+	Background.finish()
 	errors.finish()
+	if _sender != null:
+		_sender.free()
 	if _facts != null:
 		_facts.finish()
 
@@ -86,7 +100,8 @@ func _listen(node: Node) -> void:
 
 func _on_window_input(event: InputEvent, window: Window) -> void:
 	var key: InputEventKey = event as InputEventKey
-	if key != null and key.pressed and not key.echo and overlay == null and key.get_keycode_with_modifiers() == _hotkey:
+	if key != null and key.pressed and not key.echo and overlay == null and failed_panel == null \
+			and key.get_keycode_with_modifiers() == _hotkey:
 		# The key goes no further, or it would be typed into the overlay. set_input_as_handled() does not hold it
 		# here, as the window forgets that when it passes the key on.
 		if not window.is_input_disabled():
@@ -95,27 +110,14 @@ func _on_window_input(event: InputEvent, window: Window) -> void:
 		open()
 
 
-## Every window in the tree but the root, a parent before its children.
-func _windows() -> Array[Node]:
-	return get_tree().root.find_children("*", "Window", true, false)
-
-
 func open() -> void:
-	if overlay != null:
+	if overlay != null or failed_panel != null:
 		return
 	for contributor: Contributor in contributors:
 		contributor.capture(self)
+	# From now on, as it knows the report by its moment.
 	_sender = Sender.new()
-	add_child(_sender)
-	_was_paused = get_tree().paused
-	_mouse_mode = Input.mouse_mode
-	get_tree().paused = true
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	_focused = null
-	for window: Window in _windows():
-		if window.has_focus():
-			_focused = window
-	_set_exclusive_aside()
+	_hold = Hold.new(get_tree())
 	overlay = Overlay.new()
 	overlay.setup(self)
 	add_child(overlay)
@@ -125,60 +127,53 @@ func open() -> void:
 func close() -> void:
 	if overlay == null:
 		return
-	# Before the overlay goes: the engine would give the focus to the root, which closes the game's popups and leaves
-	# an exclusive dialog without the keyboard.
-	_focus_back()
-	# Hidden at once, as it holds the keyboard until it is gone.
-	overlay.hide()
-	# Only now that there is one window less, for the reason they were set aside.
-	for window: Variant in _set_aside:
-		if is_instance_valid(window):
-			window.exclusive = true
-	_set_aside.clear()
-	overlay.queue_free()
+	_hold.release(overlay)
+	_hold = null
 	overlay = null
-	_sender.queue_free()
-	_sender = null
-	get_tree().paused = _was_paused
-	Input.mouse_mode = _mouse_mode
+	if _sender != null:
+		_sender.free()
+		_sender = null
 	closed.emit()
+	# It waited, not to come up over the typing.
+	if outbox.failure != "":
+		_show_failed()
 
 
-## The engine crashes when the root gets another window while an exclusive dialog is inside a window that draws its
-## dialogs itself: it looks for that dialog among the root's. So such a dialog is not exclusive for the while.
-func _set_exclusive_aside() -> void:
-	for window: Window in _windows():
-		var parent: Window = window.get_parent().get_window()
-		if window.visible and window.exclusive and parent != get_tree().root and parent.gui_embed_subwindows:
-			window.exclusive = false
-			_set_aside.append(window)
-
-
-## To the dialog that had it, and to the windows it is in.
-func _focus_back() -> void:
-	if not is_instance_valid(_focused) or not _focused.is_inside_tree():
-		_focused = null
-		return
-	var window: Window = _focused
-	while window != get_tree().root:
-		if window.visible:
-			window.grab_focus()
-		window = window.get_parent().get_window()
-	_focused = null
-
-
-## Sends the open report. Returns what went wrong, or "": the overlay stays open either way.
+## Hands the open report over, to be sent while the game goes on. Returns what keeps it from that, or "": then the
+## overlay is to be closed.
 func send(words: String) -> String:
-	var sections: Array[Dictionary] = [{"text": words, "files": []}]
+	var wrong: String = Sender.problem(settings)
 	for contributor: Contributor in contributors:
-		var section: Dictionary = await contributor.collect()
-		if section.has("error"):
-			return section["error"]
-		sections.append(section)
-	var error: String = await _sender.send(settings, sections)
-	if error == "":
-		sent.emit()
-	return error
+		if wrong == "":
+			wrong = contributor.problem()
+	if wrong != "":
+		return wrong
+	var sender: Sender = _sender
+	_sender = null
+	outbox.add(words, sender, contributors)
+	return ""
+
+
+func close_failed() -> void:
+	if failed_panel == null:
+		return
+	_hold.release(failed_panel)
+	_hold = null
+	failed_panel = null
+
+
+func _on_failed() -> void:
+	if overlay != null:
+		overlay.say_waiting()
+	else:
+		_show_failed()
+
+
+func _show_failed() -> void:
+	_hold = Hold.new(get_tree())
+	failed_panel = FailedPanel.new()
+	failed_panel.setup(self, outbox, settings)
+	add_child(failed_panel)
 
 
 ## The last frame drawn, as it is on the screen, or null where nothing is drawn.

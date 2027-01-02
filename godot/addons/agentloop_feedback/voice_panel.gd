@@ -62,7 +62,7 @@ func _process(delta: float) -> void:
 	_show()
 
 
-## Closed or sent: nothing of the recording stays.
+## Closed: nothing of the recording stays, but for one that was sent, which is no longer the contributor's.
 func _exit_tree() -> void:
 	# The overlay may have been opened again before this one was freed.
 	if _voice.panel == self:
@@ -111,13 +111,11 @@ func _on_discard() -> void:
 
 func _show() -> void:
 	var recorded: bool = _voice.sound != null
-	var busy: bool = _overlay.is_sending()
 	record_button.text = "Stop" if recorder.recording else "Record again" if recorded else "Record voice"
-	record_button.disabled = busy or not Recorder.allowed()
+	record_button.disabled = not Recorder.allowed()
 	listen_button.text = "Stop listening" if _player.playing else "Listen"
 	listen_button.visible = recorded
 	discard_button.visible = recorded
-	discard_button.disabled = busy
 	meter.visible = recorder.recording
 	time.visible = recorder.recording or recorded
 	var seconds: int = int(recorder.seconds() if recorder.recording else _voice.sound.get_length() if recorded else 0.0)

@@ -10,7 +10,6 @@ signal picked(at: Vector2)
 
 var tool: Tool = Tool.PEN
 ## Off while a report is being sent.
-var enabled: bool = true
 ## Outlines of nodes in the picture's pixels, two points a line. They are shown here alone, and not in the report's picture.
 var chosen: PackedVector2Array = []:
 	set(lines):
@@ -42,7 +41,7 @@ func picture_size() -> Vector2:
 
 
 func undo() -> void:
-	if not _strokes.is_empty() and enabled:
+	if not _strokes.is_empty():
 		_drawing = false
 		_take_back()
 		queue_redraw()
@@ -65,7 +64,7 @@ func _on_picture(at: Vector2) -> Vector2:
 
 
 func _gui_input(event: InputEvent) -> void:
-	if _texture == null or not enabled:
+	if _texture == null:
 		return
 	var button: InputEventMouseButton = event as InputEventMouseButton
 	if button != null and button.button_index == MOUSE_BUTTON_LEFT:

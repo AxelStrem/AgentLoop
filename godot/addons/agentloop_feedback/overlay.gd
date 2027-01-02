@@ -1,27 +1,23 @@
-extends Window
-## What the hotkey opens. It is a window and not a layer of the game's own interface, because a window takes the
-## keyboard for itself: typing here does not reach the game's _input().
+extends "plugin_window.gd"
+## What the hotkey opens.
 
 const Feedback = preload("feedback.gd")
 const Settings = preload("settings.gd")
 const Contributor = preload("contributor.gd")
 const Canvas = preload("canvas.gd")
+const SettingsFields = preload("settings_fields.gd")
 
 var words: TextEdit = TextEdit.new()
 var canvas: Canvas = Canvas.new()
 var send_button: Button = Button.new()
 var cancel_button: Button = Button.new()
 var status: Label = Label.new()
-var server_field: LineEdit = LineEdit.new()
-var key_file_field: LineEdit = LineEdit.new()
-var ffmpeg_field: LineEdit = LineEdit.new()
-var settings_box: VBoxContainer = VBoxContainer.new()
+var settings_box: SettingsFields = SettingsFields.new()
 var tools: Dictionary[String, Button] = {}
 ## What the report attaches, by contributor.gd's keys.
 var boxes: Dictionary[String, CheckBox] = {}
 
 var _feedback: Node
-var _sending: bool = false
 ## Escape was pressed once with something to lose.
 var _asked: bool = false
 
@@ -29,41 +25,21 @@ var _asked: bool = false
 func setup(feedback: Node) -> void:
 	_feedback = feedback
 	title = "Feedback"
-	# The engine's own look, whatever theme the game sets.
-	theme = ThemeDB.get_default_theme()
-	process_mode = Node.PROCESS_MODE_ALWAYS
-	# Until _ready(): what kind of window it is can be set only while it is hidden.
-	hide()
-	var root: Window = feedback.get_tree().root
-	# A game drawn at a low resolution and scaled up has too few pixels for text.
-	if root.content_scale_mode == Window.CONTENT_SCALE_MODE_VIEWPORT and "force_native" in self \
-			and DisplayServer.has_feature(DisplayServer.FEATURE_SUBWINDOWS):
-		set("force_native", true)
+	prepare(feedback.get_tree().root)
 	_build()
 
 
 func _ready() -> void:
 	close_requested.connect(cancel)
 	window_input.connect(_on_input)
-	show()
-	if is_embedded():
-		borderless = true
-		_cover()
-		get_tree().root.size_changed.connect(_cover)
-	else:
-		size = Vector2i(DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen()).size * 0.8)
-		move_to_center()
-	grab_focus()
+	appear(Vector2i(DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen()).size * 0.8))
 	if _feedback.settings.complete():
 		words.grab_focus()
 	else:
 		settings_box.show()
-		server_field.grab_focus()
-
-
-func _cover() -> void:
-	position = Vector2i.ZERO
-	size = Vector2i(get_tree().root.get_visible_rect().size)
+		settings_box.server_field.grab_focus()
+	if _feedback.outbox.failure != "":
+		say_waiting()
 
 
 func _on_input(event: InputEvent) -> void:
@@ -80,8 +56,6 @@ func _on_input(event: InputEvent) -> void:
 
 ## Closes, asking for a second press when that would throw something away.
 func cancel() -> void:
-	if _sending:
-		return
 	if not _asked and (words.text.strip_edges() != "" or _has_work()):
 		_asked = true
 		say("Press Cancel or Escape again to throw this report away.")
@@ -89,9 +63,8 @@ func cancel() -> void:
 	_feedback.close()
 
 
+## Hands the report over and closes at once, unless something is missing that can be known now.
 func submit() -> void:
-	if _sending:
-		return
 	_asked = false
 	if words.text.strip_edges() == "" and not _said():
 		say("Say what it is about first.")
@@ -101,12 +74,9 @@ func submit() -> void:
 		settings_box.show()
 		if not _keep_settings():
 			return
-	_set_sending(true)
-	say("Sending...", false)
-	var error: String = await _feedback.send(words.text)
-	_set_sending(false)
+	var error: String = _feedback.send(words.text)
 	if error != "":
-		say(error + " Nothing is lost: you can send it again.")
+		say(error)
 		return
 	_feedback.close()
 
@@ -116,13 +86,16 @@ func say(message: String, wrong: bool = true) -> void:
 	status.modulate = Color("ffb86b") if wrong else Color.WHITE
 
 
+## An earlier report was not sent, which is settled once this one is out of the way.
+func say_waiting() -> void:
+	# What it replaces may be the question whether to throw this one away.
+	_asked = false
+	say("An earlier report was not sent. %s It is tried again when you send this one; Cancel shows it." % _feedback.outbox.failure)
+
+
 ## The report is not what it was when Escape asked: it asks anew.
 func changed() -> void:
 	_asked = false
-
-
-func is_sending() -> bool:
-	return _sending
 
 
 func _said() -> bool:
@@ -134,22 +107,12 @@ func _has_work() -> bool:
 
 
 func _keep_settings() -> bool:
-	var error: String = _feedback.settings.keep(server_field.text, key_file_field.text, ffmpeg_field.text)
+	var error: String = settings_box.keep()
 	if error != "":
 		say(error)
 		return false
 	settings_box.hide()
 	return true
-
-
-func _set_sending(on: bool) -> void:
-	_sending = on
-	send_button.disabled = on
-	cancel_button.disabled = on
-	words.editable = not on
-	canvas.enabled = not on
-	for key: String in boxes:
-		boxes[key].disabled = on
 
 
 func _build() -> void:
@@ -271,20 +234,7 @@ func _toolbar() -> HBoxContainer:
 
 func _build_settings() -> void:
 	settings_box.hide()
-	server_field.text = _feedback.settings.server
-	server_field.placeholder_text = "https://..."
-	key_file_field.text = _feedback.settings.key_file
-	key_file_field.placeholder_text = "the full path of a file"
-	ffmpeg_field.text = _feedback.settings.ffmpeg
-	ffmpeg_field.placeholder_text = "found by itself in the usual places"
-	for field: Array in [
-		["The Overseer server's address", server_field], ["The file that holds your key", key_file_field],
-		["The ffmpeg program, for voice messages", ffmpeg_field],
-	]:
-		var label: Label = Label.new()
-		label.text = field[0]
-		settings_box.add_child(label)
-		settings_box.add_child(field[1])
+	settings_box.setup(_feedback.settings)
 	var keep: Button = Button.new()
 	keep.text = "Keep these"
 	keep.pressed.connect(func() -> void:

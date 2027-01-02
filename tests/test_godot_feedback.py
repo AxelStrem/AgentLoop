@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 import wave
@@ -405,13 +406,15 @@ def test_a_project_without_the_microphone_says_how_to_turn_it_on(served, game):
 
 @pytest.fixture
 def losing(served):
-    """A way to the server that passes everything on, but drops its answer to the first append.
-    `asked` holds the route of each request."""
+    """A way to the server that passes everything on, but drops its answer to the first append
+    while `loses` is set. `asked` holds the route of each request, and `delay` is how many seconds it waits before each."""
     asked = []
+    slow = SimpleNamespace(asked=asked, delay=0, loses=True)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def pass_on(self):
             asked.append(self.path.partition("?")[0])
+            time.sleep(slow.delay)
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or None
             request = urllib.request.Request(served.env["OVERSEER_URL"] + self.path, data=body, method=self.command, headers={
                 k: v for k, v in self.headers.items() if k.lower() in ("authorization", "content-type")})
@@ -420,7 +423,7 @@ def losing(served):
                     code, raw = answer.status, answer.read()
             except urllib.error.HTTPError as error:
                 code, raw = error.code, error.read()
-            if asked[-1] == "/v1/append" and asked.count("/v1/append") == 1:
+            if slow.loses and self.path.startswith("/v1/append") and asked.count("/v1/append") == 1:
                 self.close_connection = True
                 return
             self.send_response(code)
@@ -435,26 +438,96 @@ def losing(served):
 
     proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
-    yield SimpleNamespace(url=f"http://127.0.0.1:{proxy.server_port}", asked=asked)
+    slow.url = f"http://127.0.0.1:{proxy.server_port}"
+    yield slow
     proxy.shutdown()
     proxy.server_close()
 
 
 def test_trying_again_sends_nothing_twice(served, game, losing):
     result = _clean(game.run("retry", losing.url, _server(served)[1]))
-    assert "could not be reached" in result["first"] and "send it again" in result["first"]
-    assert result["words"] == "Once only"
+    assert "could not be reached" in result["first"] and result["shown"] == result["first"]
+    assert result["words"] == "Once only" and result["paused"]
     assert result["second"] == "" and not result["open"]
     assert losing.asked.count("/api/save_overseer_image") == 1 and losing.asked.count("/v1/append") == 1
     [request] = _filed(served)
     assert request["text"].startswith("Once only")
 
 
+def test_reports_go_in_order_behind_the_game(served, game, losing):
+    losing.delay = 0.3
+    result = _clean(game.run("queue", losing.url, _server(served)[1]))
+    # In the very frame of Send, though the server has answered nothing yet.
+    assert result["one"] == {"open": False, "paused": False, "waiting": 1, "status": ""}
+    assert result["two"] == {"open": False, "paused": False, "waiting": 2, "status": ""}
+    # The first is not overtaken. It waits for a decision, and then for the next Send.
+    assert "could not be reached" in result["failure"] and result["heading"].endswith(": One")
+    assert result["held"] == [0, 1, True] and result["stays"] and result["later"] == [True, False, 2]
+    assert result["three"].pop("status").startswith("An earlier report was not sent.")
+    assert result["three"] == {"open": False, "paused": False, "waiting": 3}
+    assert result["end"] == "" and result["arrived"] == 3 and result["files"] == []
+
+    texts = [r["text"] for r in _filed(served)]
+    assert [t.split("\n")[0] for t in texts] == ["One", "Two", "Three"]
+    # Each has its own pictures and its own sound, none of them sent twice.
+    marked, sounds = [], []
+    for text in texts:
+        [picture, _clean_one] = re.findall(r"\]\((images/proj/[^)]+)\)", text)
+        [sound] = re.findall(r"!\[transcribe\]\((sounds/proj/[^)]+)\)", text)
+        marked.append((served.root / "agent" / picture).read_bytes())
+        sounds.append((served.root / "agent" / sound).stat().st_size)
+    assert len(set(marked)) == 3
+    assert sounds[0] < sounds[2] < sounds[1]
+    assert losing.asked.count("/api/save_overseer_audio") == 3 and losing.asked.count("/v1/append") == 3
+
+
+@pytest.fixture
+def wrong_key(tmp_path):
+    wrong = tmp_path / "wrong.key"
+    wrong.write_text("osk_not_a_key_of_theirs", encoding="utf-8")
+    return str(wrong)
+
+
+def test_a_failure_does_not_come_up_over_the_next_report(served, game, losing, wrong_key):
+    losing.delay, losing.loses = 0.5, False
+    result = _clean(game.run("interrupted", losing.url, _server(served)[1], wrong_key))
+    assert "does not accept the key" in result["failure"] and result["failure"] in result["status"]
+    assert result["untouched"] and result["asked_anew"] and result["shown_after"]
+    assert result["failure"] in result["told"] and result["again"] == result["failure"]
+    # Thrown away at the second press, it lets the next one go.
+    assert result["asks"] and result["end"] == "" and result["closed"]
+    assert [r["text"].split("\n")[0] for r in _filed(served)] == ["Right"]
+
+
+def test_a_key_is_corrected_where_the_failure_is_said(served, game, wrong_key):
+    result = _clean(game.run("corrected", *_server(served), wrong_key))
+    assert "does not accept the key" in result["first"] and "not the key itself" in result["pasted"]
+    assert result["second"] == ""
+    [request] = _filed(served)
+    assert request["text"].startswith("With the right key")
+
+
+def test_a_part_that_fails_late_or_never_answers_can_be_left_out(served, game):
+    result = _clean(game.run("parts", *_server(served)))
+    assert result["refused"] == "Not like this." and result["open"]
+    assert result["late"].startswith("The part broke.") and "not ready in time" in result["never"]
+    assert result["late_again"] == result["never_again"] == ""
+    late, never = (r["text"] for r in _filed(served))
+    assert late.startswith("Without the part") and "\n\nThe part broke.\n\nSent from inside" in late
+    assert never.startswith("Never whole") and "not ready in time.\n\nSent from inside" in never
+
+
+def test_a_game_that_ends_while_it_sends_leaves_no_recording(served, game):
+    assert _clean(game.run("ended", *_server(served))) == {"at_work": 1}
+    assert [f for f in game.home.rglob("*") if f.suffix in (".wav", ".webm")] == []
+
+
 def test_a_wrong_key_is_said_and_the_report_stays(served, game, tmp_path):
     wrong = tmp_path / "wrong.key"
     wrong.write_text("osk_not_a_key_of_theirs", encoding="utf-8")
     run = game.run("report", _server(served)[0], str(wrong))
-    assert run.result["open"] and "does not accept the key" in run.result["said"]
+    assert run.result["failed"] and run.result["paused_after"] and not run.result["open"]
+    assert "does not accept the key" in run.result["said"]
     assert "osk_not_a_key_of_theirs" not in run.said and _filed(served) == []
 
 

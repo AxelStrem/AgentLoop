@@ -30,10 +30,18 @@ func has_work() -> bool:
 	return has_words()
 
 
-## Its section, when the report is sent - and again if that failed and is tried again. It may await.
+## What keeps the report from being sent as it is, as a sentence, or "". It is asked as Send is pressed, before anything
+## is collected, and the overlay stays open and says it. It cannot await.
+func problem() -> String:
+	return ""
+
+
+## Its section, once a report, as it is sent. It may await, and the game goes on meanwhile: so it must take all it needs
+## into local variables before its first await, as capture() may come for the next report after that. What takes long
+## belongs in a thread, as in background.gd.
 ## `text` is markdown, where {{name}} stands for the path that the tracker keeps the file of that name at. Each of
 ## `files` is {"name", "data": PackedByteArray} for a plain file beside the tracker, and has "mime" too for a picture
 ## (image/...) or a sound (audio/...), which a comment can show.
-## {"error": a sentence} instead holds the report back, and the overlay says why.
+## {"error": a sentence} instead holds the report back: a window says why, and offers to send it without this part.
 func collect() -> Dictionary:
 	return {"text": "", "files": []}

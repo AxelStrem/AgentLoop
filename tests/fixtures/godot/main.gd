@@ -73,9 +73,18 @@ func open() -> void:
 
 func submitted() -> String:
 	feedback.overlay.submit()
-	while feedback.overlay != null and feedback.overlay._sending:
+	return feedback.overlay.status.text if feedback.overlay != null else await settled()
+
+
+## Waits until all is sent, or the queue has stopped: then why it did.
+func settled() -> String:
+	while feedback.outbox._running:
 		await get_tree().process_frame
-	return feedback.overlay.status.text if feedback.overlay != null else ""
+	return feedback.outbox.failure
+
+
+func encoding() -> bool:
+	return feedback.voice.recording != null and feedback.voice.recording.encoder != null
 
 
 ## Everything, over the overlay's own controls. The settings are asked for, as there are none yet.
@@ -95,12 +104,13 @@ func report(args: PackedStringArray) -> Dictionary:
 		found["lines"] = feedback.pictures.lines.size()
 		overlay.canvas.undo()
 		found["after_undo"] = feedback.pictures.lines.size()
-	overlay.server_field.text = args[0]
-	overlay.key_file_field.text = "osk_pasted_by_mistake"
+	overlay.settings_box.server_field.text = args[0]
+	overlay.settings_box.key_file_field.text = "osk_pasted_by_mistake"
 	found["pasted"] = await submitted()
-	overlay.key_file_field.text = args[1]
+	overlay.settings_box.key_file_field.text = args[1]
 	found["said"] = await submitted()
 	found["open"] = feedback.overlay != null
+	found["failed"] = feedback.failed_panel != null
 	found["paused_after"] = get_tree().paused
 	found["keys_seen"] = keys_seen
 	return found
@@ -112,8 +122,127 @@ func retry(args: PackedStringArray) -> Dictionary:
 	await open()
 	feedback.overlay.words.text = "Once only"
 	var first: String = await submitted()
-	var words: String = feedback.overlay.words.text
-	return {"first": first, "words": words, "second": await submitted(), "open": feedback.overlay != null}
+	var panel: Window = feedback.failed_panel
+	var found: Dictionary = {"first": first, "words": panel.words.text, "shown": panel.reason.text, "paused": get_tree().paused}
+	panel.again_button.pressed.emit()
+	found["second"] = await settled()
+	found["open"] = feedback.failed_panel != null or get_tree().paused
+	return found
+
+
+## Writes, draws and speaks for so long, and presses Send while it still records. Returns what is so in the same frame.
+func send_at_once(words: String, line_to: Vector2, spoken: float) -> Dictionary:
+	await open()
+	var overlay: Window = feedback.overlay
+	var status: String = overlay.status.text
+	overlay.words.text = words
+	await drag(Vector2(0.2, 0.2), line_to)
+	feedback.voice.panel.recorder.source = tone()
+	feedback.voice.panel.record_button.pressed.emit()
+	await seconds(spoken)
+	overlay.send_button.pressed.emit()
+	return {"open": feedback.overlay != null, "paused": get_tree().paused, "waiting": feedback.outbox.reports.size(), "status": status}
+
+
+## Three reports through a slow server that loses the answer to the first append: the second is sent while the first is
+## on its way, and the third once that has failed and was left for later.
+func queue(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	var arrived: Array = [0]
+	feedback.sent.connect(func() -> void: arrived[0] += 1)
+	var found: Dictionary = {"one": await send_at_once("One", Vector2(0.4, 0.5), 0.5)}
+	found["two"] = await send_at_once("Two", Vector2(0.8, 0.3), 1.5)
+	found["failure"] = await settled()
+	var panel: Window = feedback.failed_panel
+	found["heading"] = panel.heading.text
+	found["held"] = [arrived[0], feedback.outbox.behind(), get_tree().paused]
+	# The hotkey opens nothing over it, and the keys that the player presses for the game press no button.
+	await press(KEY_F9)
+	await press(KEY_SPACE)
+	await press(KEY_ENTER)
+	found["stays"] = feedback.failed_panel == panel and feedback.overlay == null and keys_seen == 0
+	await press(KEY_ESCAPE)
+	found["later"] = [feedback.failed_panel == null, get_tree().paused, feedback.outbox.reports.size()]
+	found["three"] = await send_at_once("Three", Vector2(0.5, 0.9), 1.0)
+	found["end"] = await settled()
+	found["arrived"] = arrived[0]
+	found["files"] = left_files()
+	return found
+
+
+## A report fails while the next is being written. Both then wait, and the first is thrown away.
+func interrupted(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[2])
+	await open()
+	feedback.overlay.words.text = "Wrong"
+	feedback.overlay.submit()
+	await open()
+	feedback.overlay.words.text = "Being written"
+	await press(KEY_ESCAPE)
+	var found: Dictionary = {"failure": await settled()}
+	found["untouched"] = feedback.failed_panel == null and feedback.overlay.words.text == "Being written"
+	found["status"] = feedback.overlay.status.text
+	await press(KEY_ESCAPE)
+	found["asked_anew"] = feedback.overlay != null
+	await press(KEY_ESCAPE)
+	found["shown_after"] = feedback.overlay == null and feedback.failed_panel != null and get_tree().paused
+	feedback.failed_panel.later_button.pressed.emit()
+	await open()
+	found["told"] = feedback.overlay.status.text
+	feedback.overlay.words.text = "Right"
+	found["again"] = await submitted()
+	feedback.settings.keep(args[0], args[1])
+	feedback.failed_panel.throw_button.pressed.emit()
+	found["asks"] = feedback.failed_panel != null
+	feedback.failed_panel.throw_button.pressed.emit()
+	found["end"] = await settled()
+	found["closed"] = feedback.failed_panel == null and not get_tree().paused
+	return found
+
+
+## A key that is corrected where the failure is said.
+func corrected(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[2])
+	await open()
+	feedback.overlay.words.text = "With the right key"
+	var found: Dictionary = {"first": await submitted()}
+	feedback.failed_panel.fields.key_file_field.text = "osk_pasted_by_mistake"
+	feedback.failed_panel.again_button.pressed.emit()
+	found["pasted"] = feedback.failed_panel.reason.text
+	feedback.failed_panel.fields.key_file_field.text = args[1]
+	feedback.failed_panel.again_button.pressed.emit()
+	found["second"] = await settled()
+	return found
+
+
+## Parts of the game's own that refuse at once, fail late, and never answer.
+func parts(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	feedback.outbox.patience_msec = 1000
+	var part: RefCounted = load("res://late_part.gd").new()
+	feedback.add_contributor(part)
+	await open()
+	feedback.overlay.words.text = "Without the part"
+	var found: Dictionary = {"refused": await submitted(), "open": feedback.overlay != null}
+	part.refusal = ""
+	found["late"] = await submitted()
+	feedback.failed_panel.again_button.pressed.emit()
+	found["late_again"] = await settled()
+	part.silent = true
+	await open()
+	feedback.overlay.words.text = "Never whole"
+	found["never"] = await submitted()
+	feedback.failed_panel.again_button.pressed.emit()
+	found["never_again"] = await settled()
+	return found
+
+
+## The game ends right after Send, while the recording is being made smaller.
+func ended(args: PackedStringArray) -> Dictionary:
+	feedback.settings.keep(args[0], args[1])
+	await send_at_once("Gone", Vector2(0.4, 0.5), 1.0)
+	await get_tree().process_frame
+	return {"at_work": feedback.voice._handed_over.size()}
 
 
 ## A part of a report as the plugin's other parts will be.
@@ -171,7 +300,7 @@ func voice(args: PackedStringArray) -> Dictionary:
 	await press(KEY_ESCAPE)
 	found["asked"] = feedback.overlay != null
 	panel.record_button.pressed.emit()
-	while feedback.voice._encoder != null:
+	while encoding():
 		await get_tree().process_frame
 	await get_tree().process_frame
 	found["length"] = feedback.voice.sound.get_length()
@@ -201,10 +330,10 @@ func voice_at_once(args: PackedStringArray) -> Dictionary:
 	await seconds(0.5)
 	feedback.voice.panel.record_button.pressed.emit()
 	await get_tree().process_frame
-	found["encoding"] = feedback.voice._encoder != null
+	found["encoding"] = encoding()
 	feedback.close()
 	await seconds(0.5)
-	found["left"] = feedback.voice.sound != null or feedback.voice._encoder != null
+	found["left"] = feedback.voice.sound != null or encoding()
 	found["files"] = left_files()
 	found["bus"] = AudioServer.get_bus_index("AgentLoopFeedbackVoice")
 	return found
@@ -278,7 +407,17 @@ func look(args: PackedStringArray) -> Dictionary:
 	}
 	if not feedback.overlay.is_embedded():
 		feedback.overlay.get_texture().get_image().save_png(args[0])
-	feedback.close()
+	# What a failure looks like, as nothing answers there.
+	feedback.settings.server = "http://127.0.0.1:9"
+	feedback.settings.key_file = ProjectSettings.globalize_path("res://look.key")
+	FileAccess.open(feedback.settings.key_file, FileAccess.WRITE).store_string("not_a_key")
+	feedback.overlay.submit()
+	await settled()
+	for i: int in 3:
+		await RenderingServer.frame_post_draw
+	var drawn: Window = feedback.failed_panel if not feedback.failed_panel.is_embedded() else get_tree().root
+	drawn.get_texture().get_image().save_png(args[0].get_basename() + "-failed.png")
+	feedback.close_failed()
 	found["mouse_back"] = Input.mouse_mode == Input.MOUSE_MODE_HIDDEN
 	return found
 
@@ -513,7 +652,7 @@ func dialogs(_args: PackedStringArray) -> Dictionary:
 		found[kind] = one
 		if feedback.overlay == null:
 			return found
-		one["stray"] = feedback.overlay.server_field.text + feedback.overlay.words.text
+		one["stray"] = feedback.overlay.settings_box.server_field.text + feedback.overlay.words.text
 		feedback.overlay.words.grab_focus()
 		await press(KEY_X)
 		one["typed"] = feedback.overlay.words.text
@@ -577,8 +716,8 @@ func attach(args: PackedStringArray) -> Dictionary:
 		overlay.boxes[arg.get_slice("=", 0)].button_pressed = arg.get_slice("=", 1) == "on"
 	await drag(Vector2(0.2, 0.2), Vector2(0.4, 0.5))
 	overlay.words.text = "Only this"
-	overlay.server_field.text = args[0]
-	overlay.key_file_field.text = args[1]
+	overlay.settings_box.server_field.text = args[0]
+	overlay.settings_box.key_file_field.text = args[1]
 	found["said"] = await submitted()
 	return found
 
@@ -601,8 +740,9 @@ func crowd(_args: PackedStringArray) -> Dictionary:
 	feedback.snapshot.capture(feedback)
 	var all: Dictionary = JSON.parse_string(feedback.snapshot.tree)
 	return {
-		"all": get_tree().get_node_count() - 1, "written": all["nodes"].size(), "said": all["nodes_written"],
+		# Without the plugin's own two, itself and its outbox.
+		"all": get_tree().get_node_count() - 2, "written": all["nodes"].size(), "said": all["nodes_written"],
 		"cut": all["nodes_cut"], "length": feedback.snapshot.tree.length(),
 		"last": all["nodes"].any(func(node: Dictionary) -> bool: return node["path"] == "/root/Last"),
-		"text": feedback.snapshot.collect()["text"],
+		"text": (await feedback.snapshot.collect())["text"],
 	}

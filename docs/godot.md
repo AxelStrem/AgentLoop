@@ -3,7 +3,8 @@
 A Godot plugin that files a report into a project's tracker while you play. Press **F9**: the game
 pauses and an overlay opens with a picture of what was on the screen. Say what is wrong, typed or
 as a voice message, draw on the picture with the pen, the arrow or the circle, point at nodes in it,
-and press Send. A loop then files the report as an item, as it does any quick-add request on the tracker's page.
+and press Send. The game goes on at once, and the report is sent behind it. A loop then files it as an
+item, as it does any quick-add request on the tracker's page.
 
 It is plain GDScript, for Godot 4.5 and later. It is kept in `godot/addons/agentloop_feedback` of
 this repository.
@@ -129,8 +130,29 @@ change your mind in the overlay: unticking the scene tree does not make the over
 The commit is read with `git` as the game starts. A script that starts the game can give it instead,
 in the environment variable `GAME_REVISION`: `<commit>`, or `<commit> + local changes`.
 
-The request goes last, after its files. If something fails, the overlay stays open and says what,
-and sending again sends only what is missing.
+The request goes last, after its files, so that no loop picks up half a report.
+
+## Sending behind the game
+
+Send closes the overlay and resumes the game in the same moment. You can play on, and send more reports
+while one is still on its way: they go into the tracker one after another, in the order you sent them.
+Nothing is shown when all goes well.
+
+What can be known at once is said before the overlay closes: that there are no words, no key, no tracker,
+or that the microphone gave no sound.
+
+**When a report cannot be sent,** a window pauses the game and says which one and why, with its words and
+the settings to correct. Those behind it wait, to keep the order.
+
+- **Try again** sends only what is missing, and never files a report twice. It is not tried again by itself.
+- **Later,** or Escape, goes back to the game. The report is tried again when you send the next one. To see
+  the window before that, press the hotkey and Cancel.
+- **Throw away** gives the report up, at a second press, and goes on with the next.
+
+If you are writing another report just then, the overlay says it in a line instead, and the window comes up
+if you cancel.
+
+**Do not stop the game right after Send:** a report still on its way, or left for later, is lost with it.
 
 ## Good to know
 
@@ -151,6 +173,10 @@ whose comments say what each function is for, and give it to the autoload:
 ```gdscript
 AgentLoopFeedback.add_contributor(preload("res://my_part.gd").new())
 ```
+
+The game goes on while `collect()` waits for something, and the hotkey may be pressed for the next report. So it
+must take what it needs into local variables before its first `await`. What can be found wrong at once is
+better said by `problem()`, which keeps the overlay open.
 
 To let it be unticked under Attach, return a key and a label from its `choices()`, and leave it out of
 `collect()` when the autoload's `settings.attaches(key)` is false.

@@ -4,6 +4,7 @@ extends "contributor.gd"
 
 const ErrorLog = preload("error_log.gd")
 const Settings = preload("settings.gd")
+const Background = preload("background.gd")
 ## In the text.
 const SHOWN: int = 5
 
@@ -58,9 +59,7 @@ func collect() -> Dictionary:
 	if entries.size() > errors.size():
 		more.append(_count(entries.size() - errors.size(), "warning"))
 	text += "\nThe log%s: `tracker.py fetch {{log.txt.gz}}`" % (", with " + " and ".join(more) if not more.is_empty() else "")
-	return {"text": text, "files": [
-		{"name": "log.txt.gz", "data": _written().to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)},
-	]}
+	return {"text": text, "files": [{"name": "log.txt.gz", "data": await Background.run(_zipped.bind(_taken, _at))}]}
 
 
 static func _count(count: int, what: String) -> String:
@@ -73,12 +72,16 @@ static func brief(text: String, most: int) -> String:
 	return line if line.length() <= most else line.left(most) + "..."
 
 
-func _written() -> String:
+static func _zipped(taken: Dictionary, at: int) -> PackedByteArray:
+	return _written(taken, at).to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)
+
+
+static func _written(taken: Dictionary, at: int) -> String:
 	var parts: Array[String] = [
-		"Times are seconds since the game started. The report was opened at %.3f." % (_at / 1000.0),
+		"Times are seconds since the game started. The report was opened at %.3f." % (at / 1000.0),
 		"", "== Errors and warnings, each distinct one once, the latest last ==", "",
 	]
-	for each: Dictionary in _taken["errors"]:
+	for each: Dictionary in taken["errors"]:
 		var when: String = "%.3f" % (each["last"] / 1000.0)
 		if each["count"] > 1:
 			when = "%.3f to %s, %d times" % [each["first"] / 1000.0, when, each["count"]]
@@ -87,6 +90,6 @@ func _written() -> String:
 		if each["trace"] != "":
 			parts.append(each["trace"])
 	parts.append_array(["", "== Printed, the latest last ==", ""])
-	for each: Dictionary in _taken["printed"]:
+	for each: Dictionary in taken["printed"]:
 		parts.append("[%.3f] %s%s" % [each["last"] / 1000.0, "(error output) " if each["error"] else "", each["message"]])
 	return "\n".join(parts) + "\n"

@@ -6,6 +6,7 @@ const Settings = preload("settings.gd")
 const Plain = preload("plain.gd")
 const Picks = preload("picks.gd")
 const Errors = preload("errors.gd")
+const Background = preload("background.gd")
 ## Characters of JSON, some 250 a node. A file of a few megabytes still zips to some hundred kilobytes.
 const LONGEST_TREE: int = 4_000_000
 ## Of one variable, and of a list in it: a table of hundreds of entries would take the place of many nodes, and its time.
@@ -52,9 +53,16 @@ func choices() -> Dictionary[String, String]:
 func collect() -> Dictionary:
 	var texts: Array[String] = []
 	var files: Array[Dictionary] = []
+	# All of this before the first await, as the next report may be captured after it.
 	var with_state: bool = _settings.attaches("state")
-	if with_state and state != "":
-		var zipped: PackedByteArray = state.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)
+	var with_tree: bool = _settings.attaches("tree") and tree != ""
+	var given: String = state
+	var wrong: String = trouble
+	var dump: String = tree
+	var nodes: int = written
+	var cut: int = left_out
+	if with_state and given != "":
+		var zipped: PackedByteArray = await Background.run(_zipped.bind(given))
 		if zipped.size() > LARGEST_FILE:
 			texts.append("The game's own state is too large to send: %s zipped." % String.humanize_size(zipped.size()))
 		else:
@@ -63,13 +71,17 @@ func collect() -> Dictionary:
 			var command: String = Settings.of_project(Settings.RESTORE)
 			if command != "":
 				texts.append("This opens it again, with the fetched file for the state:\n\n```\n%s\n```" % command)
-	if with_state and trouble != "":
-		texts.append(trouble)
-	if _settings.attaches("tree") and tree != "":
-		files.append({"name": "tree.json.gz", "data": tree.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)})
+	if with_state and wrong != "":
+		texts.append(wrong)
+	if with_tree:
+		files.append({"name": "tree.json.gz", "data": await Background.run(_zipped.bind(dump))})
 		texts.append("The scene tree at that moment, %d nodes with their variables, one a line%s: `tracker.py fetch {{tree.json.gz}}`" % [
-			written, " (%d more were cut)" % left_out if left_out > 0 else ""])
+			nodes, " (%d more were cut)" % cut if cut > 0 else ""])
 	return {"text": "\n\n".join(texts), "files": files}
+
+
+static func _zipped(text: String) -> PackedByteArray:
+	return text.to_utf8_buffer().compress(FileAccess.COMPRESSION_GZIP)
 
 
 func _take_state(scene: Node) -> void:

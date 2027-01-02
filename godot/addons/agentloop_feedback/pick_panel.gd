@@ -34,8 +34,6 @@ func setup(picks: RefCounted, overlay: Window) -> void:
 
 
 func _process(_delta: float) -> void:
-	for box: CheckBox in list.get_children():
-		box.disabled = _overlay.is_sending()
 	# With no node listed yet, it says what the tool is for once it is taken up.
 	if list.get_child_count() == 0 and hint.text == "":
 		hint.text = "Click on something in the picture, to say which node you mean."

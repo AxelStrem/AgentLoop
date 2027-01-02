@@ -30,20 +30,23 @@ func capture(feedback: Node) -> void:
 
 
 func collect() -> Dictionary:
+	# The next report may be captured while this one waits for git.
+	var scene: String = _scene
+	var window: String = _window
 	while _git != null and _git.is_alive():
 		await (Engine.get_main_loop() as SceneTree).process_frame
 	finish()
 	var version: Dictionary = Engine.get_version_info()
 	var facts: Array[String] = [
 		"Sent from inside the game:", "",
-		"- scene: " + ("`%s`" % _scene if _scene != "" else "none from a file"),
+		"- scene: " + ("`%s`" % scene if scene != "" else "none from a file"),
 		"- commit: " + (_commit if _commit != "" else "unknown"),
 		"- engine: Godot %s `%s`" % [version["string"], str(version["hash"]).left(9)],
 		"- system: %s %s" % [OS.get_distribution_name(), OS.get_version()],
 		"- graphics: %s, %s, %s" % [
 			RenderingServer.get_video_adapter_name(), RenderingServer.get_current_rendering_driver_name(),
 			RenderingServer.get_current_rendering_method()],
-		"- window: " + _window,
+		"- window: " + window,
 	]
 	return {"text": "\n".join(facts), "files": []}
 
