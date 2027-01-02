@@ -325,9 +325,6 @@ pre.diff { white-space: pre-wrap; max-height: 40vh; overflow: auto; padding: .5r
 .buttons, .buttons > span { display: flex; justify-content: flex-end; gap: .5rem; }
 .buttons { padding-top: 1rem; }
 .problems { color: var(--danger); white-space: pre-line; }
-form.inline { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: end; margin: .8rem 0; }
-form.inline label { display: flex; flex-direction: column; gap: .2rem; color: var(--muted); font-size: 12.5px; }
-form.inline input { min-width: 16rem; }
 .card { border: 1px solid var(--line); border-radius: 8px; padding: .7rem .9rem; margin-bottom: .7rem; }
 .card .head { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; flex-wrap: wrap; }
 .card .folder { display: flex; align-items: baseline; gap: .8rem; }
@@ -352,8 +349,37 @@ dialog::backdrop { background: #0006; }
 .field .control .tag-rule { display: grid; grid-template-columns: 8rem 1fr; gap: .3rem 1rem; align-items: center; padding: .35rem 0; }
 .field .control .tag-rule > .sub { overflow-wrap: anywhere; }
 .field .control .tag-rule .group { grid-column: 2; flex-wrap: wrap; }
-.field .control .group.auto-worker { flex-wrap: wrap; }
-.field .control .left-out { color: var(--warn); flex: 1 1 18rem; overflow-wrap: anywhere; }
+/* What runs each kind of work: a line for each, its choices under each other (item work-page). */
+.work-row { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: .3rem 1rem; padding: .5rem 0; border-bottom: 1px solid var(--line); align-items: start; }
+.row-name { font-weight: 600; padding-top: .2rem; }
+.row-name .sub { font-weight: 400; }
+.choices { display: flex; flex-direction: column; gap: .4rem; align-items: flex-start; min-width: 0; }
+.choices > .group { flex-wrap: wrap; max-width: 100%; }
+.choice { display: flex; flex-wrap: wrap; gap: .35rem .6rem; align-items: center; max-width: 100%; }
+.choice .route { display: flex; gap: .35rem; min-width: 0; }
+.choice .route input:first-child { width: 9.5rem; min-width: 0; }
+.choice .route input:last-child { width: 6rem; min-width: 0; }
+/* Under the line, which then lines up with the others. */
+.choice .named { order: 1; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: .2rem .8rem; }
+.choice .priority { width: 3.4rem; }
+.choices select { max-width: 100%; }
+.choices .group.sub { display: flex; }
+input::placeholder { color: var(--muted); opacity: .75; }
+input[type=checkbox].wrong { outline: 2px solid var(--danger); }
+.warning { display: block; color: var(--warn); font-size: 12.5px; overflow-wrap: anywhere; }
+.choice .warning { order: 2; flex-basis: 100%; }
+#format-note { margin-top: 1rem; padding: .5rem .8rem; border: 1px solid var(--warn); border-radius: 6px; font-size: inherit; }
+.work-short { display: grid; grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr); gap: .1rem .8rem; margin: .4rem 0 0; font-size: 12.5px; }
+.work-short dt { color: var(--muted); max-width: 18rem; }
+.work-short dd { margin: 0; overflow-wrap: anywhere; }
+/* Room for a choice on one line. */
+dialog:has(.work-table) { width: min(62rem, 96vw); }
+@media (max-width: 700px) {
+  .work-row { grid-template-columns: minmax(0, 1fr); }
+  .work-short { grid-template-columns: 7rem minmax(0, 1fr); }
+  .card .limits { flex-wrap: wrap; }
+  .card .limits > .with-more { max-width: 100%; }
+}
 .field .control .group.address { flex: 1 1 20rem; max-width: 40rem; }
 .field .control .group.address input { max-width: none; }
 .field .control .group.paste-key { flex-wrap: wrap; }

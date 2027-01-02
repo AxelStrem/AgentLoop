@@ -52,17 +52,16 @@
   </section>
 
   <section id="view-machine" class="view" hidden>
-    <div class="bar"><h2>Workers</h2></div>
-    <p class="note">Each worker is a Claude, a Codex or an OpenCode Go account, and the Overseer server its loops reach the trackers on, with the path of the agents' key file. The key itself is never shown.</p>
-    <div id="workers"></div>
+    <p id="format-note" class="warning" hidden></p>
+    <div class="bar"><h2>Accounts</h2><button type="button" id="add-account">Add an account</button></div>
+    <p class="note">Each is a Claude, a Codex or an OpenCode Go account that sessions run on, with its own sign-in, usage and limits.</p>
+    <div id="accounts"></div>
     <div id="found"></div>
-    <form id="add-worker" class="inline">
-      <label>runs on <select name="engine"><option value="claude">Claude</option><option value="codex">Codex</option><option value="opencode">OpenCode Go</option></select></label>
-      <label><span id="add-worker-folder">Claude folder</span> <input name="folder"></label>
-      <label>name <input name="name" placeholder="suggested from the folder"></label>
-      <button type="submit">Add a worker</button>
-    </form>
-    <p id="add-worker-note" class="note" hidden></p>
+
+    <div class="bar"><h2>Workers</h2><button type="button" id="add-worker" hidden>Add a worker</button></div>
+    <p class="note">Each loop is on a worker, which says what accounts do its work, which model each kind of work gets, and the Overseer server its trackers are on, with the path of the agents' key file. The key itself is never shown.</p>
+    <div id="workers"></div>
+    <p id="no-workers" class="note" hidden>No worker yet: the first account added makes one, main, ready to use.</p>
 
     <div class="bar"><h2>Settings</h2></div>
     <form id="machine-settings" class="fields"></form>

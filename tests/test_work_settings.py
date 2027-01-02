@@ -146,6 +146,26 @@ def test_the_page_is_told_of_the_format_and_where_the_old_file_is_kept(page):
     assert json.loads(config.paths().settings.with_name("settings.format1.json").read_text(encoding="utf-8")) == OLD
 
 
+def test_the_page_is_told_what_fills_a_choice(page):
+    """For a field of a choice left empty: the app's own where no project is known, and a loop's
+    project's, once it has read its definition."""
+    config.save_settings({"format": 2, "accounts": [{"name": "a"}], "workers": [{"name": "w", "accounts": ["a"]}],
+                          "loops": [{"name": "x", "worker": "w", "tracker": "alice/projects/x.os"}]})
+    fills = call(page, "GET", "/api/settings")[1]["fills"]
+    assert set(fills) == set(config.ENGINES) and all(set(rows) == set(config.WORK_ROWS) for rows in fills.values())
+    assert fills["claude"]["low"] == config.DEFAULTS["routes"]["low"] and fills["claude"]["retry"] == config.DEFAULTS["escalation"]
+    assert fills["codex"]["low"]["model"] == "" and fills["opencode"]["low"]["model"] == engine.OPENCODE.default_model
+    assert call(page, "GET", "/api/loops/x")[1]["fills"] == fills
+    folder = loop.loop_dir("x", "x")
+    folder.mkdir(parents=True)
+    definition.keep(folder, "alice/projects/x.os", {"repos": [{"name": "x"}], "settings": {
+        "routes": {"low": {"model": "opus", "effort": "max"}}, "codexRoutes": {"low": {"model": "gpt-6-luna"}}}})
+    (found,) = call(page, "GET", "/api/loops")[1]["loops"]
+    assert found["fills"]["claude"]["low"] == {"model": "opus", "effort": "max"}
+    assert found["fills"]["codex"]["low"] == {"model": "gpt-6-luna", "effort": "max"}
+    assert found["fills"]["claude"]["high"] == fills["claude"]["high"]
+
+
 def test_an_account_a_worker_or_a_row_names_cannot_be_taken_out(page):
     raw = {"format": 2, "accounts": [{"name": "a"}, {"name": "b", "claude": "~/.b"}], "loops": [],
            "workers": [{"name": "w", "accounts": ["a"], "work": {"low": {"accounts": ["a"]}}}]}

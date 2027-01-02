@@ -63,6 +63,12 @@ def choices(worker: config.Worker, loop: config.Loop | None, row: str, project: 
     return found
 
 
+def fills(project: dict | None) -> dict[str, dict[str, dict]]:
+    """What a choice that names neither model nor effort gets, for each engine and row: what the page
+    shows in place of a field left empty."""
+    return {its: {row: left_out(its, row, project) for row in config.WORK_ROWS} for its in config.ENGINES}
+
+
 def left_out(its: str, row: str, project: dict | None) -> dict:
     """The route of a choice on an engine that names neither model nor effort."""
     project = project or {}

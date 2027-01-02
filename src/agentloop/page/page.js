@@ -1,5 +1,5 @@
 // The page: this machine's loops, started, stopped and killed; their settings and the
-// machine's; the workers; and each loop's output as it comes, in the script's colours.
+// machine's; the accounts and the workers; and each loop's output as it comes, in the script's colours.
 //
 // Plain JavaScript, no framework and no build step. Every text from the server goes in through
 // textContent, never as markup. Every write sends the version of the file it read, and a write
@@ -9,20 +9,14 @@
 
 // What each run setting does, in a line (docs/settings.md, "Run settings").
 const SETTINGS = {
-  routes: "The model and effort a session gets: a triage, and a build by its item's complexity; voice is the call that cleans up a voice message's transcript, and file the one that files an item from a quick-add request. A Codex or an OpenCode Go worker takes only the efforts: its models are in codexRoutes or opencodeRoutes.",
-  codexRoutes: "On a Codex worker, the model, effort or both each kind of session gets, over the efforts of routes; a model left empty is Codex's own default. A worker's own routes go over these.",
-  opencodeRoutes: "On an OpenCode Go worker, as codexRoutes on a Codex one: the model, effort or both each kind of session gets; a model left empty is glm-5.3. A worker's own routes go over these.",
-  autoWorkers: "How each worker takes part in an auto loop's pick: exclude leaves it out, include judges it with the rest, force picks it first whatever weekly usage it has left, while its 5-hour window has room. One not set is include on Claude, exclude on Codex and OpenCode Go.",
-  workerTags: "Which items each worker may take in this loop, by the tracker's tags: an item must have every tag under must have, and none under must not have. A worker with neither takes any item. An auto loop picks, for each item, among the workers its tags allow.",
-  escalation: "The route a build moves to once its route's model has had its go at the item. Only on a Claude worker.",
-  buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session: at the item's own effort if higher, and not when its route is on a higher model.",
+  accountTags: "Which items each account may take in this loop, by the tracker's tags: an item must have every tag under must have, and none under must not have. An account with neither takes any item. The loop picks, for each item, among the accounts its tags allow.",
+  buildAfterTriage: "The complexities a triage that leaves its item ready goes straight on to build, in the same session: at the item's own effort if higher, and not when its level's choice is on a higher model or another account.",
   buildInTriageUpTo: "A triage goes on to build an item of this many points or fewer, whatever its complexity.",
-  trial: "Until a date, builds of one complexity up to some points go on another route, to try it. Only on a Claude worker.",
   askEveryMinutes: "While a usage limit is waited out, how often to ask whether it has lifted sooner.",
   chainUpTo: "How many items one session may work, going on to the one it asks for.",
   repeatUpTo: "Stop once sessions on one model have left an item at the same stage this many times.",
   chainContextUpTo: "A session goes on to another item only while its context is under this many tokens.",
-  model: "Every session on this model, at its default effort, whatever its route. Only on a Claude worker.",
+  model: "Every session on this model, at its default effort, whatever its choice says. Only on a Claude account.",
   push: "Pull before each session and push its commit after it; a conflict is given to the session to resolve.",
   pushTries: "How many times a push refused because another loop pushed first is replayed and tried again.",
   autoStart: "When the queue is empty, wait for work rather than end; the Auto button in the loop's row sets this.",
@@ -39,24 +33,22 @@ const SETTINGS = {
 };
 const ENGINES = ["off", "whisper", "openai"];
 
-// The programs a worker's sessions run on, by its `engine` (docs/settings.md, "Workers"): how the
-// page names each, its account's folder, and what is to be said beside that folder.
+// The programs an account's sessions run on, by its `engine` (docs/settings.md, "Accounts"): how the
+// page names each, its folder, and what is to be said beside that folder.
 const PROGRAMS = {
   claude: { label: "Claude", home: "~/.claude", example: "~/.claude-account3", variable: "CLAUDE_CONFIG_DIR", note: "" },
   codex: { label: "Codex", home: "~/.codex", example: "~/.codex-modeller", variable: "CODEX_HOME",
     note: "A custom provider, an open model and MCP servers need no setting here: they go in the folder's own config.toml, which Codex reads and AgentLoop never writes." },
   opencode: { label: "OpenCode Go", home: "~/.codex-opencode", example: "~/.codex-opencode-b", variable: "CODEX_HOME",
-    note: "An experiment: OpenCode Go's models, run by Codex, which has to be installed. The folder is one of Codex's for these sessions alone, and needs no login: the worker signs in with an API key of OpenCode's, whose variable you name in its Edit." },
+    note: "An experiment: OpenCode Go's models, run by Codex, which has to be installed. The folder is one of Codex's for these sessions alone, and needs no login: the account signs in with an API key of OpenCode's, whose variable you name in its Edit." },
 };
-const engineOf = (worker) => worker.engine || "claude";
+const ENGINE_NAMES = Object.keys(PROGRAMS);
+const engineOf = (account) => account.engine || "claude";
 const folderText = (engine, folder) => folder || `the default account (${PROGRAMS[engine].home})`;
 const COMPLEXITIES = ["trivial", "low", "medium", "high", "unassigned"];
-const ROUTE_KEYS = ["triage", ...COMPLEXITIES, "voice", "file"];
-// The run settings whose layers merge route by route (config.ROUTE_SETTINGS).
-const ROUTE_SETTINGS = ["routes", "codexRoutes", "opencodeRoutes", "autoWorkers", "workerTags"];
-// What a worker's mode in autoWorkers may be (config.AUTO_MODES), and its mode when not named.
-const AUTO_MODES = ["exclude", "include", "force"];
-const autoDefault = (worker) => (engineOf(worker) === "claude" ? "include" : "exclude");
+// The run settings whose layers merge name by name (config.ROUTE_SETTINGS); a loop's `work`, which
+// does too, has an editor of its own.
+const MERGED_SETTINGS = ["accountTags"];
 const INTEGERS = ["buildInTriageUpTo", "chainUpTo", "repeatUpTo", "chainContextUpTo", "pushTries", "leftSessions", "resumeUpTo", "minFreeGB"];
 // The SGR codes colours.py writes, by the class the page draws each in.
 const SGR = {
@@ -71,7 +63,7 @@ const PANE_MIN_WIDTH = 420;
 
 const state = {
   loops: [], loopsVersion: null, tree: [], treeSaves: 0,
-  settings: null, settingsVersion: null, appDefaults: null, codexModels: [], opencodeModels: [], opencodeAsked: false, autoLeftOut: {},
+  settings: null, settingsVersion: null, appDefaults: null, codexModels: [], opencodeModels: [], opencodeAsked: false, fills: {}, converted: false, keptAs: null,
   accounts: null, accountsAsked: null,
   panes: new Map(), active: null,
 };
@@ -161,43 +153,14 @@ function trackerText(tracker) {
   return tracker ? tracker.server : "";
 }
 
-function routeText(route) {
-  return route ? `${route.model}/${route.effort}` : "";
-}
-
-// The run settings' layers, merged as config.effective_settings merges them: routes per key,
-// every other key replaced.
-function merged(...layers) {
-  const out = {};
-  for (const layer of layers) {
-    for (const [key, value] of Object.entries(layer || {})) {
-      if (ROUTE_SETTINGS.includes(key)) out[key] = { ...(out[key] || {}), ...copy(value) };
-      else out[key] = copy(value);
-    }
-  }
-  return out;
-}
-
 function valueText(key, value) {
-  if (value === null || value === undefined) return key === "trial" ? "none" : key === "model" ? "each route's own" : key === "scratchDir" ? "the loop's own folder" : "";
-  if (key === "routes") return ROUTE_KEYS.map((k) => `${k} ${routeText(value[k])}`).join(", ");
-  if (ROSTERS[key]) {
-    const set = ROUTE_KEYS.filter((k) => value[k] && (value[k].model || value[k].effort));
-    return set.length ? set.map((k) => `${k} ${[value[k].model || "default", value[k].effort].filter(Boolean).join("/")}`).join(", ")
-      : `${ROSTERS[key].standard}, at the efforts of routes`;
-  }
-  if (key === "escalation") return routeText(value);
-  if (key === "autoWorkers") {
-    const set = Object.entries(value).map(([name, mode]) => `${name} ${mode}`);
-    return [...set, "others: Claude include, Codex and OpenCode Go exclude"].join(", ");
-  }
-  if (key === "workerTags") {
+  if (value === null || value === undefined) return key === "model" ? "each choice's own" : key === "scratchDir" ? "the loop's own folder" : "";
+  if (key === "accountTags") {
     const set = Object.entries(value).map(([name, rule]) => [name, tagRuleText(rule)]).filter(([, text]) => text);
-    return set.length ? set.map(([name, text]) => `${name} ${text}`).join("; ") : "every worker takes any item";
+    return set.length ? set.map(([name, text]) => `${name} ${text}`).join("; ") : "every account takes any item";
   }
   if (key === "buildAfterTriage") return value.length ? value.join(", ") : "none";
   if (key === "push" || key === "autoStart" || key === "transcribeOnly") return value ? "on" : "off";
-  if (key === "trial") return `until ${value.until}: ${value.complexity} up to ${value.upTo} points on ${routeText(value.route)}`;
   if (key === "transcribe") {
     const { engine, ...rest } = value;
     return Object.keys(rest).length ? `${engine} ${JSON.stringify(rest)}` : String(engine);
@@ -249,26 +212,34 @@ async function loadLoops() {
 
 async function loadSettings() {
   const data = await api("GET", "/api/settings");
-  state.settings = data.settings;
-  state.settingsVersion = data.version;
+  takeSettings(data);
   state.appDefaults = data.appDefaults;
   state.codexModels = data.codexModels || [];
-  state.autoLeftOut = data.autoLeftOut || {};
+  state.fills = data.fills || {};
 }
 
-// The engines whose models are their own, by the run setting that names those for each route: the
-// models the page offers, and what one left empty is.
-const ROSTERS = {
-  codexRoutes: { engine: "codex", models: () => state.codexModels, empty: "Codex's default", standard: "Codex's default model" },
-  opencodeRoutes: { engine: "opencode", models: () => state.opencodeModels, empty: "glm-5.3", standard: "glm-5.3" },
-};
-const rosterOf = (engine) => Object.keys(ROSTERS).find((key) => ROSTERS[key].engine === engine);
+// What both reading the settings and saving them answer.
+function takeSettings(data) {
+  state.settings = data.settings;
+  state.settingsVersion = data.version;
+  state.converted = !!data.converted;
+  state.keptAs = data.keptAs || null;
+}
 
-// The models such a route is offered (items codex-models, opencode-go), as datalists the page keeps
+// The models the page offers a choice on each engine, and what one left empty is when nothing else says.
+const CLAUDE_MODELS = [["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]]
+  .map(([model, name]) => ({ model, name, efforts: ["low", "medium", "high", "xhigh", "max"] }));
+const ROSTERS = {
+  claude: { models: () => CLAUDE_MODELS, empty: "its default" },
+  codex: { models: () => state.codexModels, empty: "its default" },
+  opencode: { models: () => state.opencodeModels, empty: "glm-5.3" },
+};
+
+// The models a choice is offered (items codex-models, opencode-go), as datalists the page keeps
 // one of: the models, shown by name, and the efforts of each, or of them all for a model not among
 // them. Only an offer: any name may be typed, another provider's model too.
-function rosterLists(key) {
-  const { engine, models } = ROSTERS[key];
+function rosterLists(engine) {
+  const { models } = ROSTERS[engine];
   const all = [...new Set(models().flatMap((m) => m.efforts))];
   const lists = [[`${engine}-models`, models().map((m) => [m.model, m.name])],
     [`${engine}-efforts`, all.map((e) => [e, ""])],
@@ -279,27 +250,27 @@ function rosterLists(key) {
   }
 }
 
-// OpenCode Go's models come from the net, so they are asked for once a route is to be offered them, and
-// the lists filled when they are there. The server asks for none while no worker is on Go.
+// OpenCode Go's models come from the net, so they are asked for once a choice is to be offered them, and
+// the lists filled when they are there. The server asks for none while no account is on Go.
 function askOpencodeModels() {
-  const used = ((state.settings || {}).workers || []).some((w) => engineOf(w) === "opencode");
+  const used = ((state.settings || {}).accounts || []).some((a) => engineOf(a) === "opencode");
   if (state.opencodeAsked || !used) return;
   state.opencodeAsked = true;
   api("GET", "/api/opencode-models").then((data) => {
     state.opencodeModels = data.models || [];
     state.opencodeAsked = state.opencodeModels.length > 0;
-    rosterLists("opencodeRoutes");
+    rosterLists("opencode");
   }).catch(() => { state.opencodeAsked = false; });
 }
 
-// A model and an effort input for a route of the run setting `key`, or of a worker of its engine,
-// offered the roster: the efforts offered follow the model typed.
-function rosterRouteInputs(key, route, name, empty = ROSTERS[key].empty) {
-  const { engine, models } = ROSTERS[key];
-  rosterLists(key);
+// A model and an effort input for a choice on an engine, offered its roster: the efforts offered
+// follow the model typed. What fills one left empty, `fill`, is shown in its place.
+function rosterInputs(engine, route, name, fill) {
+  const { models, empty } = ROSTERS[engine];
+  rosterLists(engine);
   if (engine === "opencode") askOpencodeModels();
-  const model = h("input", { class: "short", value: route.model || "", placeholder: empty, list: `${engine}-models`, "aria-label": `${name} model` });
-  const effort = h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${name} effort` });
+  const model = h("input", { value: route.model || "", placeholder: fill.model || empty, list: `${engine}-models`, "aria-label": `${name}: model` });
+  const effort = h("input", { value: route.effort || "", placeholder: fill.effort || "effort", "aria-label": `${name}: effort` });
   const follow = () => {
     const known = models().some((m) => m.model === model.value.trim());
     effort.setAttribute("list", known ? `${engine}-efforts-${model.value.trim()}` : `${engine}-efforts`);
@@ -326,9 +297,17 @@ function loadAccounts(again) {
   return state.accountsAsked;
 }
 
-function workerOf(name) {
-  return state.accounts ? state.accounts.workers.find((w) => w.name === name) : null;
+function accountOf(name) {
+  return state.accounts ? state.accounts.accounts.find((a) => a.name === name) : null;
 }
+
+// What the server says of the accounts a loop may run on: the one it is on, by name, or else its
+// worker's, of which it picks one for each item.
+function loopAccounts(worker, name) {
+  const known = state.accounts && state.accounts.workers.find((w) => w.name === worker);
+  return (name ? [name] : known ? known.accounts : []).map(accountOf).filter(Boolean);
+}
+const isOut = (account) => account.login.state === "out" || account.login.state === "no-folder";
 
 // The loops
 
@@ -949,11 +928,12 @@ function renderLoops() {
     const loop = loopOf(entry.item);
     if (!loop) continue;
     const s = loop.status;
-    // An auto loop's limit and login are those of the worker it is on now (item auto-worker-choice).
-    const onWorker = loop.worker === "auto" && s.worker ? s.worker : loop.worker;
-    const worker = workerOf(onWorker);
+    // While it runs, its limit and login are those of the account it is on now.
+    const onAccount = s.alive && s.accountName ? s.accountName : null;
+    const mayUse = loopAccounts(loop.worker, onAccount);
+    const signedOut = mayUse.length && !mayUse.some((a) => a.login.state === "in") ? mayUse : [];
     const setupState = (loop.setup || {}).state;
-    const lines = stateLines(loop, onWorker);
+    const lines = stateLines(loop, onAccount);
     const moreKey = `loop:${loop.name}`;
     if (!lines.length) moreOf.delete(moreKey);
     const canStart = !s.alive && !s.busy;
@@ -980,15 +960,15 @@ function renderLoops() {
       // The document's name is what tells one tracker from another: its folder is cut first.
       cell("tracker", h("span", { class: "tracker mono", title: loop.server ? `${tracker}, on ${loop.server}` : tracker }, h("span", { class: "cut", text: tracker.slice(0, nameAt) }), h("span", { class: "cut", text: tracker.slice(nameAt) }))),
       cell("state",
-        h("div", { class: "state" }, h("span", {}, h("span", { class: `dot ${s.state}` }), s.state), stateButtons(loop, onWorker)),
+        h("div", { class: "state" }, h("span", {}, h("span", { class: `dot ${s.state}` }), s.state), stateButtons(loop, onAccount)),
         h("div", { class: "with-more" }, lines.length ? [h("span", { class: `cut ${lines[0].class || "sub"}`, title: lines[0].title || lines[0].text, text: lines[0].text }),
           moreButton(moreKey, `All that is said of ${loop.name}`, lines, lines.length - 1)] : null)),
       cell("item at work", s.item ? [cut(`${s.kind || ""} ${s.item}`.trim()), s.title ? cut(s.title, { class: "sub" }) : null] : null),
-      cell("cost", cut(cost, s.unpriced ? { title: `${cost}\nTokens of models the worker's prices do not name: Codex says what a session used, not what it cost` } : {})),
-      cell("worker", loop.worker === "auto"
-        ? cut(s.alive && s.worker ? `auto → ${s.worker}` : "auto",
-          { title: `${s.alive && s.worker ? `On ${s.worker} now. ` : ""}Picks a Claude worker before each item it takes afresh, by the usage each has left and the other loops at work` })
-        : cut(loop.worker), worker && worker.login.state !== "in" ? cut(worker.login.line, { class: "problem" }) : null),
+      cell("cost", cut(cost, s.unpriced ? { title: `${cost}\nTokens of models the account's prices do not name: Codex says what a session used, not what it cost` } : {})),
+      // The account it is on now under its worker, and what is wrong with the sign-in there too.
+      cell("worker", cut(loop.worker), onAccount || signedOut.length
+        ? cut([onAccount ? `→ ${onAccount}` : "", signedOut.length ? signedOut.length === 1 ? signedOut[0].login.line : "no account signed in" : ""].filter(Boolean).join(": "),
+          { class: signedOut.length ? "problem" : "sub", title: [onAccount ? `On the account ${onAccount} now` : "", ...signedOut.map((a) => `${a.name}: ${a.login.line}`)].filter(Boolean).join("\n") }) : null),
       arrangeOn ? h("td", { class: "actions" }, arrangeButtons(entry)) : h("td", { class: "actions" }, h("div", { class: "slots" },
         // Each button has a slot of its own, empty while it is not there.
         setupState && setupState !== "none" && setupState !== "off" ? h("button", {
@@ -1015,6 +995,9 @@ function renderLoops() {
   fitMore();
 }
 
+// What keeps items from a loop's accounts, in words: the status says "level" for the kind of work.
+const keptBy = (by) => (by === "level" ? "kind of work" : by);
+
 // What there is to say of a loop beside its state, the most pressing first: what is wrong or for a
 // person to do, then why it is not at work, then the rest. Its row shows the first, and all of them
 // open from it, so that a row is as high whatever its loop has to say (item steady-page).
@@ -1022,20 +1005,21 @@ const WRONG = 0;
 const WAITS = 1;
 const ALSO = 2;
 
-function stateLines(loop, onWorker) {
+function stateLines(loop, onAccount) {
   const s = loop.status;
   const lines = [];
   const add = (rank, text, more = {}) => lines.push({ rank, text, class: rank === WRONG ? "problem" : "sub", ...more });
-  // Paused at its worker's own limit (item h87x): why; `stateButtons` has the approval that lets it go on.
+  const its = onAccount || "its account";
+  // Paused at its account's own limit (item h87x): why; `stateButtons` has the approval that lets it go on.
   if (s.state === "paused" && s.over) {
-    add(WAITS, overText(s.over));
+    add(WAITS, `${its}: ${overText(s.over)}`);
   } else if (s.state === "paused" && s.held) {
     // Its account refused by a usage limit, found so by any loop on it (item pause-group-claims-during-limit-wait).
-    add(WAITS, `its account is ${s.held}; no item is taken until it is usable again`);
+    add(WAITS, `${its} is ${s.held}; no item is taken until it is usable again`);
   } else if (s.state === "paused" && s.limit === "auto") {
-    add(WAITS, "every worker it may pick is blocked; its output says why");
+    add(WAITS, "every account it may pick is blocked; its output says why");
   }
-  if (s.until) add(WAITS, s.state === "idle" ? `${s.watching ? "on any change, else " : ""}next look ${whenText(s.until)}` : `until ${whenText(s.until)}`);
+  if (s.until) add(WAITS, s.state === "idle" ? `${s.watching ? "on any change, else " : ""}next look ${whenText(s.until)}` : `${s.state === "paused" && s.limit !== "auto" && onAccount ? `${onAccount} waits ` : ""}until ${whenText(s.until)}`);
   if (s.state === "failed" && s.error) add(WRONG, s.error);
   // What a held loop waits for: room on a drive, or the tracker (item held-items).
   if (s.state === "held" && s.heldWhy) add(WRONG, s.heldWhy);
@@ -1072,16 +1056,16 @@ function stateLines(loop, onWorker) {
   if (s.assignedOnly && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
     add(WAITS, `no item assigned to its account${s.account ? `, ${s.account},` : ""} is free to take${s.unassigned ? `; ${s.unassigned} for no one left to other loops` : ""}`);
   }
-  // Items its workers' tag rules and levels keep from it (items account-tag-rules, worker-levels),
-  // or the workers at a usage limit it waits for, as what is left is only for them. A loop of an
+  // Items its accounts' tag rules and its table keep from it (items account-tag-rules, work-pick),
+  // or the accounts at a usage limit it waits for, as what is left is only for them. A loop of an
   // older build does not say by which: it knows only tags.
   const taggedBy = s.taggedBy || ["tags"];
   if (s.state === "idle" && s.awaiting && s.awaiting.length) {
-    const by = (s.awaitingBy || ["tags"]).join(" and ");
+    const by = (s.awaitingBy || ["tags"]).map(keptBy).join(" and ");
     add(WAITS, `what is left is only for ${s.awaiting.join(", ")}, ${by ? `by its ${by}, ` : ""}at a usage limit now`);
   } else if (s.tagged && (s.state === "idle" || (!s.alive && s.endedBy === "empty"))) {
-    add(WAITS, `${s.tagged === 1 ? "1 item is" : `${s.tagged} items are`} kept from ${loop.worker === "auto" ? "every free worker" : "its worker"}${taggedBy.length ? ` by ${taggedBy.join(" and ")}` : ""}`,
-      { title: taggedBy.map((by) => (by === "level" ? "As the levels its worker takes say, in the worker's Edit" : "As workerTags in this loop's settings says")).join("\n") });
+    add(WAITS, `${s.tagged === 1 ? "1 item is" : `${s.tagged} items are`} kept from every free account of its worker${taggedBy.length ? ` by ${taggedBy.map(keptBy).join(" and ")}` : ""}`,
+      { title: taggedBy.map((by) => (by === "level" ? "The table of what runs its work has no free account for them: in the worker's Edit, or this loop's" : "As accountTags in this loop's settings says")).join("\n") });
   }
   if (s.unheard) {
     const off = s.transcribe === false;
@@ -1117,7 +1101,7 @@ function stateLines(loop, onWorker) {
   if (!s.alive && loop.missing && loop.missing.length) {
     add(WRONG, `${loop.missing.length === 1 ? "one thing" : loop.missing.length + " things"} to set before it starts`);
   }
-  if (s.alive && s.loginWarning) add(WRONG, `${onWorker}: ${s.loginWarning}`);
+  if (s.alive && s.loginWarning) add(WRONG, `${its}: ${s.loginWarning}`);
   // A session cut off: its item stays the loop's, which goes on with it at its next start - by a
   // new session, where one was asked for (item start-afresh) - until it is given back in the menu.
   if (!s.alive && s.cutOff) {
@@ -1127,16 +1111,16 @@ function stateLines(loop, onWorker) {
   return lines.sort((a, b) => a.rank - b.rank);
 }
 
-// What can be done about a loop paused at its worker's limit, beside its state and never cut. Extra
-// usage is never approved for a while (item 83ys): only the worker's setting allows it.
-function stateButtons(loop, onWorker) {
+// What can be done about a loop paused at its account's limit, beside its state and never cut. Extra
+// usage is never approved for a while (item 83ys): only the account's setting allows it.
+function stateButtons(loop, onAccount) {
   const s = loop.status;
-  if (s.state !== "paused" || !s.over) return [];
+  if (s.state !== "paused" || !s.over || !onAccount) return [];
   return [
     s.over.window === "overage" ? null : h("button", { type: "button", class: "small", "aria-label": `Go on past the limit, ${loop.name}`,
-      title: `Go on past the limit: lets every loop on ${onWorker} go on past its ${s.over.name} limit until the window resets`,
-      onclick: () => approveLimit(onWorker, s.over.window) }, "Go on"),
-    checkUsageButton(onWorker, loop.name),
+      title: `Go on past the limit: lets every loop on ${onAccount} go on past its ${s.over.name} limit until the window resets`,
+      onclick: () => approveLimit(onAccount, s.over.window) }, "Go on"),
+    checkUsageButton(onAccount, loop.name),
   ];
 }
 
@@ -1451,45 +1435,45 @@ function showDefinitionChange(name) {
   dialog.showModal();
 }
 
-// A worker's own usage limits (item h87x): the windows a form offers, and how one past its limit is said.
+// An account's own usage limits (item h87x): the windows a form offers, and how one past its limit is said.
 const LIMIT_WINDOWS = [["five_hour", "5-hour"], ["seven_day", "weekly"]];
 
 function overText(over) {
-  if (over.window === "overage") return "using extra usage, billed past the plan, which its worker does not allow: it waits for the window to reset";
-  return `${over.name} ${Math.round(over.used * 100)}% used, its worker's limit ${Math.round(over.limit * 100)}%`;
+  if (over.window === "overage") return "using extra usage, billed past the plan, which its settings do not allow: it waits for the window to reset";
+  return `${over.name} ${Math.round(over.used * 100)}% used, its limit ${Math.round(over.limit * 100)}%`;
 }
 
-// A worker's limits as its card says them: no extra usage unless its extraUsage allows it (item 83ys).
-function limitsText(worker) {
+// An account's limits as its card says them: no extra usage unless its extraUsage allows it (item 83ys).
+function limitsText(account) {
   const parts = [];
-  for (const [key, value] of Object.entries(worker.limits || {})) {
+  for (const [key, value] of Object.entries(account.limits || {})) {
     if (value === null || value === undefined || key === "overage") continue;
     parts.push(`${(LIMIT_WINDOWS.find(([k]) => k === key) || [key, key.replace(/_/g, " ")])[1]} ${Math.round(value * 100)}%`);
   }
-  const extra = worker.extraUsage === true ? "lets them use extra usage, billed past the plan" : "allows no extra usage, billed past the plan";
-  return parts.length ? `pauses its loops at ${parts.join(", ")}; ${extra}` : extra;
+  const extra = account.extraUsage === true ? "lets them use extra usage, billed past the plan" : "allows no extra usage, billed past the plan";
+  return parts.length ? `takes no session past ${parts.join(", ")}; ${extra}` : extra;
 }
 
-// Check usage now (item zxwv): a paused worker's last report is a session's, and no session runs
+// Check usage now (item zxwv): a paused account's last report is a session's, and no session runs
 // while it is paused, so a reset done on the account is seen only when it is asked again.
-function checkUsageButton(worker, loopName) {
+function checkUsageButton(account, loopName) {
   // Shorter in a loop's row, which has less room; its title and its label say the whole.
   const text = loopName ? "Check usage" : "Check usage now";
   const button = h("button", { type: "button", class: "small check-usage",
-    "aria-label": loopName ? `Check usage now, ${loopName}` : `Check usage now, ${worker}`,
-    title: engineOf(((state.settings || {}).workers || []).find((w) => w.name === worker) || {}) !== "claude"
-      ? `Asks ${worker}'s account for its usage now, with no model call`
-      : `Asks ${worker}'s account for its usage now, with one short reply; billed past the plan if it is still on extra usage`,
-    onclick: () => checkUsage(worker, button) }, text);
+    "aria-label": loopName ? `Check usage now, ${loopName}` : `Check usage now, ${account}`,
+    title: engineOf(rawAccount(account) || {}) !== "claude"
+      ? `Asks ${account}'s account for its usage now, with no model call`
+      : `Asks ${account}'s account for its usage now, with one short reply; billed past the plan if it is still on extra usage`,
+    onclick: () => checkUsage(account, button) }, text);
   return button;
 }
 
-async function checkUsage(worker, button) {
+async function checkUsage(account, button) {
   const text = button.textContent;
   button.disabled = true;
   button.textContent = "Checking…";
   try {
-    const answer = await api("POST", `/api/workers/${encodeURIComponent(worker)}/check-usage`, {});
+    const answer = await api("POST", `/api/accounts/${encodeURIComponent(account)}/check-usage`, {});
     say(answer.line);
     await loadLoops();
     if (!$("view-machine").hidden) await readUsage();
@@ -1501,10 +1485,10 @@ async function checkUsage(worker, button) {
   }
 }
 
-async function approveLimit(worker, window) {
+async function approveLimit(account, window) {
   try {
-    await api("POST", `/api/workers/${encodeURIComponent(worker)}/approve-limit`, window ? { window } : {});
-    say(`${worker}'s loops go on past the limit until the window resets.`);
+    await api("POST", `/api/accounts/${encodeURIComponent(account)}/approve-limit`, window ? { window } : {});
+    say(`${account}'s loops go on past the limit until the window resets.`);
     await loadLoops();
     if (!$("view-machine").hidden) await readUsage();
   } catch (error) {
@@ -1549,11 +1533,11 @@ async function startLoop(name, anew) {
       Object.assign(known, fresh);
       renderLoops();
     }
-    const worker = workerOf(fresh.worker);
-    const out = worker && (worker.login.state === "out" || worker.login.state === "no-folder");
-    const unknown = worker && worker.login.state === "unknown";
-    if (fresh.missing.length || out || unknown) {
-      beforeStart(fresh, worker, { blocked: fresh.missing.length > 0 || out, unread, anew });
+    // It picks an account for each item among its worker's, so one that is signed in is enough.
+    const mayUse = loopAccounts(fresh.worker);
+    const signedOut = mayUse.some((a) => a.login.state === "in") ? [] : mayUse;
+    if (fresh.missing.length || signedOut.length) {
+      beforeStart(fresh, signedOut, { blocked: fresh.missing.length > 0 || signedOut.every(isOut), unread, anew });
       return;
     }
     await reallyStart(name, anew);
@@ -1573,9 +1557,9 @@ async function reallyStart(name, anew) {
   }
 }
 
-// Asks for what a start needs first: the repositories the loop has not placed, a worker that is not
-// logged in.
-function beforeStart(loop, worker, { blocked, unread = null, anew }) {
+// Asks for what a start needs first: the repositories the loop has not placed, and a
+// sign-in when none of its worker's accounts has one.
+function beforeStart(loop, signedOut, { blocked, unread = null, anew }) {
   const dialog = $("before-start");
   $("before-title").textContent = `Before ${loop.name} can start`;
   const body = $("before-body");
@@ -1587,18 +1571,19 @@ function beforeStart(loop, worker, { blocked, unread = null, anew }) {
       ? `Its definition could not be read again (${unread}), so this is judged on the copy read ${loop.definitionRead || "before"}.`
       : "Judged on its definition as just read from the tracker: put it right there, then read it again." }));
   }
-  if (worker && worker.login.state !== "in") {
-    body.append(h("p", {}, `Its worker ${worker.name} is `, h("strong", { text: worker.login.line }),
-      worker.login.state === "unknown" ? `; ${worker.engine} could not say. The first session will say if it cannot start.`
-        : worker.engine === "opencode" ? ". What it needs:" : ". Log in to the account once, in a terminal:"));
-    if (worker.login.state !== "unknown") body.append(h("pre", { class: "mono", text: worker.loginCommand }));
+  if (signedOut.length > 1) body.append(h("p", { text: `None of the accounts of its worker ${loop.worker} is known to be signed in; one is enough.` }));
+  for (const account of signedOut) {
+    body.append(h("p", {}, signedOut.length > 1 ? "" : `The account of its worker ${loop.worker}, `, h("strong", { text: account.name }), signedOut.length > 1 ? " is " : ", is ", h("strong", { text: account.login.line }),
+      account.login.state === "unknown" ? `; ${account.engine} could not say. The first session will say if it cannot start.`
+        : account.engine === "opencode" ? ". What it needs:" : ". Log in to the account once, in a terminal:"));
+    if (account.login.state !== "unknown") body.append(h("pre", { class: "mono", text: account.loginCommand }));
   }
   const buttons = $("before-buttons");
   buttons.replaceChildren(h("span", {},
     h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
     loop.missing.length ? h("button", { type: "button", onclick: () => { dialog.close(); startLoop(loop.name, anew); } }, "Read definition again") : null,
     loop.missing.length ? h("button", { type: "button", onclick: () => { dialog.close(); editLoop(loop.name, loop.missing); } }, "Set them") : null,
-    worker && worker.login.state !== "in" ? h("button", { type: "button", onclick: async () => {
+    signedOut.length ? h("button", { type: "button", onclick: async () => {
       dialog.close();
       await loadAccounts(true).catch(failed);
       startLoop(loop.name, anew);
@@ -1622,12 +1607,12 @@ async function toggleAuto(name, canStart) {
     const following = state.loops.filter((l) => l.like === name && endedEmpty(l.status) && !l.status.busy && !l.missing.length);
     if (canStart) await startLoop(name);
     if (following.length) await loadAccounts(false).catch(() => null);
-    // Those in a folder of one just started would be refused, and those whose worker is not logged
+    // Those in a folder of one just started would be refused, and those with no account signed
     // in could run nothing: their rows say why.
     const taken = new Set(Object.values(original.repos));
     for (const loop of following) {
-      const worker = workerOf(loop.worker);
-      if (worker && ["out", "no-folder"].includes(worker.login.state)) continue;
+      const mayUse = loopAccounts(loop.worker);
+      if (mayUse.length && mayUse.every(isOut)) continue;
       const folders = Object.values(loop.repos);
       if (folders.some((folder) => taken.has(folder))) continue;
       folders.forEach((folder) => taken.add(folder));
@@ -1971,22 +1956,21 @@ function arrange() {
 // The run settings, edited a layer at a time: each key either set in this layer or left to the
 // layers beneath, whose value and source it shows.
 
-// A worker's rule in workerTags, in words; empty when it takes any item.
+// An account's rule in accountTags, in words; empty when it takes any item.
 function tagRuleText(rule) {
   const { require = [], exclude = [] } = rule || {};
   return [require.length ? `must have ${require.join(" and ")}` : "", exclude.length ? `must not have ${exclude.join(" or ")}` : ""].filter(Boolean).join(", ");
 }
 
 // `tags` is a promise of the tracker's tags, {tag: name}, for a loop that is there to ask: only its
-// settings may say workerTags, so without it that setting is left out. `leftOut` gives, for a
-// worker's name, why auto cannot pick it though autoWorkers lets it take part: {text, title}, or null.
-function settingsEditor(own, beneath, tags, leftOut) {
+// settings may say accountTags, so without it that setting is left out.
+function settingsEditor(own, beneath, tags) {
   const rows = [];
   const container = h("div");
   for (const key of Object.keys(SETTINGS)) {
-    if (key === "workerTags" && !tags) continue;
+    if (key === "accountTags" && !tags) continue;
     const isSet = Object.prototype.hasOwnProperty.call(own || {}, key);
-    const row = settingRow(key, isSet ? own[key] : undefined, beneath[key], tags, leftOut);
+    const row = settingRow(key, isSet ? own[key] : undefined, beneath[key], tags);
     rows.push(row);
     container.append(row.el);
   }
@@ -2006,7 +1990,7 @@ function settingsEditor(own, beneath, tags, leftOut) {
   };
 }
 
-function settingRow(key, value, beneath, tags, leftOut) {
+function settingRow(key, value, beneath, tags) {
   const here = h("input", { type: "checkbox" });
   const from = h("span", { class: "from" });
   const control = h("div", { class: "control" });
@@ -2021,82 +2005,12 @@ function settingRow(key, value, beneath, tags, leftOut) {
   let collect;
   let inputs = [];
 
-  if (key === "routes") {
-    const pairs = {};
-    for (const name of ROUTE_KEYS) {
-      const route = (value && value[name]) || (beneath.value && beneath.value[name]) || {};
-      const model = h("input", { class: "short", value: route.model || "", "aria-label": `${name} model` });
-      const effort = h("input", { class: "short", value: route.effort || "", "aria-label": `${name} effort` });
-      pairs[name] = { model, effort, set: !!(value && value[name]) };
-      inputs.push(model, effort);
-      control.append(h("span", { class: "group" }, h("span", { class: "sub", text: name }), model, effort));
-    }
-    // A layer's routes replace only the routes it names, so only those that differ from beneath
-    // are written.
-    collect = () => {
-      const out = {};
-      for (const [name, pair] of Object.entries(pairs)) {
-        const route = { model: pair.model.value.trim(), effort: pair.effort.value.trim() };
-        const under = (beneath.value || {})[name] || {};
-        if (pair.set || route.model !== under.model || route.effort !== under.effort) out[name] = route;
-      }
-      return out;
-    };
-  } else if (ROSTERS[key]) {
-    // Like routes, but either half may be left empty: the engine's default model, routes' effort.
-    const pairs = {};
-    for (const name of ROUTE_KEYS) {
-      const route = (value && value[name]) || (beneath.value && beneath.value[name]) || {};
-      const [model, effort] = rosterRouteInputs(key, route, name);
-      pairs[name] = { model, effort, set: !!(value && value[name]) };
-      inputs.push(model, effort);
-      control.append(h("span", { class: "group" }, h("span", { class: "sub", text: name }), model, effort));
-    }
-    collect = () => {
-      const out = {};
-      for (const [name, pair] of Object.entries(pairs)) {
-        const route = {};
-        if (pair.model.value.trim()) route.model = pair.model.value.trim();
-        if (pair.effort.value.trim()) route.effort = pair.effort.value.trim();
-        const under = (beneath.value || {})[name] || {};
-        if (pair.set || (route.model || "") !== (under.model || "") || (route.effort || "") !== (under.effort || "")) out[name] = route;
-      }
-      return out;
-    };
-  } else if (key === "autoWorkers") {
-    // A select for each worker of the machine, and for any name set here that no worker has now,
-    // kept as it is; empty is the layers' beneath, or the worker's engine's default.
-    const under = beneath.value || {};
-    const names = [...(state.settings.workers || []).map((w) => w.name), ...Object.keys(value || {})];
-    const selects = {};
-    for (const name of [...new Set(names)]) {
-      const worker = (state.settings.workers || []).find((w) => w.name === name);
-      const left = under[name] || (worker ? autoDefault(worker) : "include");
-      const select = h("select", { "aria-label": `${name} in auto` },
-        h("option", { value: "", selected: !(value && value[name]) }, `as beneath: ${left}`),
-        AUTO_MODES.map((m) => h("option", { value: m, selected: !!(value && value[name] === m) }, m)));
-      selects[name] = select;
-      inputs.push(select);
-      const why = worker && leftOut ? leftOut(name) : null;
-      const note = why && h("span", { class: "sub left-out", text: why.text, title: why.title || null });
-      control.append(h("span", { class: "group auto-worker" }, h("span", { class: "sub", text: name }), select, note));
-      if (note) {
-        const show = () => { note.hidden = (select.value || left) === "exclude"; };
-        select.addEventListener("change", show);
-        show();
-      }
-    }
-    collect = () => {
-      const out = {};
-      for (const [name, select] of Object.entries(selects)) if (select.value) out[name] = select.value;
-      return out;
-    };
-  } else if (key === "workerTags") {
-    // For each worker, and any name set here that no worker has now, the tags an item must and must
+  if (key === "accountTags") {
+    // For each account, and any name set here that no account has now, the tags an item must and must
     // not have: each a chip to click off, and a select to add one of the tracker's. A tag the
     // tracker no longer has stays until it is taken off.
     const under = beneath.value || {};
-    const names = [...(state.settings.workers || []).map((w) => w.name), ...Object.keys(under), ...Object.keys(value || {})];
+    const names = [...(state.settings.accounts || []).map((a) => a.name), ...Object.keys(under), ...Object.keys(value || {})];
     const rules = {};
     let known = {};
     const note = h("div", { class: "sub", text: "Reading the tracker's tags..." });
@@ -2133,7 +2047,7 @@ function settingRow(key, value, beneath, tags, leftOut) {
       note.textContent = "The tracker has no tags.";
       drawRules();
     }, (error) => { note.textContent = `${error.message} The rules here are kept as they are.`; });
-    // Only the workers whose rule is not the one beneath are written; one cleared here is written
+    // Only the accounts whose rule is not the one beneath are written; one cleared here is written
     // empty, since its rule beneath would hold otherwise.
     collect = () => {
       const out = {};
@@ -2144,12 +2058,6 @@ function settingRow(key, value, beneath, tags, leftOut) {
       }
       return out;
     };
-  } else if (key === "escalation") {
-    const model = h("input", { class: "short", value: (shown || {}).model || "", "aria-label": "model" });
-    const effort = h("input", { class: "short", value: (shown || {}).effort || "", "aria-label": "effort" });
-    inputs = [model, effort];
-    control.append(h("span", { class: "group" }, "model", model, "effort", effort));
-    collect = () => ({ model: model.value.trim(), effort: effort.value.trim() });
   } else if (key === "buildAfterTriage") {
     const boxes = COMPLEXITIES.map((c) => {
       const box = h("input", { type: "checkbox", value: c, checked: (shown || []).includes(c) });
@@ -2158,21 +2066,6 @@ function settingRow(key, value, beneath, tags, leftOut) {
       return box;
     });
     collect = () => boxes.filter((b) => b.checked).map((b) => b.value);
-  } else if (key === "trial") {
-    const t = shown || { until: "", complexity: "medium", upTo: 3, route: { model: "", effort: "" } };
-    const none = h("input", { type: "checkbox", checked: shown === null });
-    const until = h("input", { type: "date", value: t.until || "" });
-    const complexity = h("select", {}, COMPLEXITIES.map((c) => h("option", { value: c, selected: c === t.complexity }, c)));
-    const upTo = h("input", { type: "number", min: "0", step: "1", class: "short", value: t.upTo ?? "" });
-    const model = h("input", { class: "short", value: (t.route || {}).model || "", "aria-label": "model" });
-    const effort = h("input", { class: "short", value: (t.route || {}).effort || "", "aria-label": "effort" });
-    inputs = [none, until, complexity, upTo, model, effort];
-    control.append(h("label", { class: "group" }, none, "none"),
-      h("span", { class: "group" }, "until", until), h("span", { class: "group" }, complexity, "up to", upTo, "points"),
-      h("span", { class: "group" }, "on", model, effort));
-    collect = () => none.checked ? null : {
-      until: until.value, complexity: complexity.value, upTo: Number(upTo.value), route: { model: model.value.trim(), effort: effort.value.trim() },
-    };
   } else if (key === "push" || key === "autoStart" || key === "transcribeOnly") {
     const box = h("input", { type: "checkbox", checked: !!shown });
     inputs = [box];
@@ -2201,7 +2094,7 @@ function settingRow(key, value, beneath, tags, leftOut) {
       return more && typeof more === "object" && !Array.isArray(more) ? { ...more, engine: select.value } : { engine: select.value, keys: more };
     };
   } else if (key === "model" || key === "scratchDir") {
-    const input = h("input", { value: shown || "", placeholder: key === "model" ? "none: each route's own" : "the loop's own folder" });
+    const input = h("input", { value: shown || "", placeholder: key === "model" ? "none: each choice's own" : "the loop's own folder" });
     inputs = [input];
     control.append(input);
     collect = () => input.value.trim() || null;
@@ -2240,7 +2133,7 @@ function beneathOf(layers) {
     let from = "the app";
     for (const [name, layer] of layers) {
       if (layer && Object.prototype.hasOwnProperty.call(layer, key)) {
-        value = ROUTE_SETTINGS.includes(key) ? { ...(value || {}), ...copy(layer[key]) } : copy(layer[key]);
+        value = MERGED_SETTINGS.includes(key) ? { ...(value || {}), ...copy(layer[key]) } : copy(layer[key]);
         from = name;
       }
     }
@@ -2248,6 +2141,208 @@ function beneathOf(layers) {
   }
   return out;
 }
+
+// What runs each kind of work (item work-page): the rows of a worker's `work`, and a loop's over it
+// (docs/settings.md; work.py), one editor for both.
+
+// The rows (config.WORK_ROWS), each as the page names it, with what it is for.
+const WORK_ROWS = [
+  ["triage", "triage", "Items with no level yet, and those still to be planned."],
+  ["trivial", "trivial", ""],
+  ["low", "low", ""],
+  ["medium", "medium", ""],
+  ["high", "high", ""],
+  ["retry", "after a failed build", "A build of an item its own line's model has had its go at."],
+  ["merge", "merge conflicts", "A session that settles a merge, when pushing."],
+  ["voice", "voice messages", "The call that cleans up a transcript."],
+  ["file", "quick-adds", "The call that files an item from a request."],
+];
+const ROW_NAMES = Object.fromEntries(WORK_ROWS.map(([row, name]) => [row, name]));
+// Without one of these the work is still done, on another line: loop.Run._retry and _merge_choices.
+const INSTEAD = { retry: "a failed build stays on its item's own line", merge: "a merge goes by the lines for items" };
+
+const rawAccount = (name) => ((state.settings || {}).accounts || []).find((a) => a.name === name);
+const rawWorker = (name) => ((state.settings || {}).workers || []).find((w) => w.name === name);
+
+// A row as the settings hold it - a list of choices, one alone, or nothing - as a list.
+const choicesOf = (given) => (!given ? [] : Array.isArray(given) ? given : [given]);
+
+// The engine of a choice: its own, or that of the accounts it names.
+const choiceEngine = (choice) => choice.engine || engineOf(rawAccount((choice.accounts || [])[0]) || {});
+
+// The accounts of `mine` that a choice may run on, as work.choices finds them.
+const servedBy = (choice, mine) => mine.filter((name) => (choice.accounts ? choice.accounts.includes(name)
+  : rawAccount(name) && engineOf(rawAccount(name)) === choice.engine));
+
+const takesRow = (worker, row) => choicesOf((worker.work || {})[row]).some((c) => servedBy(c, worker.accounts || []).length);
+
+// A row in words, those of one priority together: "Codex sol/medium or Claude sonnet, then a opus".
+// With `fills`, what each engine gets for a model or an effort left out, that is said too.
+function rowText(choices, row, fills) {
+  const byPriority = new Map();
+  for (const choice of choices) {
+    const fill = (fills && (fills[choiceEngine(choice)] || {})[row]) || {};
+    const route = [choice.model || fill.model, choice.effort || fill.effort].filter(Boolean).join("/");
+    const who = choice.accounts ? choice.accounts.join(", ") : `any ${PROGRAMS[choice.engine].label}`;
+    const priority = choice.priority || 1;
+    byPriority.set(priority, [...(byPriority.get(priority) || []), [who, route].filter(Boolean).join(" ")]);
+  }
+  return [...byPriority.entries()].sort(([a], [b]) => a - b).map(([, said]) => said.join(" or ")).join(", then ") || "not taken";
+}
+
+// A worker's table in short, for its card: the rows that say the same are on one line.
+function workInShort(worker) {
+  const lines = new Map();
+  for (const [row, name] of WORK_ROWS) {
+    const text = rowText(choicesOf((worker.work || {})[row]), row);
+    lines.set(text, [...(lines.get(text) || []), name]);
+  }
+  return h("dl", { class: "work-short" }, [...lines].flatMap(([text, names]) =>
+    [h("dt", { text: names.join(", ") }), h("dd", { class: text === "not taken" ? "sub" : "", text })]));
+}
+
+// The editor. `own` is the rows set here. `accounts` gives the names of the worker's accounts now, as
+// the form has them, and `fills` is as the server says it. For a loop, `beneath` gives what a row not
+// set here is: {from, choices}; a worker's own table has none. `worker` is the name of the worker whose
+// table it is, which the form knows better than the settings. `draw` is for when what it is given changed.
+function workEditor({ own, accounts, fills, beneath, worker }) {
+  const rows = WORK_ROWS.map(([row, name, about]) => {
+    const isSet = Object.prototype.hasOwnProperty.call(own || {}, row);
+    return { row, name, about, set: !beneath || isSet, choices: choicesOf((own || {})[row]).map(toForm), el: h("div", { class: "work-row" }) };
+  });
+
+  // A choice as the form holds it: `named` when it is for particular accounts of its engine.
+  function toForm(choice) {
+    return { engine: choiceEngine(choice), named: !!choice.accounts, accounts: [...(choice.accounts || [])],
+      model: choice.model || "", effort: choice.effort || "", priority: String(choice.priority || 1) };
+  }
+  function toSettings(c) {
+    const out = c.named ? { accounts: [...c.accounts] } : { engine: c.engine };
+    if (c.model.trim()) out.model = c.model.trim();
+    if (c.effort.trim()) out.effort = c.effort.trim();
+    if (c.priority.trim() && Number(c.priority) !== 1) out.priority = Number(c.priority);
+    return out;
+  }
+  const onEngine = (engine) => accounts().filter((name) => engineOf(rawAccount(name) || {}) === engine);
+
+  function firstChoice() {
+    const first = rawAccount(accounts()[0]);
+    return toForm({ engine: first ? engineOf(first) : "claude" });
+  }
+
+  function choiceLine(r, c, index) {
+    const label = `${r.name}, choice ${index + 1}`;
+    const again = () => drawRow(r);
+    const who = h("select", { class: "who", "aria-label": `${label}: who` }, ENGINE_NAMES.flatMap((engine) => [
+      h("option", { value: `any ${engine}`, selected: c.engine === engine && !c.named }, `any ${PROGRAMS[engine].label} account`),
+      // Particular ones only where there are any to choose from.
+      onEngine(engine).length || (c.named && c.engine === engine)
+        ? h("option", { value: `named ${engine}`, selected: c.engine === engine && c.named }, `particular ${PROGRAMS[engine].label} accounts`) : null]));
+    who.addEventListener("change", () => {
+      const [kind, engine] = who.value.split(" ");
+      // A model is one provider's: it does not go with the choice to another.
+      if (engine !== c.engine) Object.assign(c, { model: "", effort: "", accounts: [] });
+      Object.assign(c, { engine, named: kind === "named" });
+      if (c.named && !c.accounts.length && onEngine(engine).length === 1) c.accounts = onEngine(engine);
+      again();
+    });
+    // Those of the worker, and any named here that are not.
+    const names = c.named ? [...new Set([...onEngine(c.engine), ...c.accounts])] : [];
+    const boxes = names.map((name) => {
+      const box = h("input", { type: "checkbox", checked: c.accounts.includes(name), "aria-label": `${label}: ${name}` });
+      box.addEventListener("change", () => {
+        c.accounts = names.filter((n) => (n === name ? box.checked : c.accounts.includes(n)));
+        again();
+      });
+      return h("label", { class: "group" }, box, name);
+    });
+    const [model, effort] = rosterInputs(c.engine, c, label, (fills[c.engine] || {})[r.row] || {});
+    model.addEventListener("input", () => { c.model = model.value; });
+    effort.addEventListener("input", () => { c.effort = effort.value; });
+    const priority = h("input", { type: "number", class: "priority", min: "1", step: "1", value: c.priority, "aria-label": `${label}: priority`,
+      title: "1 goes first; among equals, the account with the most usage left" });
+    priority.addEventListener("input", () => { c.priority = priority.value; });
+    const off = h("button", { type: "button", class: "small", "aria-label": `${label}: take it off`, title: "Take this choice off", text: "\u00d7" });
+    off.addEventListener("click", () => { r.choices.splice(index, 1); again(); });
+    const mine = accounts();
+    const strangers = c.named ? c.accounts.filter((name) => !mine.includes(name)) : [];
+    const warning = !c.named && !onEngine(c.engine).length ? `no account of this worker is on ${PROGRAMS[c.engine].label}`
+      : c.named && !c.accounts.length ? "no account is chosen"
+      : strangers.length ? `${strangers.join(", ")} ${strangers.length === 1 ? "is not an account" : "are not accounts"} of this worker` : "";
+    return h("div", { class: "choice", "data-choice": String(index) }, who, boxes.length ? h("span", { class: "named" }, boxes) : null,
+      h("span", { class: "route" }, model, effort), h("label", { class: "group sub" }, "priority", priority), off,
+      warning ? h("span", { class: "warning", text: warning }) : null);
+  }
+
+  // Drawn anew when a choice comes, goes or changes who it is for; typing leaves it be.
+  function drawRow(r) {
+    const focused = r.el.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : null;
+    const under = beneath ? beneath(r.row) : null;
+    const shown = r.set ? r.choices.map(toSettings) : under.choices;
+    const parts = [];
+    if (beneath) {
+      const mode = !r.set ? "beneath" : r.choices.length ? "here" : "none";
+      const select = h("select", { class: "mode", "aria-label": `${r.name}: set here` },
+        [["beneath", `as ${under.from}`], ["here", "set here"], ["none", "not taken"]].map(([value, text]) => h("option", { value, selected: value === mode }, text)));
+      select.addEventListener("change", () => {
+        r.set = select.value !== "beneath";
+        // Set here begins as what it was.
+        r.choices = select.value !== "here" ? [] : under.choices.length ? under.choices.map(toForm) : [firstChoice()];
+        drawRow(r);
+      });
+      parts.push(h("div", { class: "group" }, select, r.set ? null : h("span", { class: "sub", text: rowText(under.choices, r.row, fills) })));
+    }
+    if (r.set) {
+      parts.push(...r.choices.map((c, index) => choiceLine(r, c, index)));
+      const add = h("button", { type: "button", class: "small", "aria-label": `${r.name}: add a choice`, text: "Add a choice" });
+      add.addEventListener("click", () => { r.choices.push(firstChoice()); drawRow(r); });
+      parts.push(h("div", { class: "group" }, r.choices.length || beneath ? null : h("span", { class: "sub", text: "not taken" }), add));
+    }
+    if (!shown.length && INSTEAD[r.row]) parts.push(h("span", { class: "sub", text: INSTEAD[r.row] }));
+    const mine = accounts();
+    const taken = shown.some((c) => servedBy(c, mine).length)
+      // The worker as the settings have it, but for the one being edited here.
+      || ((state.settings || {}).workers || []).some((w) => (beneath || w.name !== worker) && takesRow(w, r.row));
+    if (!taken && !INSTEAD[r.row]) parts.push(h("span", { class: "warning", text: "no worker of this machine takes this work" }));
+    r.el.replaceChildren(h("div", { class: "row-name" }, r.name, r.about ? h("span", { class: "sub", text: r.about }) : null),
+      h("div", { class: "choices" }, parts));
+    if (focused) {
+      const again = [...r.el.querySelectorAll("[aria-label]")].find((e) => e.getAttribute("aria-label") === focused);
+      // The choice taken off is not there to have the keyboard: the row's last button has it.
+      (again || [...r.el.querySelectorAll("button, select")].pop()).focus();
+    }
+  }
+
+  const draw = () => rows.forEach(drawRow);
+  draw();
+  return {
+    el: h("div", { class: "work-table" }, rows.map((r) => r.el)),
+    draw,
+    // The rows set here. A loop's that is not taken is null; a worker's is left out.
+    collect() {
+      const out = {};
+      for (const r of rows) {
+        if (r.set && r.choices.length) out[r.row] = r.choices.map(toSettings);
+        else if (r.set && beneath) out[r.row] = null;
+      }
+      return out;
+    },
+    // Marks what a refusal names, `...work.low[1].effort`; any other field clears the marks.
+    mark(field) {
+      for (const el of rows.flatMap((r) => [...r.el.querySelectorAll(".wrong")])) el.classList.remove("wrong");
+      const named = /(?:^|\.)work\.([a-z]+)(?:\[(\d+)\])?(?:\.([a-z]+))?/.exec(field);
+      const r = named && rows.find((each) => each.row === named[1]);
+      if (!r) return;
+      const line = named[2] === undefined ? r.el : r.el.querySelector(`[data-choice="${named[2]}"]`) || r.el;
+      const part = { engine: ".who", accounts: ".who, .named input", model: ".route input:first-child", effort: ".route input:last-child", priority: ".priority" }[named[3]];
+      for (const el of line.querySelectorAll(part || "select, input")) el.classList.add("wrong");
+      line.scrollIntoView({ block: "nearest" });
+    },
+  };
+}
+
+// Whether a refused field is one of a table's: the rest of a form has fields of the same names.
+const isWork = (field) => /(^|\.)work(\.|$)/.test(field);
 
 function field(label, what, control, name) {
   return h("div", { class: "field", "data-field": name || "" },
@@ -2357,45 +2452,39 @@ function markInputs(root, field) {
   }
 }
 
-// The worker select's "auto" (item auto-worker-choice): not a worker, but the loop picking one
-// before each item it takes afresh, among those the run setting autoWorkers lets take part (item
-// auto-select-agent-modes) that reach its tracker as it does. It needs a server to reach the
-// tracker with: the loop's own, or a worker's.
-function autoOption(selected, ownServer) {
-  const able = state.settings.workers || [];
-  const usable = able.some((w) => ownServer || w.overseer);
-  return h("option", {
-    value: "auto", selected, disabled: !usable,
-    title: "Picks a worker before each item, among those autoWorkers lets take part, by the 5-hour and weekly usage each has left, the other loops at work and on this tracker, spreading the work",
-  }, "auto - picks among the workers autoWorkers lets take part" + (usable ? "" : able.length ? " (no server)" : " (none)"));
+// The workers a loop may be on, for its select; one with no server needs the loop to have its own.
+function workerOptions(chosen, server) {
+  return (state.settings.workers || []).map((w) => h("option", { value: w.name, selected: w.name === chosen, disabled: !w.overseer && !server },
+    w.name + (!w.overseer && !server ? " (no server)" : (w.accounts || []).length ? "" : " (no accounts)")));
 }
 
-// Why an auto pick leaves a worker out (item auto-left-out), as the server judged the settings it
-// last read: for one loop, and for the machine's defaults, over its loops on auto.
-function loopLeftOut(name) {
-  return (worker) => {
-    const why = (state.autoLeftOut[name] || {})[worker];
-    return why ? { text: `auto cannot pick it here: it ${why}` } : null;
-  };
+// The table of a loop (workEditor), with the heading and the note over it: {el, draw, collect, mark}.
+// `worker` gives the name of the worker its form has chosen; `base` is the loop it is a copy of, whose
+// rows lie between its worker's and its own.
+function loopWork(raw, worker, fills, base) {
+  const theirs = ((base && base.settings) || {}).work || {};
+  const table = workEditor({
+    own: (raw.settings || {}).work, fills: fills || state.fills,
+    accounts: () => (rawWorker(worker()) || {}).accounts || [],
+    beneath: (row) => (Object.prototype.hasOwnProperty.call(theirs, row) ? { from: `${base.name}'s`, choices: choicesOf(theirs[row]) }
+      : { from: "the worker's", choices: choicesOf(((rawWorker(worker()) || {}).work || {})[row]) }),
+  });
+  return { ...table, el: h("div", {}, h("h3", { text: "What runs its work" }),
+    h("p", { class: "note", text: "Each kind of work goes as its worker's table says, unless this loop sets it here. Priority 1 goes first; among equals, the account with the most usage left takes it." }), table.el) };
 }
 
-function machineLeftOut(worker) {
-  const loops = state.settings.loops || [];
-  const reasons = new Map();
-  for (const loop of loops) {
-    // A copy says only what is not its original's.
-    const base = loops.find((l) => l.name === loop.like) || {};
-    const modeIn = (l) => ((l.settings || {}).autoWorkers || {})[worker];
-    if ((loop.worker || base.worker) !== "auto" || (modeIn(loop) || modeIn(base)) === "exclude") continue;
-    const why = (state.autoLeftOut[loop.name] || {})[worker];
-    if (why) reasons.set(why, [...(reasons.get(why) || []), loop.name]);
-  }
-  if (!reasons.size) return null;
-  const all = [...reasons];
-  return {
-    text: all.map(([why, names]) => `left out of ${names.length} ${names.length === 1 ? "loop" : "loops"} on auto: it ${why}`).join("; "),
-    title: all.map(([, names]) => names.join(", ")).join("; "),
-  };
+// A loop's run settings as its form has them: the table's rows are one of them.
+function loopSettings(settingsPart, workPart) {
+  const work = workPart.collect();
+  return { ...(Object.keys(work).length ? { work } : {}), ...settingsPart.collect() };
+}
+
+// Marks a refused field of a loop's form, in the part it is in.
+function markLoop(root, settingsPart, workPart, f) {
+  const work = isWork(f);
+  markInputs(root, work ? "" : f);
+  workPart.mark(f);
+  if (!work) settingsPart.mark(f.replace(/^loops\[\d+\]\./, "").replace(/^settings\./, ""));
 }
 
 // The tags of a loop's tracker, {tag: name}, asked for as its form opens: the form does not wait.
@@ -2427,12 +2516,9 @@ async function editLoop(name, problems, copyOf) {
     editCopy(name, raw, loops.find((l) => l.name === raw.like), problems);
     return;
   }
-  if (!name && state.accounts) {
-    const fallback = state.accounts.workers.find((w) => w.default);
-    if (fallback) raw.worker = fallback.name;
-  }
   const root = h("div");
   let settingsPart = null;
+  let workPart = null;
   const tags = loopTags(name);
   const nameInput = h("input", { value: raw.name, required: true, pattern: "[a-z0-9_-]+" });
   // A loop keeps its tracker: the form changes where its repositories are, not what it works.
@@ -2444,9 +2530,7 @@ async function editLoop(name, problems, copyOf) {
 
   const draw = () => {
     const named = shown && shown.definition;
-    worker.replaceChildren(autoOption(raw.worker === "auto", raw.overseer), ...(state.settings.workers || []).map((w) => h("option", {
-      value: w.name, selected: w.name === raw.worker, disabled: !w.overseer && !raw.overseer,
-    }, w.name + (!w.overseer && !raw.overseer ? " (no server)" : ""))));
+    worker.replaceChildren(...workerOptions(raw.worker, raw.overseer));
     placesBox.replaceChildren();
     if (named) {
       placesBox.append(h("h3", { text: "Where each repository is on this machine" }));
@@ -2460,29 +2544,27 @@ async function editLoop(name, problems, copyOf) {
       }
     }
     const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults]]);
-    settingsPart = settingsEditor(raw.settings || {}, beneath, tags, loopLeftOut(name));
+    settingsPart = settingsEditor(raw.settings || {}, beneath, tags);
+    workPart = loopWork(raw, () => worker.value, shown && shown.fills);
     if (!named) placesBox.append(h("p", { class: "sub", text: "Its repositories are named by the definition beside its tracker, read when the loop first starts." }));
-    settingsBox.replaceChildren(h("h3", { text: "Run settings" }), settingsPart.el);
+    settingsBox.replaceChildren(workPart.el, h("h3", { text: "Run settings" }), settingsPart.el);
   };
-  worker.addEventListener("change", () => { raw.worker = worker.value; });
+  worker.addEventListener("change", () => workPart.draw());
   draw();
   root.append(
     field("name", "The page's name for the loop, unique on this machine: lower case, digits, - and _.", nameInput, "name"),
     field("tracker", "The tracker it reads its project from.", project, "tracker"),
-    field("worker", "The account it runs on, and the server and key it reaches the tracker with.", worker, "worker"),
+    field("worker", "Whose accounts do its work, and the server and key it reaches the tracker with.", worker, "worker"),
     placesBox, settingsBox);
 
   const body = {
     el: root,
-    mark(f) {
-      markInputs(root, f);
-      if (settingsPart) settingsPart.mark(f.replace(/^loops\[\d+\]\./, "").replace(/^settings\./, ""));
-    },
+    mark: (f) => markLoop(root, settingsPart, workPart, f),
   };
   const save = async () => {
     const loop = {
       ...raw, name: nameInput.value.trim(), worker: worker.value,
-      repos: {}, places: {}, settings: settingsPart.collect(),
+      repos: {}, places: {}, settings: loopSettings(settingsPart, workPart),
     };
     for (const input of root.querySelectorAll("[data-repo]")) if (input.value.trim()) loop.repos[input.dataset.repo] = input.value.trim();
     for (const input of root.querySelectorAll("[data-place]")) if (input.value.trim()) loop.places[input.dataset.place] = input.value.trim();
@@ -2600,7 +2682,7 @@ async function addFromTracker() {
     const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults], ["the project", shown.settings]]);
     settingsPart = settingsEditor({}, beneath);
     parts.push(h("h3", { text: "Run settings" }), settingsPart.el,
-      h("p", { class: "sub", text: "Which items each worker may take, by the tracker's tags, is set in the loop's Edit once it is added." }));
+      h("p", { class: "sub", text: "What runs its work is as its worker's table says. Its own rows over that, and which items each account may take by the tracker's tags, are set in the loop's Edit once it is added." }));
     // A part left out is null, which replaceChildren would write as text.
     shownBox.replaceChildren(...parts.filter(Boolean));
     offerFolders();
@@ -2658,7 +2740,7 @@ async function addFromTracker() {
     field("address", "Overseer's address of the tracker, as its page shows it - or its name on the worker's server.",
       h("span", { class: "group address" }, addressInput, readButton), "address"),
     field("key file", "The file holding the agents' key for that server. Its path is kept; the key is never read here.", keyInput, "keyFile"),
-    field("worker", "The account it runs on.", worker, "worker"),
+    field("worker", "Whose accounts do its work.", worker, "worker"),
     field("paste a key", "Or paste the key itself, for the address's server or else the worker's: it is checked with the server, kept in a file only you can read, and its path goes in key file.",
       pasteKey(keyInput, () => ({ address: addressInput.value.trim(), worker: worker.value })), "key"),
     shownBox);
@@ -2707,12 +2789,9 @@ function editCopy(name, raw, base, problems) {
   const nameInput = h("input", { value: raw.name, required: true, pattern: "[a-z0-9_-]+" });
   const worker = h("select", {},
     h("option", { value: "", selected: raw.worker === undefined }, `as ${base.name}: ${base.worker}`),
-    autoOption(raw.worker === "auto", ownServer(raw, base)),
-    (state.settings.workers || []).map((w) => h("option", {
-      value: w.name, selected: w.name === raw.worker, disabled: !w.overseer && !ownServer(raw, base),
-    }, w.name + (!w.overseer && !ownServer(raw, base) ? " (no server)" : ""))));
+    workerOptions(raw.worker, ownServer(raw, base)));
   const greyed = () => worker.classList.toggle("copied", worker.value === "");
-  worker.addEventListener("change", greyed);
+  worker.addEventListener("change", () => { greyed(); workPart.draw(); });
   greyed();
   // A folder left empty is the original's, shown greyed in its place.
   const folder = (kind, key, own, theirs, what) =>
@@ -2751,20 +2830,18 @@ function editCopy(name, raw, base, problems) {
   });
   const beneath = beneathOf([["the app", state.appDefaults], ["this machine", state.settings.defaults],
     [`the loop ${base.name}`, base.settings]]);
-  const settingsPart = settingsEditor(raw.settings || {}, beneath, loopTags(base.name),
-    loopLeftOut(state.autoLeftOut[raw.name] ? raw.name : base.name));
+  const settingsPart = settingsEditor(raw.settings || {}, beneath, loopTags(base.name));
+  const original = (state.loops || []).find((l) => l.name === base.name);
+  const workPart = loopWork(raw, () => worker.value || base.worker, original && original.fills, base);
   root.append(
     field("name", "The page's name for the loop, unique on this machine: lower case, digits, - and _.", nameInput, "name"),
     field("copy of", `What is not set here is ${base.name}'s, and follows it when it changes.`, h("strong", { text: base.name }), "like"),
     field("tracker", "The original's.", h("select", { disabled: true }, h("option", {}, base.tracker)), "tracker"),
-    field("worker", "The account it runs on: another one than the original's, to run on its usage.", worker, "worker"),
-    placesBox, h("h3", { text: "Run settings" }), settingsPart.el);
+    field("worker", "Whose accounts do its work: another one than the original's, to run on its usage.", worker, "worker"),
+    placesBox, workPart.el, h("h3", { text: "Run settings" }), settingsPart.el);
   const body = {
     el: root,
-    mark(f) {
-      markInputs(root, f);
-      settingsPart.mark(f.replace(/^loops\[\d+\]\./, "").replace(/^settings\./, ""));
-    },
+    mark: (f) => markLoop(root, settingsPart, workPart, f),
   };
   const save = async () => {
     // Only what the copy gives itself: the rest stays the original's.
@@ -2777,7 +2854,7 @@ function editCopy(name, raw, base, problems) {
       for (const input of root.querySelectorAll(`[data-${kind}]`)) if (input.value.trim()) out[input.dataset[kind]] = input.value.trim();
       return out;
     };
-    for (const [key, value] of [["repos", own("repo")], ["places", own("place")], ["settings", settingsPart.collect()]]) {
+    for (const [key, value] of [["repos", own("repo")], ["places", own("place")], ["settings", loopSettings(settingsPart, workPart)]]) {
       if (Object.keys(value).length) loop[key] = value;
       else delete loop[key];
     }
@@ -2812,7 +2889,7 @@ $("arrange-cancel").addEventListener("click", () => $("arrange-dialog").close())
 $("stop-all-finish").addEventListener("click", () => stopAll(false, $("stop-all-quit").checked));
 $("stop-all-kill").addEventListener("click", () => stopAll(true, $("stop-all-quit").checked));
 
-// This machine: its workers and its settings.
+// This machine: its accounts, its workers and its settings.
 
 async function renderMachine() {
   try {
@@ -2821,12 +2898,12 @@ async function renderMachine() {
     failed(error);
     return;
   }
-  drawWorkers();
+  drawMachine();
   drawMachineSettings();
   loadAccounts(false).catch(failed);
 }
 
-// A worker's last usage, and when it was reported, so that an old line can be told from a new one.
+// An account's last usage, and when it was reported, so that an old line can be told from a new one.
 function usageText(usage) {
   if (!usage || !usage.line) return "";
   // An API key's line is said without a report: it has no allowance to report.
@@ -2838,99 +2915,124 @@ function usageText(usage) {
   return `${line} (reported ${today ? when : `${at.toLocaleDateString([], { weekday: "short" })} ${when}`})`;
 }
 
-// The usage alone is read from the workers' files, not from its program, so it is asked for on each
+// The usage alone is read from the accounts' files, not from its program, so it is asked for on each
 // poll while this view is shown, and the lines are changed in place: redrawing the cards would
-// lose a worker's edit form left open.
+// lose the keyboard's place in them.
 async function readUsage() {
   const data = await api("GET", "/api/usage");
-  for (const [name, usage] of Object.entries(data.workers)) {
-    const said = workerOf(name);
+  for (const [name, usage] of Object.entries(data.accounts)) {
+    const said = accountOf(name);
     if (said) said.usage = usage;
-    const worker = (state.settings.workers || []).find((w) => w.name === name);
-    for (const el of document.querySelectorAll("#workers [data-drawn]")) {
-      if (el.dataset.worker !== name || !worker) continue;
+    const account = rawAccount(name);
+    for (const el of document.querySelectorAll("#accounts [data-drawn]")) {
+      if (el.dataset.account !== name || !account) continue;
       // Put in only when it says something else, so that its button keeps the keyboard.
-      const drawn = el.classList.contains("usage") ? usageLine(worker, usage) : limitCard(worker, usage);
+      const drawn = el.classList.contains("usage") ? usageLine(account, usage) : limitCard(account, usage);
       if (drawn.dataset.drawn !== el.dataset.drawn) el.replaceWith(drawn);
     }
   }
   fitMore();
 }
 
-// The lines of a worker's card that come or change after it is drawn: each has its one line from the
+// The lines of an account's card that come or change after it is drawn: each has its one line from the
 // start, cut where the card ends, so that the cards stay in place (item steady-page).
-function loginLine(worker, said) {
-  const engine = engineOf(worker);
+function loginLine(account, said) {
+  const engine = engineOf(account);
   if (!said) return h("div", { class: "with-more" }, h("span", { class: "problem cut", text: `asking ${engine}...` }));
   const { state: signed, line, trouble } = said.login;
   const lines = [{ text: line, class: signed === "in" ? "" : "problem" }];
   if (trouble) lines.push({ text: trouble, class: "problem" });
-  if ((signed !== "in" || trouble) && said.loginCommand) lines.push({ text: said.loginCommand, pre: true });
-  return h("div", { class: "with-more" }, cut(trouble ? `${line} - ${trouble}` : line, { class: lines.length > 1 || signed !== "in" ? "problem" : "" }),
-    moreButton(`login:${worker.name}`, `All that is said of ${worker.name}'s login`, lines, lines.length - 1));
+  if (said.unusable) lines.push({ text: `no loop picks it: it ${said.unusable}`, class: "problem" });
+  const wrong = signed !== "in" || !!trouble || !!said.unusable;
+  if (wrong && said.loginCommand) lines.push({ text: said.loginCommand, pre: true });
+  return h("div", { class: "with-more" }, cut([line, trouble].filter(Boolean).join(" - "), { class: wrong ? "problem" : "" }),
+    moreButton(`login:${account.name}`, `All that is said of ${account.name}'s login`, lines, lines.length - 1));
 }
 
-function usageLine(worker, usage) {
+function usageLine(account, usage) {
   const text = usageText(usage);
-  return h("div", { class: "usage with-more", "data-worker": worker.name, "data-drawn": text },
-    cut(text, { class: "c-darkcyan mono" }), moreButton(`usage:${worker.name}`, `The whole of ${worker.name}'s usage`, [{ text }]));
+  return h("div", { class: "usage with-more", "data-account": account.name, "data-drawn": text },
+    cut(text, { class: "c-darkcyan mono" }), moreButton(`usage:${account.name}`, `The whole of ${account.name}'s usage`, [{ text }]));
 }
 
-function drawWorkers() {
-  const box = $("workers");
-  box.replaceChildren();
-  const found = $("found");
-  found.replaceChildren();
-  const accounts = state.accounts;
-  const loops = state.settings.loops || [];
-  const original = (l) => (l.like ? loops.find((o) => o.name === l.like) : null);
-  for (const worker of state.settings.workers || []) {
-    const said = accounts ? accounts.workers.find((w) => w.name === worker.name) : null;
-    const overseer = worker.overseer || {};
-    const stranded = loops.filter((l) => (l.worker || (original(l) || {}).worker) === worker.name && !ownServer(l, original(l))).map((l) => l.name);
-    const engine = engineOf(worker);
-    box.append(h("div", { class: "card" },
-      h("div", { class: "head" },
-        h("span", {}, h("strong", { text: worker.name }), h("span", { class: "chip", text: PROGRAMS[engine].label })),
-        h("span", {}, said && said.default ? h("span", { class: "sub", text: "the default for a new loop" }) :
-          h("button", { type: "button", class: "small", onclick: () => setDefault(worker.name) }, "Make it the default"),
-          " ", h("button", { type: "button", class: "small", onclick: () => editWorker(worker.name) }, "Edit"))),
-      h("div", { class: "folder" }, cut(folderText(engine, worker[engine]), { class: "mono" }), said && said.signIn ? cut(said.signIn, { class: "sub" }) : null),
-      loginLine(worker, said),
-      usageLine(worker, said && said.usage),
-      limitCard(worker, said && said.usage),
-      routesText(worker) ? h("div", { class: "sub" }, "its own routes: ", h("span", { class: "mono", text: routesText(worker) })) : null,
-      worker.manager ? h("div", { class: "sub" }, "manager ", h("span", { class: "mono", text: worker.manager }), ": its loops take their items first") : null,
-      worker.assignedOnly ? h("div", { class: "sub", text: "its loops take only the items assigned to its account" }) : null,
-      levelsOf(worker).length < COMPLEXITIES.length ? h("div", { class: "sub" }, "takes only items at level ", h("span", { class: "mono", text: levelsOf(worker).join(", ") })) : null,
-      worker.overseer ? h("div", { class: "sub" }, "server ", h("span", { class: "mono", text: overseer.server || "" }),
-        ", key file ", h("span", { class: "mono", text: overseer.keyFile || "" }))
-        : stranded.length ? h("div", { class: "problem", text: `no server: ${stranded.join(", ")} ${stranded.length === 1 ? "reaches its tracker" : "reach their trackers"} through this worker, and cannot run` })
-        : h("div", { class: "sub", text: "no server of its own: each of its loops names one, as a loop added from a tracker's whole address does" })));
-  }
-  // One line, whether it is still looking or has found any: the form and the settings are under it.
-  const others = accounts ? accounts.found : [];
-  found.append(h("span", { class: "note", text: !accounts ? "Looking for accounts on this machine that no worker names yet..."
-    : others.length ? "Accounts on this machine that no worker names yet:" : "Every account found on this machine has a worker." }),
-    ...others.map((f) => h("span", { class: "found-account" },
-      h("span", { class: "mono", text: folderText(f.engine, f[f.engine]) }), h("span", { class: "chip", text: PROGRAMS[f.engine].label }),
-      h("button", { type: "button", class: "small", onclick: () => addWorker(f.engine, f[f.engine], f.name) }, `Add as ${f.name}`))));
+// While the settings are still a file of the format before this one: what the first save does to it.
+function drawFormatNote() {
+  const note = $("format-note");
+  note.hidden = !state.converted;
+  note.textContent = !state.converted ? "" : "These settings are still in a file of the older format, shown here as the new one. Saving any change, here or to a loop, "
+    + `writes the file in the new format and keeps the old one as ${state.keptAs}. Loops on an older build cannot read the new file: move them to this build first.`;
+}
+
+function drawMachine() {
+  drawFormatNote();
+  drawAccounts();
+  drawWorkers();
   fitMore();
 }
 
-// The levels of the items a worker takes (item worker-levels): all of them when it does not say.
-const levelsOf = (worker) => (worker.levels ? COMPLEXITIES.filter((c) => worker.levels.includes(c)) : COMPLEXITIES);
-
-// A worker's own routes, each with what it sets of one.
-function routesText(worker) {
-  return ROUTE_KEYS.map((k) => [k, (worker.routes || {})[k]])
-    .filter(([, r]) => r && (r.model || r.effort))
-    .map(([k, r]) => `${k} ${[r.model, r.effort].filter(Boolean).join("/")}`).join(", ");
+function drawAccounts() {
+  const said = state.accounts;
+  const accounts = state.settings.accounts || [];
+  const workers = state.settings.workers || [];
+  $("accounts").replaceChildren(...accounts.map((account) => {
+    const its = accountOf(account.name);
+    const engine = engineOf(account);
+    const users = workers.filter((w) => (w.accounts || []).includes(account.name));
+    // One a worker has, but no row of its table runs on, is never picked.
+    const idle = users.filter((w) => !WORK_ROWS.some(([row]) => choicesOf((w.work || {})[row]).some((c) => servedBy(c, [account.name]).length)));
+    return h("div", { class: "card" },
+      h("div", { class: "head" },
+        h("span", {}, h("strong", { text: account.name }), h("span", { class: "chip", text: PROGRAMS[engine].label })),
+        h("span", {}, h("button", { type: "button", class: "small", "aria-label": `Edit the account ${account.name}`, onclick: () => editAccount(account.name) }, "Edit"))),
+      h("div", { class: "folder" }, cut(folderText(engine, account[engine]), { class: "mono" }), its && its.signIn ? cut(its.signIn, { class: "sub" }) : null),
+      loginLine(account, its),
+      usageLine(account, its && its.usage),
+      limitCard(account, its && its.usage),
+      users.length ? h("div", { class: "sub" }, "used by ", h("span", { class: "mono", text: users.map((w) => w.name).join(", ") }))
+        : h("div", { class: "warning", text: "no worker uses it: tick it in a worker's Edit" }),
+      idle.length ? h("div", { class: "warning", text: `no work of ${idle.map((w) => w.name).join(", ")} runs on it: add a choice for it in the worker's table` }) : null);
+  }));
+  // One line, whether it is still looking or has found any: what is under it stays in place.
+  const others = said ? said.found : [];
+  $("found").replaceChildren(h("span", { class: "note", text: !said ? "Looking for accounts on this machine that are not here yet..."
+    : others.length ? "Accounts on this machine that are not here yet:" : "Every account found on this machine is here." }),
+    ...others.map((f) => h("span", { class: "found-account" },
+      h("span", { class: "mono", text: folderText(f.engine, f[f.engine]) }), h("span", { class: "chip", text: PROGRAMS[f.engine].label }),
+      h("button", { type: "button", class: "small", onclick: () => addAccount(f) }, `Add as ${f.name}`))));
 }
 
-// A worker's own limits on its card: what they are, the one it is past, and the button that lets its
+function drawWorkers() {
+  const loops = state.settings.loops || [];
+  const original = (l) => (l.like ? loops.find((o) => o.name === l.like) : null);
+  const workers = state.settings.workers || [];
+  const fallback = state.accounts && state.accounts.workers.find((w) => w.default);
+  // With no account there is nothing for a worker to use, and the first one added makes a worker.
+  $("add-worker").hidden = !(state.settings.accounts || []).length;
+  $("no-workers").hidden = workers.length > 0;
+  $("workers").replaceChildren(...workers.map((worker) => {
+    const overseer = worker.overseer || {};
+    const stranded = loops.filter((l) => (l.worker || (original(l) || {}).worker) === worker.name && !ownServer(l, original(l))).map((l) => l.name);
+    return h("div", { class: "card" },
+      h("div", { class: "head" },
+        h("span", {}, h("strong", { text: worker.name })),
+        h("span", {}, fallback && fallback.name === worker.name ? h("span", { class: "sub", text: "the default for a new loop" }) :
+          h("button", { type: "button", class: "small", onclick: () => setDefault(worker.name) }, "Make it the default"),
+          " ", h("button", { type: "button", class: "small", "aria-label": `Edit the worker ${worker.name}`, onclick: () => editWorker(worker.name) }, "Edit"))),
+      (worker.accounts || []).length ? h("div", { class: "sub" }, "accounts ", h("span", { class: "mono", text: worker.accounts.join(", ") }))
+        : h("div", { class: "problem", text: "no accounts: a loop on it cannot start" }),
+      worker.overseer ? h("div", { class: "sub" }, "server ", h("span", { class: "mono", text: overseer.server || "" }),
+        ", key file ", h("span", { class: "mono", text: overseer.keyFile || "" }))
+        : stranded.length ? h("div", { class: "problem", text: `no server: ${stranded.join(", ")} ${stranded.length === 1 ? "reaches its tracker" : "reach their trackers"} through this worker, and cannot run` })
+        : h("div", { class: "sub", text: "no server of its own: each of its loops names one, as a loop added from a tracker's whole address does" }),
+      worker.manager ? h("div", { class: "sub" }, "manager ", h("span", { class: "mono", text: worker.manager }), ": its loops take their items first") : null,
+      worker.assignedOnly ? h("div", { class: "sub", text: "its loops take only the items assigned to its account on the server" }) : null,
+      workInShort(worker));
+  }));
+}
+
+// An account's own limits on its card: what they are, the one it is past, and the button that lets the
 // loops go on past it.
-function limitCard(worker, usage) {
+function limitCard(account, usage) {
   const over = usage && usage.over;
   const lines = [];
   if (over) lines.push({ text: `past it: ${overText(over)}`, class: "problem" });
@@ -2938,47 +3040,59 @@ function limitCard(worker, usage) {
     if (key === "overage") continue;
     lines.push({ text: `going on past its ${(LIMIT_WINDOWS.find(([k]) => k === key) || [key, key])[1]} limit, approved, until ${new Date(until * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` });
   }
-  lines.push({ text: limitsText(worker) });
+  lines.push({ text: limitsText(account) });
   const text = lines.map((l) => l.text).join("; ");
-  return h("div", { class: "limits", "data-worker": worker.name, "data-drawn": JSON.stringify([text, over && over.window]) },
+  return h("div", { class: "limits", "data-account": account.name, "data-drawn": JSON.stringify([text, over && over.window]) },
     h("div", { class: "with-more" }, h("span", { class: "sub cut", title: text }, over ? [h("span", { class: "past", text: lines[0].text }), `; ${lines.slice(1).map((l) => l.text).join("; ")}`] : text),
-      moreButton(`limits:${worker.name}`, `The whole of ${worker.name}'s limits`, lines)),
-    over && over.window !== "overage" ? h("button", { type: "button", class: "small", onclick: () => approveLimit(worker.name, over.window) }, "Go on past the limit") : null,
-    over ? checkUsageButton(worker.name) : null);
+      moreButton(`limits:${account.name}`, `The whole of ${account.name}'s limits`, lines)),
+    over && over.window !== "overage" ? h("button", { type: "button", class: "small", onclick: () => approveLimit(account.name, over.window) }, "Go on past the limit") : null,
+    over ? checkUsageButton(account.name) : null);
 }
 
-async function addWorker(engine, folder, name) {
-  try {
-    await api("POST", "/api/accounts", { engine, [engine]: folder || null, name: name || undefined });
+// An account added: one `found` on this machine, or any. Which worker may use it is asked with it; the
+// first of all makes the worker too, `main`, ready for every kind of work (accounts.add_account).
+function addAccount(found) {
+  const workers = state.settings.workers || [];
+  const fallback = state.accounts && state.accounts.workers.find((w) => w.default);
+  const root = h("div");
+  const engine = h("select", {}, ENGINE_NAMES.map((e) => h("option", { value: e, selected: !!found && found.engine === e }, PROGRAMS[e].label)));
+  const folder = h("input", { value: (found && found[found.engine]) || "" });
+  const name = h("input", { value: (found && found.name) || "", placeholder: "suggested from the folder", pattern: "[a-z0-9_-]+" });
+  const worker = h("select", {}, workers.map((w) => h("option", { value: w.name, selected: !!fallback && w.name === fallback.name }, w.name)),
+    h("option", { value: "" }, "no worker yet"));
+  const note = h("span", { class: "sub" });
+  const follow = () => {
+    const program = PROGRAMS[engine.value];
+    folder.placeholder = `${program.example}, or empty for ${program.home}`;
+    note.textContent = program.note;
+  };
+  engine.addEventListener("change", follow);
+  follow();
+  root.append(
+    field("runs on", "", [engine, note], "engine"),
+    field("folder", "The account's folder; empty for the default account. It need not be there yet: signing in makes it.", folder, "folder"),
+    field("name", "The page's name for it: lower case, digits, - and _.", name, "accounts"),
+    field("used by", workers.length ? "The worker whose loops may use it. More are chosen in each worker's Edit."
+      : "There is no worker yet: one named main is made with it, on this account for every kind of work.",
+      workers.length ? worker : h("strong", { text: "main" }), "workers"));
+  openEditor("Add an account", { el: root, mark: (f) => markInputs(root, f) }, async () => {
+    const asked = { engine: engine.value, [engine.value]: folder.value.trim() || null, name: name.value.trim() || undefined };
+    if (workers.length && worker.value) asked.worker = worker.value;
+    const { added } = await api("POST", "/api/accounts", asked);
     await loadSettings();
-    await loadAccounts(true);
-    drawWorkers();
-    say("Worker added.");
-  } catch (error) {
-    failed(error);
-  }
+    loadAccounts(true).catch(failed);
+    drawMachine();
+    const on = (state.settings.workers || []).find((w) => (w.accounts || []).includes(added));
+    const signIn = "If it is not signed in yet, its card says how.";
+    say(!on ? `${added} added. No worker uses it yet: tick it in a worker's Edit.`
+      : !workers.length ? `${added} added, with the worker ${on.name} to use it for every kind of work. ${signIn}`
+      : WORK_ROWS.some(([row]) => choicesOf((on.work || {})[row]).some((c) => servedBy(c, [added]).length)) ? `${added} added, and ${on.name} uses it. ${signIn}`
+      : `${added} added to ${on.name}, but none of its work runs on it: add a choice for it in ${on.name}'s Edit.`);
+  }, []);
 }
 
-$("add-worker").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const form = event.target;
-  addWorker(form.engine.value, form.folder.value.trim() || null, form.name.value.trim() || null).then(() => {
-    form.reset();
-    addWorkerFor();
-  });
-});
-
-// The form's folder is the chosen program's.
-function addWorkerFor() {
-  const form = $("add-worker");
-  const program = PROGRAMS[form.engine.value];
-  $("add-worker-folder").textContent = `${program.label} folder`;
-  form.folder.placeholder = `${program.example}, or empty for ${program.home}`;
-  $("add-worker-note").textContent = program.note;
-  $("add-worker-note").hidden = !program.note;
-}
-$("add-worker").engine.addEventListener("change", addWorkerFor);
-addWorkerFor();
+$("add-account").addEventListener("click", () => addAccount(null));
+$("add-worker").addEventListener("click", () => editWorker(null));
 
 async function setDefault(name) {
   try {
@@ -2995,10 +3109,7 @@ async function saveSettings(change) {
   const raw = copy(state.settings);
   change(raw);
   try {
-    const data = await api("PUT", "/api/settings", { version: state.settingsVersion, settings: raw });
-    state.settings = data.settings;
-    state.settingsVersion = data.version;
-    state.autoLeftOut = data.autoLeftOut || {};
+    takeSettings(await api("PUT", "/api/settings", { version: state.settingsVersion, settings: raw }));
   } catch (error) {
     if (error.status === 409) {
       await loadSettings();
@@ -3037,46 +3148,30 @@ function pasteKey(keyFileInput, target) {
   return h("span", { class: "group paste-key" }, input, button, said);
 }
 
-function editWorker(name) {
-  const worker = (state.settings.workers || []).find((w) => w.name === name);
-  if (!worker) return;
+function editAccount(name) {
+  const account = rawAccount(name);
+  if (!account) return;
   const root = h("div");
-  const engine = engineOf(worker);
+  const engine = engineOf(account);
   const program = PROGRAMS[engine];
-  const account = h("input", { value: worker[engine] || "", placeholder: `empty for the default account, ${program.home}` });
-  const hasServer = h("input", { type: "checkbox", checked: !!worker.overseer });
-  const server = h("input", { value: (worker.overseer || {}).server || "", placeholder: "https://..." });
-  const keyFile = h("input", { value: (worker.overseer || {}).keyFile || "", placeholder: "~/.overseer/agent.key" });
-  const manager = h("input", { value: worker.manager || "", placeholder: "empty for none" });
-  const assignedOnly = h("input", { type: "checkbox", checked: worker.assignedOnly === true });
-  const levels = COMPLEXITIES.map((c) => h("input", { type: "checkbox", value: c, checked: levelsOf(worker).includes(c) }));
+  const folder = h("input", { value: account[engine] || "", placeholder: `empty for the default account, ${program.home}` });
   // How it signs in: the folder's login, or a token or key from an environment variable
   // named here - the variable, never the secret.
-  const signKind = worker.signIn ? Object.keys(worker.signIn)[0] : "";
+  const signKind = account.signIn ? Object.keys(account.signIn)[0] : "";
   const signIn = h("select", {},
     h("option", { value: "", text: engine === "opencode" ? "the API key in OPENCODE_API_KEY" : `the login in its ${program.label} folder` }),
     engine === "claude" ? h("option", { value: "token", text: "a token (claude setup-token)" }) : null,
     h("option", { value: "apiKey", text: engine === "opencode" ? "an API key in another variable" : "an API key, billed per use" }));
   signIn.value = signKind;
-  const signVariable = h("input", { class: "mono", value: signKind ? worker.signIn[signKind] : "",
+  const signVariable = h("input", { class: "mono", value: signKind ? account.signIn[signKind] : "",
     placeholder: { codex: "OPENAI_KEY_MAIN", opencode: "OPENCODE_KEY" }[engine] || "CLAUDE_CODE_OAUTH_TOKEN" });
-  // Its own model and effort for each route; one left empty is the loop's, or Codex's default model.
-  const roster = rosterOf(engine);
-  const routeInputs = ROUTE_KEYS.map((key) => {
-    const route = (worker.routes || {})[key] || {};
-    // A Codex worker's are offered the Codex models (item codex-models), an OpenCode Go one's Go's.
-    if (roster) return [key, ...rosterRouteInputs(roster, route, key, "model")];
-    return [key,
-      h("input", { class: "short", value: route.model || "", placeholder: "model", "aria-label": `${key} model` }),
-      h("input", { class: "short", value: route.effort || "", placeholder: "effort", "aria-label": `${key} effort` })];
-  });
   // What each model's tokens cost, a line each, for Codex, which says only the tokens (item codex-usage).
   const prices = h("textarea", { class: "mono", rows: "3", spellcheck: "false", placeholder: "model input cached output" });
-  prices.value = Object.entries(worker.prices || {}).map(([model, p]) => `${model} ${p.input} ${p.cachedInput} ${p.output}`).join("\n");
+  prices.value = Object.entries(account.prices || {}).map(([model, p]) => `${model} ${p.input} ${p.cachedInput} ${p.output}`).join("\n");
   // Its own usage limits (item h87x), as %: the 5-hour and weekly windows, any other its limits or
   // its last report name, and the extra usage, which reports say is used or not, never how much.
-  const limits = worker.limits || {};
-  const said = workerOf(name);
+  const limits = account.limits || {};
+  const said = accountOf(name);
   const reported = Object.keys(((said && said.usage && said.usage.rate) || {}).unifiedWindows || {});
   const windows = [...LIMIT_WINDOWS, ...(engine === "opencode" ? [["monthly", "monthly"]] : [])];
   for (const key of [...reported, ...Object.keys(limits)]) {
@@ -3086,46 +3181,22 @@ function editWorker(name) {
     type: "number", class: "short", min: "0", max: "100", step: "1", placeholder: "none",
     value: limits[key] != null ? String(Math.round(limits[key] * 100)) : "" })]);
   // Extra usage, billed past the plan's allowance (item 83ys): none unless ticked here.
-  const extraUsage = h("input", { type: "checkbox", checked: worker.extraUsage === true });
+  const extraUsage = h("input", { type: "checkbox", checked: account.extraUsage === true });
   root.append(
-    field(`${program.label} folder`, [`The account's folder, ${program.variable}; empty for the default account.`, program.note].filter(Boolean).join(" "), account, engine),
-    field("routes", "Its own model and effort for each kind of session, over the project's and the loop's. " + (roster
-      ? `A model left empty is the run setting ${roster}', else ${engine === "codex" ? "Codex's own default" : ROSTERS[roster].empty}, never the project's, which is Claude's; an effort left empty is ${roster}', else the project's.`
-      : "What is left empty is theirs."),
-      routeInputs.map(([key, model, effort]) => h("span", { class: "group" }, h("span", { class: "sub", text: key }), model, effort)), "routes"),
-    engine === "claude" ? "" : field("prices", "For the cost of its sessions: a model a line, then dollars per million tokens of input, of cached input and of output. "
-      + (engine === "opencode" ? "A model with no line has Go's own list price." : "A model with no line is shown in tokens, with no cost."), prices, "prices"),
-    field("a server", "The Overseer server the trackers are on, and the key its loops sign with.", h("label", { class: "group" }, hasServer, "this worker has one"), "overseer"),
-    field("server", "The server's address.", server, "server"),
-    field("key file", "Where the agents' key is kept: a path only, never the key.", keyFile, "keyFile"),
-    field("paste a key", "Or paste the key itself: it is checked with the server, kept in a file only you can read, and its path goes above.",
-      pasteKey(keyFile, () => ({ server: server.value.trim() })), "key"),
-    field("manager", "The Overseer username whose items this worker's loops take first; empty for none.", manager, "manager"),
-    field("assigned items only", "Its loops take only the items for the account its key signs in as, by their for column or a mention. Items for no one, quick-add requests and voice messages are left to other loops.",
-      h("label", { class: "group" }, assignedOnly, "take only items assigned to its account"), "assignedOnly"),
-    field("levels", "The complexities of the items its loops take, in every project. One with no level yet is unassigned: without it, the worker triages no such item. A triage builds its item only if the level it gave is one of these.",
-      levels.map((box) => h("label", { class: "group" }, box, box.value)), "levels"),
+    field(`${program.label} folder`, [`The account's folder, ${program.variable}; empty for the default account.`, program.note].filter(Boolean).join(" "), folder, engine),
     field("signs in with", `How its sessions sign in to ${program.label}. ${engine === "claude" ? "A token or" : "A"} key is read from an environment variable where agentloop runs, as in a container.`, signIn, "signIn"),
     field("variable", "The name of the environment variable holding the token or key: never the secret itself.", signVariable, "signIn"),
     ...limitInputs.map(([key, label, input]) => field(`${label} limit`,
-      `Its loops pause before a session once this % of the ${label} allowance is used, until it resets or you approve going on past it; empty for none.`,
+      `No session starts on it once this % of the ${label} allowance is used, until it resets or you approve going on past it; a loop with another account for the work goes on there. Empty for none.`,
       h("span", { class: "group" }, input, "%"), "limits")),
     field("extra usage", "Whether its sessions may go on into extra usage, billed past the plan's allowance. Unticked, a session that reports using it is ended and resumed once the window resets, and no approval lets it go on.",
-      h("label", { class: "group" }, extraUsage, "allow paid extra usage"), "extraUsage"));
-  const body = { el: root, mark: (f) => markInputs(root, f) };
-  openEditor(`The worker ${name}`, body, async () => {
+      h("label", { class: "group" }, extraUsage, "allow paid extra usage"), "extraUsage"),
+    engine === "claude" ? "" : field("prices", "For the cost of its sessions: a model a line, then dollars per million tokens of input, of cached input and of output. "
+      + (engine === "opencode" ? "A model with no line has Go's own list price." : "A model with no line is shown in tokens, with no cost."), prices, "prices"));
+  openEditor(`The account ${name}`, { el: root, mark: (f) => markInputs(root, f) }, async () => {
     await saveSettings((raw) => {
-      const w = raw.workers.find((x) => x.name === name);
-      w[engine] = account.value.trim() || null;
-      const routes = {};
-      for (const [key, model, effort] of routeInputs) {
-        const route = {};
-        if (model.value.trim()) route.model = model.value.trim();
-        if (effort.value.trim()) route.effort = effort.value.trim();
-        if (Object.keys(route).length) routes[key] = route;
-      }
-      if (Object.keys(routes).length) w.routes = routes;
-      else delete w.routes;
+      const a = raw.accounts.find((x) => x.name === name);
+      a[engine] = folder.value.trim() || null;
       const priced = {};
       for (const line of prices.value.split("\n").map((l) => l.trim()).filter(Boolean)) {
         const [model, ...each] = line.split(/\s+/);
@@ -3133,33 +3204,96 @@ function editWorker(name) {
         const [input, cachedInput, output] = each.map(Number);
         priced[model] = each.length === 3 ? { input, cachedInput, output } : {};
       }
-      if (Object.keys(priced).length) w.prices = priced;
-      else delete w.prices;
-      w.overseer = hasServer.checked ? { server: server.value.trim(), keyFile: keyFile.value.trim() } : null;
-      w.manager = manager.value.trim() || null;
-      if (assignedOnly.checked) w.assignedOnly = true;
-      else delete w.assignedOnly;
-      // All of them is no limit, and not written; none is for the server to refuse.
-      const takes = levels.filter((box) => box.checked).map((box) => box.value);
-      if (takes.length < COMPLEXITIES.length) w.levels = takes;
-      else delete w.levels;
-      if (signIn.value) w.signIn = { [signIn.value]: signVariable.value.trim() };
-      else delete w.signIn;
+      if (Object.keys(priced).length) a.prices = priced;
+      else delete a.prices;
+      if (signIn.value) a.signIn = { [signIn.value]: signVariable.value.trim() };
+      else delete a.signIn;
       const set = {};
       for (const [key, , input] of limitInputs) {
         if (input.value.trim() !== "") set[key] = Number(input.value) / 100;
       }
-      if (Object.keys(set).length) w.limits = set;
-      else delete w.limits;
-      if (extraUsage.checked) w.extraUsage = true;
-      else delete w.extraUsage;
+      if (Object.keys(set).length) a.limits = set;
+      else delete a.limits;
+      if (extraUsage.checked) a.extraUsage = true;
+      else delete a.extraUsage;
     });
-    await loadAccounts(true);
-    drawWorkers();
+    loadAccounts(true).catch(failed);
+    drawMachine();
+    say(`${name} saved.`);
+  });
+}
+
+// A worker's settings, or with no name a new one's: its accounts, its side of the tracker, and its table.
+function editWorker(name) {
+  const accounts = state.settings.accounts || [];
+  let worker = name ? rawWorker(name) : null;
+  if (name && !worker) return;
+  if (!worker) {
+    // A new one begins as the first account added makes its worker: that account for every kind of work,
+    // the build after a failed one only on Claude.
+    const engine = engineOf(accounts[0]);
+    worker = { accounts: [accounts[0].name],
+      work: Object.fromEntries(WORK_ROWS.filter(([row]) => row !== "retry" || engine === "claude").map(([row]) => [row, { engine }])) };
+  }
+  const root = h("div");
+  const nameInput = h("input", { required: true, pattern: "[a-z0-9_-]+" });
+  const boxes = accounts.map((a) => h("input", { type: "checkbox", value: a.name, checked: (worker.accounts || []).includes(a.name) }));
+  const ticked = () => {
+    const on = boxes.filter((box) => box.checked).map((box) => box.value);
+    // In the order the worker had them, a newly ticked one last.
+    const before = (worker.accounts || []).filter((a) => on.includes(a));
+    return [...before, ...on.filter((a) => !before.includes(a))];
+  };
+  const table = workEditor({ own: worker.work, accounts: ticked, fills: state.fills, worker: name });
+  for (const box of boxes) box.addEventListener("change", table.draw);
+  const hasServer = h("input", { type: "checkbox", checked: !!worker.overseer });
+  const server = h("input", { value: (worker.overseer || {}).server || "", placeholder: "https://..." });
+  const keyFile = h("input", { value: (worker.overseer || {}).keyFile || "", placeholder: "~/.overseer/agent.key" });
+  const manager = h("input", { value: worker.manager || "", placeholder: "empty for none" });
+  const assignedOnly = h("input", { type: "checkbox", checked: worker.assignedOnly === true });
+  root.append(
+    name ? "" : field("name", "The page's name for the worker: lower case, digits, - and _.", nameInput, "name"),
+    field("accounts", "The accounts its loops may run sessions on.", accounts.length
+      ? boxes.map((box, i) => h("label", { class: "group" }, box, accounts[i].name, h("span", { class: "chip", text: PROGRAMS[engineOf(accounts[i])].label })))
+      : h("span", { class: "sub", text: "none on this machine yet: add one first" }), "accounts"),
+    h("h3", { text: "What runs its work" }),
+    h("p", { class: "note", text: "For each kind of work, the accounts that may take it, and the model and effort they run it at. Priority 1 goes first; the next is used only when no account of the one before can be. "
+      + "Among equals, the account with the most usage left takes it. A model or effort left empty is the project's own, else the one shown in grey." }),
+    table.el,
+    h("h3", { text: "Its trackers" }),
+    field("a server", "The Overseer server the trackers are on, and the key its loops sign with.", h("label", { class: "group" }, hasServer, "this worker has one"), "overseer"),
+    field("server", "The server's address.", server, "server"),
+    field("key file", "Where the agents' key is kept: a path only, never the key.", keyFile, "keyFile"),
+    field("paste a key", "Or paste the key itself: it is checked with the server, kept in a file only you can read, and its path goes above.",
+      pasteKey(keyFile, () => ({ server: server.value.trim() })), "key"),
+    field("manager", "The Overseer username whose items this worker's loops take first; empty for none.", manager, "manager"),
+    field("assigned items only", "Its loops take only the items for the Overseer account its key signs in as, by their for column or a mention. Items for no one, quick-add requests and voice messages are left to other loops.",
+      h("label", { class: "group" }, assignedOnly, "take only items assigned to its account"), "assignedOnly"));
+  const body = { el: root, mark: (f) => {
+    markInputs(root, isWork(f) ? "" : f.replace(/\[\d+\]$/, ""));
+    table.mark(f);
+  } };
+  openEditor(name ? `The worker ${name}` : "A new worker", body, async () => {
+    const saved = name || nameInput.value.trim();
+    await saveSettings((raw) => {
+      let w = (raw.workers || []).find((x) => x.name === name);
+      if (!w) {
+        w = { name: saved };
+        raw.workers = [...(raw.workers || []), w];
+      }
+      w.accounts = ticked();
+      w.overseer = hasServer.checked ? { server: server.value.trim(), keyFile: keyFile.value.trim() } : null;
+      w.manager = manager.value.trim() || null;
+      if (assignedOnly.checked) w.assignedOnly = true;
+      else delete w.assignedOnly;
+      w.work = table.collect();
+    });
+    loadAccounts(true).catch(failed);
+    drawMachine();
     // A key file is never deleted with the setting that named it: say where it is left.
     const before = (worker.overseer || {}).keyFile;
     const left = before && (!hasServer.checked || keyFile.value.trim() !== before) ? ` The key file ${before} is left where it is.` : "";
-    say(`${name} saved.${left}`);
+    say(`${saved} saved.${left}`);
   });
 }
 
@@ -3171,7 +3305,7 @@ function drawMachineSettings() {
   const install = h("input", { value: raw.install || "", placeholder: "not built yet" });
   const claude = h("input", { value: raw.claude || "", placeholder: "found on PATH" });
   const codex = h("input", { value: raw.codex || "", placeholder: "found on PATH" });
-  const defaults = settingsEditor(raw.defaults || {}, beneathOf([["the app", state.appDefaults]]), null, machineLeftOut);
+  const defaults = settingsEditor(raw.defaults || {}, beneathOf([["the app", state.appDefaults]]), null);
   const problem = h("p", { class: "problems", hidden: true });
   form.append(
     field("page's port", "The port agentloop serve listens on, on 127.0.0.1; used from the next start of the server.", port, "server.port"),

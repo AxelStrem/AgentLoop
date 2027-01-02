@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from agentloop import accounts, build, choose, cliupdate, clones, config, definition, engine, keys, loginstart, opencode, runner, session, setup, signin, usage
+from agentloop import accounts, build, choose, cliupdate, clones, config, definition, engine, keys, loginstart, opencode, runner, session, setup, signin, usage, work
 from agentloop import loop as loop_mod
 
 HOST = "127.0.0.1"
@@ -565,6 +565,8 @@ class Handler(BaseHTTPRequestHandler):
             "places": found.places,
             "settings": found.settings,
             "effective": config.loop_settings(machine, found, project),
+            # What a choice in its rows of `work` gets where it names no model or effort.
+            "fills": work.fills(project.settings if project else None),
             "tracker": {"server": found.tracker},
             # The host of the server the loop reaches its tracker on, when it is its own and not
             # its worker's (item loop-from-url); null for the worker's.
@@ -958,9 +960,10 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.settings_lock:
             settings = config.load_settings(path)
             # The app's own run settings too, beneath every layer: the page says where a value is from.
-            # And the Codex models a Codex route is offered (item codex-models).
+            # And the Codex models a choice on Codex is offered (item codex-models), and what one that
+            # names no model or effort gets, where the project says nothing of it.
             self._json({"version": version(path), "settings": settings.raw, "appDefaults": config.DEFAULTS,
-                        "codexModels": engine.CODEX_MODELS, **self._format(settings)})
+                        "codexModels": engine.CODEX_MODELS, "fills": work.fills(None), **self._format(settings)})
 
     @staticmethod
     def _format(settings: config.Settings) -> dict:
