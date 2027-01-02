@@ -84,6 +84,7 @@ func submit() -> void:
 func say(message: String, wrong: bool = true) -> void:
 	status.text = message
 	status.modulate = Color("ffb86b") if wrong else Color.WHITE
+	status.show()
 
 
 ## An earlier report was not sent, which is settled once this one is out of the way.
@@ -125,10 +126,10 @@ func _build() -> void:
 	var margin: MarginContainer = MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	for side: String in ["left", "top", "right", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 12)
+		margin.add_theme_constant_override("margin_" + side, GAP)
 	back.add_child(margin)
 	var row: HBoxContainer = HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
+	row.add_theme_constant_override("separation", GAP)
 	margin.add_child(row)
 
 	var left: VBoxContainer = VBoxContainer.new()
@@ -143,7 +144,8 @@ func _build() -> void:
 
 	# Scrolls when the parts need more room than a small window has. Send and Cancel stay in sight below.
 	var side_column: VBoxContainer = VBoxContainer.new()
-	side_column.custom_minimum_size.x = 340
+	side_column.custom_minimum_size.x = 344
+	side_column.add_theme_constant_override("separation", 6)
 	row.add_child(side_column)
 	var scroll: ScrollContainer = ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -167,7 +169,11 @@ func _build() -> void:
 	_build_settings()
 	parts.add_child(settings_box)
 
+	# Between what the person says, above, and what goes along with it.
+	side_column.add_child(HSeparator.new())
 	side_column.add_child(_attached())
+	# Takes no line until there is something to say.
+	status.hide()
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	side_column.add_child(status)
 	var buttons: HBoxContainer = HBoxContainer.new()
@@ -186,23 +192,34 @@ func _build() -> void:
 	buttons.add_child(send_button)
 
 
-## A checkbox for each thing that a report attaches by itself.
-func _attached() -> HFlowContainer:
+## A checkbox for each thing that a report attaches by itself, under a small heading.
+func _attached() -> VBoxContainer:
+	var group: VBoxContainer = VBoxContainer.new()
+	group.add_theme_constant_override("separation", 2)
+	var heading: Label = Label.new()
+	heading.text = "Attach"
+	heading.add_theme_font_size_override("font_size", small_size())
+	heading.modulate = Color(1, 1, 1, 0.6)
+	group.add_child(heading)
+	# The plugin's own fit on one line. It wraps for those of a part of the game's, or where a window is narrow.
 	var row: HFlowContainer = HFlowContainer.new()
-	var label: Label = Label.new()
-	label.text = "Attach:"
-	row.add_child(label)
+	# Each box has a margin of its own inside, so this is on top of that.
+	row.add_theme_constant_override("h_separation", 2)
+	group.add_child(row)
 	for contributor: Contributor in _feedback.contributors:
 		var choices: Dictionary[String, String] = contributor.choices()
+		var tooltips: Dictionary[String, String] = contributor.choice_tooltips()
 		for key: String in choices:
 			var box: CheckBox = CheckBox.new()
 			box.text = choices[key]
+			box.tooltip_text = tooltips.get(key, "")
+			box.add_theme_font_size_override("font_size", small_size())
 			box.button_pressed = _feedback.settings.attaches(key)
 			box.toggled.connect(_on_attached.bind(key))
 			boxes[key] = box
 			row.add_child(box)
-	row.visible = not boxes.is_empty()
-	return row
+	group.visible = not boxes.is_empty()
+	return group
 
 
 func _on_attached(on: bool, key: String) -> void:

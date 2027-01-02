@@ -25,6 +25,13 @@ func choices() -> Dictionary[String, String]:
 	return {"screenshot": "Screenshot", "drawing": "Drawing"}
 
 
+func choice_tooltips() -> Dictionary[String, String]:
+	return {
+		"screenshot": "Screenshot: the game as it was on the screen at the hotkey.",
+		"drawing": "Drawing: the screenshot with what you drew on it.",
+	}
+
+
 func has_work() -> bool:
 	return not lines.is_empty()
 

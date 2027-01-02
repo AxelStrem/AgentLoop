@@ -722,6 +722,24 @@ func attach(args: PackedStringArray) -> Dictionary:
 	return found
 
 
+## How the overlay is laid out: the lines that the Attach boxes take, and the sizes of the text.
+func layout(_args: PackedStringArray) -> Dictionary:
+	await open()
+	var overlay: Window = feedback.overlay
+	var boxes: Array = overlay.boxes.values()
+	var lines: Dictionary = {}
+	for box: CheckBox in boxes:
+		lines[box.position.y] = true
+	return {
+		"boxes": boxes.size(), "lines": lines.size(),
+		"told": boxes.all(func(box: CheckBox) -> bool: return box.tooltip_text != ""),
+		"text": overlay.send_button.get_theme_font_size("font_size"),
+		"box_text": boxes[0].get_theme_font_size("font_size"),
+		# The game draws with the engine's theme too, which stays as it was.
+		"engine": ThemeDB.get_default_theme().get_font_size("font_size", "Button"),
+	}
+
+
 ## More nodes than the dump holds: how long it takes and what it keeps.
 func crowd(_args: PackedStringArray) -> Dictionary:
 	var branch: Node = Node.new()

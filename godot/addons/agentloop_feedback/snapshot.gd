@@ -43,11 +43,18 @@ func capture(feedback: Node) -> void:
 
 
 func choices() -> Dictionary[String, String]:
-	var all: Dictionary[String, String] = {"tree": "Scene tree"}
+	var all: Dictionary[String, String] = {"tree": "Tree"}
 	# Most games give none, and a box for it would only puzzle.
 	if state != "" or trouble != "":
-		all["state"] = "Game state"
+		all["state"] = "State"
 	return all
+
+
+func choice_tooltips() -> Dictionary[String, String]:
+	return {
+		"tree": "Scene tree: every node and its variables, as they were at the hotkey.",
+		"state": "Game state: what the game itself gives of that moment, to open it again.",
+	}
 
 
 func collect() -> Dictionary:

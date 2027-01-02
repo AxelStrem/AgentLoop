@@ -279,6 +279,11 @@ def test_what_is_unticked_is_not_attached_and_stays_unticked(served, game):
     assert text.startswith("Only this\n\nSent from inside the game:")
 
 
+def test_the_attach_boxes_share_a_line_in_smaller_text(game):
+    _setting(game, 'state_function="res://moment.gd:state_of"')
+    assert _clean(game.run("layout")) == {"boxes": 5, "lines": 1, "told": True, "text": 14, "box_text": 12, "engine": 16}
+
+
 def test_the_trouble_of_a_state_goes_with_its_box(served, game):
     _setting(game, 'state_function="res://moment.gd:no_such_function"')
     run = game.run("attach", *_server(served), "state=off")

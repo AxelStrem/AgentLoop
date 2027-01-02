@@ -36,7 +36,11 @@ func capture(feedback: Node) -> void:
 
 
 func choices() -> Dictionary[String, String]:
-	return {"log": "Engine log"}
+	return {"log": "Log"}
+
+
+func choice_tooltips() -> Dictionary[String, String]:
+	return {"log": "Engine log: its last errors and warnings, and what the game printed."}
 
 
 func collect() -> Dictionary:
