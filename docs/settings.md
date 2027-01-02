@@ -1134,6 +1134,8 @@ picks, which costs no session. So:
 - A rule whose first comment is a recording still marked for transcription is transcribed again in
   each item it makes, as nothing transcribes the rule itself. Write it out to avoid that.
 
+- The item a rule makes starts at `filed`, so it is triaged first.
+
 A template from before the tab has no rules, and nothing is done.
 
 **When serve starts** (item autoloops-start), on every system, it first starts again the loops

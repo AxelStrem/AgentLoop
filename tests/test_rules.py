@@ -52,6 +52,7 @@ RULE = '''        div RuleOfTests (layout="vertical") {
                         - added = $(now())
                         - touched_at = $(now())
                         - handle = $(../handle + "-" + ../spawned)
+                        - stage = "filed"
                     }
                     each (in=$(../Talk/Comments), as="c") {
                         if (cond=$(../Talk/Comments.count() > 1)) {
@@ -281,6 +282,13 @@ def test_rule_lists_the_rules_and_show_points_to_it(served):
     assert len(lines) == 2
     assert "Do full-tests (no schedule, needed" in lines[0] and "Do weekly (every 7 days, next 2026-01-02)" in lines[1]
     assert "tracker.py rule weekly" in tool(served, "show", "weekly").stderr
+
+
+def test_a_rule_in_full_prints_no_stage(served):
+    with_rules(served, rule("old", 'stage = "ready"', 'labels = "ui"'))
+    said = tool(served, "rule", "old").stdout
+    assert "Do old" in said and "ui" in said
+    assert "stage" not in said and "ready" not in said
 
 
 def _shipped_rules(field="        list Rules (") -> bool:

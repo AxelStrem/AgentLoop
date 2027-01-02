@@ -2017,7 +2017,8 @@ def rule(t, args):
         return
     top, bottom, f = rule_entry(t, args.rule)
     for name in ORDER:
-        if f.get(name):
+        # A rule's items start at filed whatever it states, so a stage an older rule still has means nothing.
+        if f.get(name) and name != 'stage':
             print(f'{name:10} {f[name]}')
     print(f'spawned    {rule_schedule(f)}')
     said = t.nested(top, bottom, TALK)
