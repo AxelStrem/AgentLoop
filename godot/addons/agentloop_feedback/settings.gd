@@ -11,6 +11,11 @@ const STATE: String = "agentloop_feedback/state_function"
 const RESTORE: String = "agentloop_feedback/restore_command"
 ## F8 stops the game in the editor, and F12 breaks into a debugger on Windows.
 const DEFAULTS: Dictionary = {TRACKER: "", HOTKEY: "F9", STATE: "", RESTORE: ""}
+## Boxes that hold for the report in the overlay alone, and are never in the file: pictures.gd ticks the drawing's.
+const OF_ONE_REPORT: Array[String] = ["drawing"]
+## The file's section for the boxes. An earlier version kept them under "attach", where an absent one counted as ticked:
+## what is there says nothing now, and is not read.
+const TICKED: String = "ticked"
 const HINTS: Dictionary = {
 	TRACKER: "alice/projects/game.os", HOTKEY: "F9, or Ctrl+Shift+B", STATE: "res://report.gd:state_of",
 	RESTORE: "tools/replay.sh <state>",
@@ -20,7 +25,7 @@ var server: String = ""
 var key_file: String = ""
 ## Where ffmpeg is, or "" to look for it.
 var ffmpeg: String = ""
-## What a report attaches, by contributor.gd's keys, as the person last ticked it. What is not here is attached.
+## What a report attaches, by contributor.gd's keys, as the person last ticked it. What is not here is not attached.
 var attached: Dictionary[String, bool] = {}
 
 
@@ -50,9 +55,10 @@ func read() -> void:
 		server = str(file.get_value("server", "url", ""))
 		key_file = str(file.get_value("server", "key_file", ""))
 		ffmpeg = str(file.get_value("voice", "ffmpeg", ""))
-		if file.has_section("attach"):
-			for key: String in file.get_section_keys("attach"):
-				attached[key] = bool(file.get_value("attach", key))
+		if file.has_section(TICKED):
+			for key: String in file.get_section_keys(TICKED):
+				if key not in OF_ONE_REPORT:
+					attached[key] = bool(file.get_value(TICKED, key))
 
 
 ## Keeps them for every project on this machine. Returns what is wrong with them, or "" once they are kept.
@@ -82,15 +88,18 @@ func keep(new_server: String, new_key_file: String, new_ffmpeg: String = ffmpeg)
 
 
 func attaches(key: String) -> bool:
-	return attached.get(key, true)
+	return attached.get(key, false)
 
 
-## Kept at once, so that it holds for the next report even if this one is cancelled. Returns what went wrong, or "".
+## Kept at once, so that it holds for the next report even if this one is cancelled, but for those of one report.
+## Returns what went wrong, or "".
 func attach(key: String, on: bool) -> String:
 	attached[key] = on
+	if key in OF_ONE_REPORT:
+		return ""
 	var file: ConfigFile = ConfigFile.new()
 	file.load(path())
-	file.set_value("attach", key, on)
+	file.set_value(TICKED, key, on)
 	DirAccess.make_dir_recursive_absolute(path().get_base_dir())
 	return "" if file.save(path()) == OK else "This choice could not be saved, and holds until the game ends."
 

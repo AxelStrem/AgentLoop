@@ -16,6 +16,8 @@ var _settings: Settings
 func capture(feedback: Node) -> void:
 	_settings = feedback.get("settings")
 	lines.clear()
+	# Nothing is drawn yet.
+	_settings.attach("drawing", false)
 	picture = feedback.call("take_picture")
 
 
@@ -28,7 +30,7 @@ func choices() -> Dictionary[String, String]:
 func choice_tooltips() -> Dictionary[String, String]:
 	return {
 		"screenshot": "Screenshot: the game as it was on the screen at the hotkey.",
-		"drawing": "Drawing: the screenshot with what you drew on it.",
+		"drawing": "Drawing: the screenshot with what you drew on it. Ticked as you start to draw.",
 	}
 
 
@@ -43,7 +45,7 @@ func line_width() -> float:
 
 func collect() -> Dictionary:
 	if picture == null:
-		return {"text": "There is no picture: the game drew none.", "files": []}
+		return {"text": "", "files": []}
 	var clean: bool = _settings.attaches("screenshot")
 	var marked: bool = _settings.attaches("drawing") and not lines.is_empty()
 	if not clean and not marked:

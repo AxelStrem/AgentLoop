@@ -14,9 +14,9 @@ func controls(_overlay: Window) -> Control:
 	return null
 
 
-## What of it the person may leave out, each with a checkbox in the overlay: a key of its own among all parts, and its
-## label, short enough for several to share a line. The choice is kept between reports. collect() asks the settings'
-## attaches(key) and leaves out what is off.
+## What of it the person may add, each with a checkbox in the overlay: a key of its own among all parts, and its label,
+## short enough for several to share a line. A box is off until it is ticked, and the choice is kept between reports.
+## collect() asks the settings' attaches(key) and leaves out what is off.
 func choices() -> Dictionary[String, String]:
 	return {}
 

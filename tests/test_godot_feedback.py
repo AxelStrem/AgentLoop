@@ -256,50 +256,103 @@ def test_a_state_that_fails_is_said_and_the_report_goes(served, game, function, 
     assert json.loads(_fetched(served, text, "tree.json.gz"))["nodes"]
 
 
-def test_what_is_unticked_is_not_attached_and_stays_unticked(served, game):
+KEYS = ("screenshot", "drawing", "log", "tree", "state", "system")
+OFF = dict.fromkeys(KEYS, False)
+ON = dict.fromkeys(KEYS, True)
+
+
+@pytest.fixture
+def attach(served, game):
+    """Runs the game anew with a state of its own, does the steps in its overlay and sends: what the scenario found,
+    and the request's text."""
     _setting(game, 'state_function="res://moment.gd:state_of"', 'restore_command="tools/replay.sh <state>"')
 
-    def sent(*ticks):
-        """The boxes as the overlay opened, and the request."""
+    def sent(*steps):
         before = {r["added"] for r in _filed(served)}
-        run = game.run("attach", *_server(served), *ticks)
+        run = game.run("attach", *_server(served), *steps)
         assert "SCRIPT ERROR" not in run.said and run.result["said"] == "", run.said
         [request] = [r for r in _filed(served) if r["added"] not in before]
-        return run.result["boxes"], request["text"]
+        return run.result, request["text"]
 
-    def has(text):
-        return {"screenshot": "![the game](" in text, "drawing": "what I drew on it](" in text,
-                "log": "The lamp is broken" in text and "log.txt.gz" in text,
-                "tree": "tree.json.gz" in text, "state": "state.json.gz" in text and "tools/replay.sh" in text}
+    return sent
 
-    every = dict.fromkeys(("screenshot", "drawing", "log", "tree", "state"), True)
-    # Each run is the game started anew. The first choice is made before there is a settings file, and setting the
-    # server afterwards keeps it.
-    boxes, text = sent("screenshot=off", "state=off")
-    left = {**every, "screenshot": False, "state": False}
-    assert boxes == every and has(text) == left
-    assert text.count("](images/proj/") == 1 and "Without the drawing" not in text and "replay" not in text
 
-    boxes, text = sent("screenshot=on", "drawing=off", "log=off", "tree=off")
-    assert boxes == left and has(text) == {**dict.fromkeys(every, False), "screenshot": True}
-    assert text.count("](images/proj/") == 1
+def _has(text):
+    return {"screenshot": "![the game](" in text, "drawing": "what I drew on it](" in text,
+            "log": "The lamp is broken" in text and "log.txt.gz" in text,
+            "tree": "tree.json.gz" in text, "state": "state.json.gz" in text and "tools/replay.sh" in text,
+            "system": "Sent from inside the game:" in text and "- commit:" in text}
 
-    boxes, text = sent("screenshot=off")
-    assert boxes == {**dict.fromkeys(every, False), "screenshot": True}
-    assert text.startswith("Only this\n\nSent from inside the game:")
+
+def test_with_nothing_ticked_or_drawn_a_report_is_the_words_alone(attach):
+    result, text = attach()
+    assert result["boxes"] == OFF and text == "Only this"
+    # Without a picture there are no boxes for one, and nothing is said of it.
+    result, text = attach("blind", "system=off")
+    assert result["boxes"] == {k: False for k in ("log", "tree", "state", "system")} and text == "Only this"
+
+
+def test_what_is_ticked_is_sent_and_stays_ticked(attach):
+    # The first choice is made before there is a settings file, and setting the server afterwards keeps it.
+    result, text = attach("screenshot=on", "state=on", "system=on")
+    chosen = {**OFF, "screenshot": True, "state": True, "system": True}
+    assert result["boxes"] == OFF and _has(text) == chosen
+    assert text.count("](images/proj/") == 1 and "Without the drawing" not in text
+
+    # Each run is the game started anew. System is unticked again.
+    result, text = attach("screenshot=off", "system=off", "log=on", "tree=on")
+    left = {**OFF, "log": True, "state": True, "tree": True}
+    assert result["boxes"] == chosen and _has(text) == left
+    result, text = attach("screenshot=on", "system=on", "dot")
+    assert result["boxes"] == left and _has(text) == ON
+
+
+def test_the_first_stroke_ticks_drawing_and_the_next_report_starts_without(attach):
+    result, text = attach("screenshot=on", "log=on", "dot")
+    assert result["drawing"] == [[False, True], [False, True], [True, False]]
+    assert _has(text) == {**OFF, "screenshot": True, "drawing": True, "log": True}
+    assert "Without the drawing" in text and text.count("](images/proj/") == 2
+    # Within a game as in the next one: the other boxes are as they were left, and Drawing is off.
+    remembered = {**OFF, "screenshot": True, "log": True}
+    assert result["next"] == remembered and result["next_disabled"]
+    result, text = attach("screenshot=off", "log=off")
+    assert result["boxes"] == remembered and text == "Only this"
+
+    # A dot alone sends the marked picture alone.
+    result, text = attach("dot")
+    assert _has(text) == {**OFF, "drawing": True}
+    assert text.count("](images/proj/") == 1 and "Without the drawing" not in text
+
+
+def test_undoing_all_unticks_drawing_and_unticking_it_holds(attach):
+    result, text = attach("stroke", "stroke", "undo", "undo")
+    assert result["drawing"] == [[True, False], [True, False], [True, False], [False, True]]
+    assert text == "Only this"
+    # An arrow or a circle is taken back and drawn anew at each move, which is not a new first stroke.
+    result, text = attach("stroke", "drawing=off", "stroke", "arrow", "undo")
+    assert result["drawing"] == [[True, False], *[[False, False]] * 4]
+    assert text == "Only this"
+
+
+def test_what_an_earlier_version_kept_is_not_read(attach):
+    result, text = attach("old")
+    assert result["boxes"] == OFF and text == "Only this"
 
 
 def test_the_attach_boxes_share_a_line_in_smaller_text(game):
     _setting(game, 'state_function="res://moment.gd:state_of"')
-    assert _clean(game.run("layout")) == {"boxes": 5, "lines": 1, "told": True, "text": 14, "box_text": 12, "engine": 16}
+    assert _clean(game.run("layout")) == {"boxes": 6, "lines": 1, "told": True, "text": 14, "box_text": 12, "engine": 16}
 
 
 def test_the_trouble_of_a_state_goes_with_its_box(served, game):
     _setting(game, 'state_function="res://moment.gd:no_such_function"')
-    run = game.run("attach", *_server(served), "state=off")
-    assert run.result["boxes"]["state"] and run.result["said"] == "", run.said
+    run = game.run("attach", *_server(served), "tree=on")
+    assert run.result["boxes"]["state"] is False and run.result["said"] == "", run.said
     [request] = _filed(served)
     assert "own state" not in request["text"] and "tree.json.gz" in request["text"]
+    run = game.run("attach", *_server(served), "state=on")
+    assert run.result["said"] == "", run.said
+    assert "own state" in _filed(served)[-1]["text"]
 
 
 def test_a_dump_that_grows_too_long_is_cut_and_says_so(game):

@@ -39,14 +39,14 @@ func press(key: Key, ctrl: bool = false) -> void:
 	await get_tree().process_frame
 
 
-## Drags over the canvas, from and to fractions of the picture as it is shown.
-func drag(from: Vector2, to: Vector2) -> void:
+## Drags over the canvas, from and to fractions of the picture as it is shown. In two steps it is a click.
+func drag(from: Vector2, to: Vector2, steps: int = 12) -> void:
 	var canvas: Control = feedback.overlay.canvas
 	var shown: Rect2 = canvas.shown()
-	for step: int in 12:
-		var at: Vector2 = canvas.get_global_transform() * (shown.position + shown.size * from.lerp(to, step / 11.0))
+	for step: int in steps:
+		var at: Vector2 = canvas.get_global_transform() * (shown.position + shown.size * from.lerp(to, step / (steps - 1.0)))
 		var event: InputEventMouse
-		if step in [0, 11]:
+		if step in [0, steps - 1]:
 			event = InputEventMouseButton.new()
 			event.button_index = MOUSE_BUTTON_LEFT
 			event.pressed = step == 0
@@ -71,6 +71,13 @@ func open() -> void:
 		await get_tree().process_frame
 
 
+## Ticks the boxes under Attach, as all are off at first. Drawing ticks itself, and is off while nothing is drawn.
+func tick_boxes() -> void:
+	for box: CheckBox in feedback.overlay.boxes.values():
+		if not box.disabled:
+			box.button_pressed = true
+
+
 func submitted() -> String:
 	feedback.overlay.submit()
 	return feedback.overlay.status.text if feedback.overlay != null else await settled()
@@ -90,6 +97,7 @@ func encoding() -> bool:
 ## Everything, over the overlay's own controls. The settings are asked for, as there are none yet.
 func report(args: PackedStringArray) -> Dictionary:
 	await open()
+	tick_boxes()
 	var overlay: Window = feedback.overlay
 	var found: Dictionary = {"paused": get_tree().paused, "asked_settings": overlay.settings_box.visible}
 	overlay.words.grab_focus()
@@ -120,6 +128,7 @@ func report(args: PackedStringArray) -> Dictionary:
 func retry(args: PackedStringArray) -> Dictionary:
 	feedback.settings.keep(args[0], args[1])
 	await open()
+	tick_boxes()
 	feedback.overlay.words.text = "Once only"
 	var first: String = await submitted()
 	var panel: Window = feedback.failed_panel
@@ -137,6 +146,7 @@ func send_at_once(words: String, line_to: Vector2, spoken: float) -> Dictionary:
 	var status: String = overlay.status.text
 	overlay.words.text = words
 	await drag(Vector2(0.2, 0.2), line_to)
+	tick_boxes()
 	feedback.voice.panel.recorder.source = tone()
 	feedback.voice.panel.record_button.pressed.emit()
 	await seconds(spoken)
@@ -222,6 +232,7 @@ func parts(args: PackedStringArray) -> Dictionary:
 	var part: RefCounted = load("res://late_part.gd").new()
 	feedback.add_contributor(part)
 	await open()
+	tick_boxes()
 	feedback.overlay.words.text = "Without the part"
 	var found: Dictionary = {"refused": await submitted(), "open": feedback.overlay != null}
 	part.refusal = ""
@@ -340,6 +351,7 @@ func contributor(args: PackedStringArray) -> Dictionary:
 	feedback.settings.keep(args[0], args[1])
 	feedback.add_contributor(load("res://part.gd").new())
 	await open()
+	tick_boxes()
 	return {"said": await submitted()}
 
 
@@ -623,6 +635,7 @@ func pick(args: PackedStringArray) -> Dictionary:
 	for i: int in 3:
 		await get_tree().process_frame
 	await open()
+	tick_boxes()
 	push_error("After it was opened")
 	var overlay: Window = feedback.overlay
 	overlay.tools["PICK"].button_pressed = true
@@ -787,29 +800,69 @@ func snapshot(args: PackedStringArray) -> Dictionary:
 		get_tree().current_scene = scene
 	await get_tree().process_frame
 	await open()
+	tick_boxes()
 	get_node("Crate").health = 1.0
 	feedback.overlay.words.text = "As it is"
 	return {"said": await submitted(), "open": feedback.overlay != null}
 
 
-## Ticks and unticks what is attached (`drawing=off`), before the server is set, draws, and sends. Returns the boxes as
-## they were when the overlay opened.
+## Does to the overlay what the arguments say, in their order, and sends: `log=on` and `drawing=off` tick boxes; `dot`,
+## `stroke` and `arrow` draw; `undo` takes back. Before them, `old` leaves a file as an earlier version kept it, and
+## `blind` opens over no picture. Returns the boxes as the overlay opened, Drawing as [ticked, disabled] after each
+## step, and the boxes of the report after it.
 func attach(args: PackedStringArray) -> Dictionary:
 	push_error("The lamp is broken")
 	await get_tree().process_frame
-	await open()
+	var steps: PackedStringArray = args.slice(2)
+	if "old" in steps:
+		var file: ConfigFile = ConfigFile.new()
+		for key: String in ["screenshot", "drawing", "log", "tree", "state", "system"]:
+			file.set_value("attach", key, true)
+		# No version writes this one, and it is not to be read.
+		file.set_value("ticked", "drawing", true)
+		DirAccess.make_dir_recursive_absolute(feedback.settings.path().get_base_dir())
+		file.save(feedback.settings.path())
+		feedback.settings.read()
+	if "blind" in steps:
+		await press(KEY_F9)
+	else:
+		await open()
 	var overlay: Window = feedback.overlay
-	var found: Dictionary = {"boxes": {}}
-	for key: String in overlay.boxes:
-		found["boxes"][key] = overlay.boxes[key].button_pressed
-	for arg: String in args.slice(2):
-		overlay.boxes[arg.get_slice("=", 0)].button_pressed = arg.get_slice("=", 1) == "on"
-	await drag(Vector2(0.2, 0.2), Vector2(0.4, 0.5))
+	var found: Dictionary = {"boxes": ticked(), "drawing": []}
+	for step: String in steps:
+		match step:
+			"old", "blind":
+				continue
+			"dot":
+				await drag(Vector2(0.3, 0.3), Vector2(0.3, 0.3), 2)
+			"stroke":
+				await drag(Vector2(0.2, 0.2), Vector2(0.4, 0.5))
+			"arrow":
+				overlay.tools["ARROW"].pressed.emit()
+				await drag(Vector2(0.5, 0.5), Vector2(0.7, 0.8))
+				overlay.tools["PEN"].pressed.emit()
+			"undo":
+				overlay.canvas.undo()
+			_:
+				overlay.boxes[step.get_slice("=", 0)].button_pressed = step.get_slice("=", 1) == "on"
+		if overlay.boxes.has("drawing"):
+			found["drawing"].append([overlay.boxes["drawing"].button_pressed, overlay.boxes["drawing"].disabled])
 	overlay.words.text = "Only this"
 	overlay.settings_box.server_field.text = args[0]
 	overlay.settings_box.key_file_field.text = args[1]
 	found["said"] = await submitted()
+	await open()
+	found["next"] = ticked()
+	found["next_disabled"] = feedback.overlay.boxes.has("drawing") and feedback.overlay.boxes["drawing"].disabled
+	feedback.close()
 	return found
+
+
+func ticked() -> Dictionary:
+	var all: Dictionary = {}
+	for key: String in feedback.overlay.boxes:
+		all[key] = feedback.overlay.boxes[key].button_pressed
+	return all
 
 
 ## How the overlay is laid out: the lines that the Attach boxes take, and the sizes of the text.
@@ -846,6 +899,7 @@ func crowd(_args: PackedStringArray) -> Dictionary:
 	last.name = "Last"
 	get_tree().root.add_child(last)
 	feedback.snapshot.capture(feedback)
+	feedback.settings.attach("tree", true)
 	var all: Dictionary = JSON.parse_string(feedback.snapshot.tree)
 	return {
 		# Without the plugin's own two, itself and its outbox.

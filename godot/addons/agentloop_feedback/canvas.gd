@@ -7,6 +7,8 @@ enum Tool { PEN, ARROW, CIRCLE, PICK }
 
 ## A click with the PICK tool, in the picture's pixels.
 signal picked(at: Vector2)
+## A stroke began or one was taken back, so that whether anything is drawn may have changed.
+signal stroked
 
 var tool: Tool = Tool.PEN
 ## Off while a report is being sent.
@@ -45,8 +47,10 @@ func undo() -> void:
 		_drawing = false
 		_take_back()
 		queue_redraw()
+		stroked.emit()
 
 
+## Not for `stroked`: an arrow or a circle is taken back and drawn anew as it is dragged.
 func _take_back() -> void:
 	_pictures.lines.resize(_pictures.lines.size() - _strokes.pop_back())
 
@@ -75,6 +79,7 @@ func _gui_input(event: InputEvent) -> void:
 			_from = _on_picture(button.position)
 			_drawing = true
 			_add([PackedVector2Array([_from])])
+			stroked.emit()
 		elif not button.pressed:
 			_drawing = false
 		accept_event()

@@ -4,6 +4,5 @@ var given: Image
 
 
 func capture(feedback: Node) -> void:
-	_settings = feedback.get("settings")
-	lines.clear()
+	super(feedback)
 	picture = given

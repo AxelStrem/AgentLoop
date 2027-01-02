@@ -3,8 +3,8 @@
 A Godot plugin that files a report into a project's tracker while you play. Press **F9**: the game
 pauses and an overlay opens with a picture of what was on the screen. Say what is wrong, typed or
 as a voice message, draw on the picture with the pen, the arrow or the circle, point at nodes in it,
-and press Send. The game goes on at once, and the report is sent behind it. A loop then files it as an
-item, as it does any quick-add request on the tracker's page.
+tick what else is to go with it, and press Send. The game goes on at once, and the report is sent
+behind it. A loop then files it as an item, as it does any quick-add request on the tracker's page.
 
 It is plain GDScript, for Godot 4.5 and later. It is kept in `godot/addons/agentloop_feedback` of
 this repository. Before Godot 4.7, a game that quits while a report is being prepared may print
@@ -69,7 +69,8 @@ more: what is ticked stays.
 
 ## The moment itself
 
-Two files in a report hold the game as it was when you pressed the hotkey.
+Two files can go with a report, for the game as it was when you pressed the hotkey: tick **Tree** and **State**
+under Attach.
 
 **The scene tree,** `tree.json.gz`, needs nothing from the game. It has every node, one a line: path, class,
 scene file, script, whether it shows, groups, where it is in the world, its script variables and the
@@ -112,23 +113,29 @@ that command to whoever works on it; the plugin itself never runs it.
 
 ## What is sent
 
-- What you typed, and the voice message.
-- The picture, and the same with your drawing if you drew. Both are WebP, a fifth the size of PNG.
+By itself, a report is what you typed, the voice message and the nodes you picked:
+
 - Each node you ticked: its path, class, scene file, script, groups, transform and first few script
   variables. All its script variables, long ones cut short, are in a file, `picked.json.gz`. Reading
   them runs their getters.
-- The engine's last errors before you pressed the hotkey. A file, `log.txt.gz`, has the last 200
+
+Everything else is sent only if ticked under **Attach**, above Send; the mouse over a box says what it holds.
+
+- **Screenshot:** the picture, as a WebP, a fifth the size of PNG.
+- **Drawing:** the picture with what you drew on it. Your first stroke, even a dot, ticks it, and you can
+  untick it again. Undoing all you drew unticks it.
+- **Log:** the engine's last errors before you pressed the hotkey. A file, `log.txt.gz`, has the last 200
   different errors and warnings with stack traces, and the last 200 lines that the game printed. A game
   that prints secrets sends them with it.
-- The scene tree and the game's own state, as above. What a variable holds is sent, secrets too.
-- The scene, the commit the game was started from and whether files had changed since, the engine,
-  the system, the graphics card and the window's size.
+- **Tree** and **State:** the scene tree and the game's own state, as above. State is there only where the
+  game gives one. What a variable holds is sent, secrets too.
+- **System:** the scene, the commit the game was started from and whether files had changed since, the
+  engine, the system, the graphics card and the window's size. Without it, whoever works on the report is not
+  told which commit or scene it is about.
 
-Under **Attach**, above Send, a row of checkboxes has one each for the screenshot (**Screenshot**), the drawing
-(**Drawing**), the engine log (**Log**), the scene tree (**Tree**) and the game's own state (**State**), where
-the game gives one; the mouse over one says what it holds. What you untick is not sent. The choices are kept as you
-make them, for every project on your machine. The moment is still taken whole at the hotkey, so that you can
-change your mind in the overlay: unticking the scene tree does not make the overlay open sooner.
+Every box is off at first. The choices are kept as you make them, for every project on your machine, but for
+Drawing, which starts off in each report. The moment is still taken whole at the hotkey, so that you can change
+your mind in the overlay: leaving the scene tree unticked does not make the overlay open sooner.
 
 The commit is read with `git` as the game starts. A script that starts the game can give it instead,
 in the environment variable `GAME_REVISION`: `<commit>`, or `<commit> + local changes`.
@@ -191,9 +198,9 @@ The game goes on while `collect()` waits for something, and the hotkey may be pr
 must take what it needs into local variables before its first `await`. What can be found wrong at once is
 better said by `problem()`, which keeps the overlay open.
 
-To let it be unticked under Attach, return a key and a label from its `choices()`, and leave it out of
-`collect()` when the autoload's `settings.attaches(key)` is false. Keep the label short, as the boxes share
-a line, and say the rest in `choice_tooltips()`, by the same key.
+To have it sent only when ticked under Attach, return a key and a label from its `choices()`, and leave it out
+of `collect()` when the autoload's `settings.attaches(key)` is false. Its box is off until it is ticked. Keep
+the label short, as the boxes share a line, and say the rest in `choice_tooltips()`, by the same key.
 
 ## Its tests
 

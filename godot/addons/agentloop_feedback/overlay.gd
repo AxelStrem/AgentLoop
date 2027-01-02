@@ -7,6 +7,11 @@ const Contributor = preload("contributor.gd")
 const Canvas = preload("canvas.gd")
 const SettingsFields = preload("settings_fields.gd")
 
+## Of the side column: the plugin's own six boxes under Attach take one line in it.
+const SIDE_WIDTH: int = 376
+## Inside an Attach box, left and right of it and between its mark and its label: half the engine's, for the same.
+const BOX_MARGIN: int = 2
+
 var words: TextEdit = TextEdit.new()
 var canvas: Canvas = Canvas.new()
 var send_button: Button = Button.new()
@@ -20,6 +25,8 @@ var boxes: Dictionary[String, CheckBox] = {}
 var _feedback: Node
 ## Escape was pressed once with something to lose.
 var _asked: bool = false
+## Something is drawn on the picture.
+var _drawn: bool = false
 
 
 func setup(feedback: Node) -> void:
@@ -144,7 +151,7 @@ func _build() -> void:
 
 	# Scrolls when the parts need more room than a small window has. Send and Cancel stay in sight below.
 	var side_column: VBoxContainer = VBoxContainer.new()
-	side_column.custom_minimum_size.x = 344
+	side_column.custom_minimum_size.x = SIDE_WIDTH
 	side_column.add_theme_constant_override("separation", 6)
 	row.add_child(side_column)
 	var scroll: ScrollContainer = ScrollContainer.new()
@@ -215,11 +222,35 @@ func _attached() -> VBoxContainer:
 			box.tooltip_text = tooltips.get(key, "")
 			box.add_theme_font_size_override("font_size", small_size())
 			box.button_pressed = _feedback.settings.attaches(key)
+			_tighten(box)
 			box.toggled.connect(_on_attached.bind(key))
 			boxes[key] = box
 			row.add_child(box)
 	group.visible = not boxes.is_empty()
+	# It sends nothing while nothing is drawn.
+	if boxes.has("drawing"):
+		boxes["drawing"].disabled = true
+		canvas.stroked.connect(_on_stroked)
 	return group
+
+
+## Narrower than the engine's boxes. The styles are copies: the game draws with the engine's own.
+func _tighten(box: CheckBox) -> void:
+	box.add_theme_constant_override("h_separation", BOX_MARGIN)
+	for state: String in theme.get_stylebox_list("CheckBox"):
+		var style: StyleBox = theme.get_stylebox(state, "CheckBox").duplicate()
+		style.content_margin_left = BOX_MARGIN
+		style.content_margin_right = BOX_MARGIN
+		box.add_theme_stylebox_override(state, style)
+
+
+## The first stroke ticks Drawing and undoing the last unticks it. Between them the box is the person's.
+func _on_stroked() -> void:
+	var drawn: bool = not _feedback.pictures.lines.is_empty()
+	if drawn != _drawn:
+		_drawn = drawn
+		boxes["drawing"].disabled = not drawn
+		boxes["drawing"].button_pressed = drawn
 
 
 func _on_attached(on: bool, key: String) -> void:

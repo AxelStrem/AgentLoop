@@ -1,11 +1,14 @@
 extends "contributor.gd"
 ## What an agent needs to look at the same thing: the scene, the commit, the engine and the machine.
 
+const Settings = preload("settings.gd")
+
 var _scene: String = ""
 var _window: String = ""
 ## The commit is read once, as the game starts: the checkout may move on while it runs.
 var _commit: String = ""
 var _git: Thread
+var _settings: Settings
 
 
 func _init() -> void:
@@ -24,12 +27,23 @@ func finish() -> void:
 
 
 func capture(feedback: Node) -> void:
+	_settings = feedback.get("settings")
 	var tree: SceneTree = feedback.get_tree()
 	_scene = tree.current_scene.scene_file_path if tree.current_scene != null else ""
 	_window = "%d x %d, %d frames a second" % [tree.root.size.x, tree.root.size.y, roundi(Engine.get_frames_per_second())]
 
 
+func choices() -> Dictionary[String, String]:
+	return {"system": "System"}
+
+
+func choice_tooltips() -> Dictionary[String, String]:
+	return {"system": "System information: the scene, the commit, the engine, the system, the graphics card and the window."}
+
+
 func collect() -> Dictionary:
+	if not _settings.attaches("system"):
+		return {"text": "", "files": []}
 	# The next report may be captured while this one waits for git.
 	var scene: String = _scene
 	var window: String = _window
