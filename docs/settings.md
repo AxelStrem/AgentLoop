@@ -3,12 +3,13 @@
 What each of AgentLoop's settings holds, how it is written, and where it lives. The example settings
 in [`examples/`](examples/) are loaded by the tests, so they stay ones that load.
 
-A loop is made of three things:
+A loop is made of three things, and a worker runs on accounts:
 
 | | is | lives in | handed to someone? |
 | --- | --- | --- | --- |
 | **Project** | its definition, a document beside its tracker, and its tools beside that | on the Overseer server | by the tracker's address, and a share |
-| **Worker** | who does the work: a Claude, a Codex or an OpenCode Go account, and an Overseer account | machine settings | no |
+| **Account** | one sign-in that sessions run on, to Claude, Codex or OpenCode Go, and how much of it may be used | machine settings | no |
+| **Worker** | who a loop is to the tracker, an Overseer account; which accounts do its work, and which model runs each kind of it | machine settings | no |
 | **Loop** | a project, a worker, and where the project's repositories are on this PC | machine settings | no |
 
 A loop is what the page starts, stops, kills and starts again. A project holds nothing of a PC: no
@@ -17,8 +18,8 @@ path, no account, no key, no address of a server's key.
 ## Format
 
 JSON, read and written with the standard library. It has no comments, so what each field means is
-here, and in the page's one-line help. Every file has `"format": 1`, so a later change can be
-detected and converted rather than guessed at.
+here, and in the page's one-line help. Every file has a `"format"`, `2` for `settings.json`, so a
+later change can be detected and converted rather than guessed at (see "Moving from format 1").
 
 - Paths are written with forward slashes (`C:/src/Overseer`), which every OS and both
   shells read; a backslash would have to be doubled. A leading `~` is the user's home folder.
@@ -153,7 +154,7 @@ leaves a file that does not read, the loop does not start. The loop's row on the
 "setup failed", with the end of the output behind "more" beside it. **Rerun setup** in the row runs the script again
 (**Run setup** while it has yet to run). The button is there whenever the project has a setup script,
 so seeing it does not mean that a setup is needed: its tooltip says whether one is. It does not touch
-the worker or its sign-in. On a loop that is stopped it runs at once, in a run that sets up and ends.
+the accounts or their sign-ins. On a loop that is stopped it runs at once, in a run that sets up and ends.
 On a loop that is running it runs before the next session. `agentloop setup <loop>` runs it in a terminal if it is due, and
 `--again` runs it even if it is not. What the last run did is kept in
 `<data>/projects/<project>/setup.json`.
@@ -271,8 +272,8 @@ terminal `agentloop add` offers the folder and asks before cloning. A repository
 asks for a folder, as above.
 
 When the server or the key file is not the worker's, the loop carries them as its `overseer`
-(below), and the page shows the server's host beside its project. The worker is still the Claude
-account it runs on.
+(below), and the page shows the server's host beside its project. The worker's accounts still run
+its sessions.
 
 ### A project of the script's
 
@@ -399,7 +400,8 @@ One `settings.json`, in this OS's place for an app's settings.
 
 | field | what it is |
 | --- | --- |
-| `format` | `1` |
+| `format` | `2` |
+| `accounts` | a list of accounts, below |
 | `workers` | a list of workers, below |
 | `defaultWorker` | the name of the worker a loop made on the page starts with; absent or `null` is the first worker (item `accounts`) |
 | `loops` | a list of loops, below |
@@ -420,7 +422,7 @@ folder on the server, as `tracker.py projects` lists them.
 AgentLoop looks for a newer version of the program its sessions run on, and installs it (item
 `brew-cli-updates`):
 
-- as `agentloop serve` starts, before it starts any loop again, for each program its workers use;
+- as `agentloop serve` starts, before it starts any loop again, for each program its accounts use;
 - as a loop starts and between its items, at most every 6 hours for each program.
 
 What it runs depends on how the program was installed:
@@ -444,45 +446,51 @@ To turn it off, set `"updateClis": false`, or `AGENTLOOP_UPDATE_CLIS=0` where ag
 Codex pinned with `CODEX_RELEASE` is left alone, and so is a claude where `DISABLE_UPDATES`,
 `DISABLE_AUTOUPDATER` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set.
 
-### Workers
+### Accounts
+
+An account is one sign-in that sessions run on. Which workers use it, and for what, is theirs to say.
 
 | field | what it is | today |
 | --- | --- | --- |
-| `name` | for the page; unique | |
-| `engine` | the program its sessions run on: `"claude"`, the default, `"codex"`, or `"opencode"` for OpenCode Go. See "A Codex worker" and "An OpenCode Go worker" below | |
-| `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account. Refused on another engine's worker | `Account` |
-| `codex` | on a Codex worker, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on another engine's worker | |
-| `opencode` | on an OpenCode Go worker, the Codex folder its sessions run in, or `null` for `~/.codex-opencode`. Refused on another engine's worker | |
-| `routes` | absent or `null` for none, or the worker's own model, effort or both for any of the routes (see "Run settings"): `{"high": {"model": "...", "effort": "xhigh"}}`. They go over the project's and the loop's, and over `codexRoutes` on a Codex worker, `opencodeRoutes` on an OpenCode Go one; what one leaves out is theirs | |
-| `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null`. Its sessions write to the tracker as this key's account, on an `auto` loop too (see "The auto worker") | `Server`, `KeyFile` |
-| `prices` | on a Codex or an OpenCode Go worker, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. See "A Codex worker" below. Refused on a Claude worker, whose sessions say their cost | |
-| `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
-| `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
-| `levels` | absent or `null` for all, or the complexities of the items its loops may take, one or more of `trivial`, `low`, `medium`, `high` and `unassigned`: `["trivial", "low"]`. See "Which items a worker may take, by their level" below | |
-| `signIn` | absent or `null` for the login in its `claude` folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself. A Codex and an OpenCode Go worker take only `apiKey` | |
-| `limits` | absent or `null` for none, or the share of each usage window its loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window claude's reports name may be given. `overage`, the extra usage, need not be given: `extraUsage` says whether it is allowed. Settings that still give it `0` load as before. See "A worker's limits" below | |
-| `extraUsage` | absent or `false` (the default): its sessions use no extra usage, billed past the plan's allowance. `true` lets them, as far as the Claude account allows. See "Extra usage" below | |
+| `name` | for the page and the commands; unique among accounts | |
+| `engine` | the program its sessions run on: `"claude"`, the default, `"codex"`, or `"opencode"` for OpenCode Go. See "A Codex account" and "An OpenCode Go account" below | |
+| `claude` | the Claude config folder (`~/.claude-account2`), or `null` for the default account. Refused on another engine's account | `Account` |
+| `codex` | on a Codex account, its `CODEX_HOME` folder (`~/.codex-modeller`), or `null` for `~/.codex`. Refused on another engine's account | |
+| `opencode` | on an OpenCode Go account, the Codex folder its sessions run in, or `null` for `~/.codex-opencode`. Refused on another engine's account | |
+| `signIn` | absent or `null` for the login in its folder; `{"token": VARIABLE}` for a token made by `claude setup-token`, or `{"apiKey": VARIABLE}` for an API key, billed per use. `VARIABLE` names the environment variable that holds it where agentloop runs. It is never the secret itself. A Codex and an OpenCode Go account take only `apiKey` | |
+| `limits` | absent or `null` for none, or the share of each usage window the loops may use: `{"five_hour": 0.8, "seven_day": 0.9, "overage": 0}`. A share is 0 to 1, `null` for none, and the page enters it as %. Any window the program's reports name may be given. `overage`, the extra usage, need not be given: `extraUsage` says whether it is allowed. Settings that still give it `0` load as before. See "An account's limits" below | |
+| `extraUsage` | absent or `false` (the default): its sessions use no extra usage, billed past the plan's allowance. `true` lets them, as far as the account allows. See "Extra usage" below | |
+| `prices` | on a Codex or an OpenCode Go account, absent or `null` for none, or what each model's tokens cost, in dollars per million: `{"<model>": {"input": 1.0, "cachedInput": 0.1, "output": 8.0}}`, all three given, the model named as Codex names it. Refused on a Claude account, whose sessions say their cost | |
 
-**A worker's limits** (item `h87x`): before each session - and before a triage goes on to its
-build, or a session to another item - the loop checks the worker's last usage report, which every
-loop on the worker keeps (`workers/<name>/usage.json` in the data folder). Past a window's limit, it
-pauses: no session runs, its state is `paused`, and its row and output say which window, how much is
-used and when it resets. A session already running is never ended for it, so one may go a little
-past. The pause ends by itself once the window resets, or once going on past it is approved: the
-page's **Go on** on the loop's row, or **Go on past the limit** on the worker's card
-(`POST /api/workers/<name>/approve-limit`, `{"window": ...}` or `{}` for the first), or
-`agentloop approve-limit <worker> [window]`. An approval is the worker's, kept in
+`agentloop accounts add <folder>` adds one (`default` for the default account; `--engine codex` or
+`opencode` for the other programs), and `--worker <name>` lets that worker use it. With no worker
+yet, the first account added also makes the worker `main`, on that account for every kind of work
+(`retry` on Claude only). The page's **Add an account** does the same. `agentloop accounts login
+<account>` prints the command that signs one in, `agentloop accounts list` shows every account and
+then each worker with its accounts, and `agentloop accounts default <worker>` sets the worker a new
+loop starts with.
+
+**An account's limits** (item `h87x`): before each session - and before a triage goes on to its
+build, or a session to another item - the loop checks the account's last usage report, which every
+loop that runs on it keeps (`workers/<name>/usage.json` in the data folder). Past a window's limit,
+it picks another account for the work where the worker has one. Where it has none, it pauses: no
+session runs, its state is `paused`, and its row and output say which window, how much is used and
+when it resets. A session already running is never ended for it, so one may go a little past. The
+pause ends by itself once the window resets, or once going on past it is approved: the page's **Go
+on** on the loop's row, or **Go on past the limit** on the account's card
+(`POST /api/accounts/<name>/approve-limit`, `{"window": ...}` or `{}` for the first), or
+`agentloop approve-limit <account> [window]`. An approval is the account's, kept in
 `workers/<name>/approvals.json`, so every loop on it goes on, and lasts until that window resets;
-then the limit holds again. A stop or a kill ends a pause. The worker's weekly limit takes the place
+then the limit holds again. A stop or a kill ends a pause. An account's weekly limit takes the place
 of the loop setting `stopAtWeeklyUse`, which stopped a loop at a share of the week and is retired: a
 settings file or a project's definition that still names it loads, and it is ignored.
 
 **Extra usage** (item `83ys`): once a 5-hour or weekly window runs out, claude goes on into the
-account's extra usage by itself, billed past the plan, if the Claude account has it turned on. A
-worker allows none unless its `extraUsage` is `true`; the page's worker **Edit** has it as "allow
+account's extra usage by itself, billed past the plan, if the Claude account has it turned on. An
+account allows none unless its `extraUsage` is `true`; the page's account **Edit** has it as "allow
 paid extra usage", unticked by default. Without it:
-- A loop pauses before a session while the worker's last report says extra usage is in use, until
-  the window resets. **Go on past the limit** is not offered for it, and `approve-limit` and
+- A loop does not use the account while its last report says extra usage is in use, until the window
+  resets. **Go on past the limit** is not offered for it, and `approve-limit` and
   `POST .../approve-limit` refuse it: approving the 5-hour or weekly limit lets the loops go on up
   to 100% of that window, never past it.
 - A session at work is ended on its first rate report that says it is using extra usage, its
@@ -492,16 +500,139 @@ paid extra usage", unticked by default. Without it:
   wait for any other limit stops asking once an asking was answered on extra usage.
 
 **Checking usage now** (item `zxwv`): a paused loop judges by the last report a session gave, and
-no session runs while it is paused, so a reset done on the Claude account is not seen until that
-report's window resets - a restart reads the same file. **Check usage now**, on a paused loop's row
-and on the card of a worker past a limit (`POST /api/workers/<name>/check-usage`), or
-`agentloop check-usage <worker>`, asks the account once - one short haiku reply, or on Codex and OpenCode Go no model call at all - and keeps its
-report as the worker's last; the paused loops read it within seconds and go on if it is past none
-of its limits. It runs only when asked: if the account is still on extra usage, that one reply is
-billed. The command exits 0 when the worker is past none of its limits, 1 otherwise.
+no session runs while it is paused, so a reset done on the account is not seen until that report's
+window resets - a restart reads the same file. **Check usage now**, on a paused loop's row and on the
+card of an account past a limit (`POST /api/accounts/<name>/check-usage`), or
+`agentloop check-usage <account>`, asks the account once - one short haiku reply, or on Codex and
+OpenCode Go no model call at all - and keeps its report as the account's last; the paused loops read
+it within seconds and go on if it is past none of its limits. It runs only when asked: if the account
+is still on extra usage, that one reply is billed. The command exits 0 when the account is past none
+of its limits, 1 otherwise.
 
 The report comes with the call that used extra usage, so that one call may be billed. The only
-guarantee that nothing is, is to turn extra usage off in the Claude account's own settings.
+guarantee that nothing is, is to turn extra usage off in the account's own settings.
+
+`claude: null` means no `CLAUDE_CONFIG_DIR` in the session's environment at all, not one naming
+`~/.claude`: given one, `claude` keeps its state inside it and starts as if new (the script's
+`Account` handling). An account whose folder is not there has no sign-in, and is passed over where the
+worker has another for the work.
+
+**A Codex account** (item `codex-worker`): an account with `engine: "codex"` runs its sessions on
+Codex CLI. [codex.md](codex.md) is a guide to setting one up. Add it on the page, choosing Codex, or
+with `agentloop accounts add <folder> --engine codex` (`default` for `~/.codex`).
+- **Models.** The models a project's `routes` name are Claude's, so none is passed to Codex. A
+  choice of `work` names Codex's model; one that does not takes the project's `codexRoutes` route,
+  and with none there Codex uses its own default (see "What fills a model or effort left out"). Such
+  a session is signed `codex (high)` in the tracker, since Codex does not say which model it ran. The
+  page offers the models of Codex's own catalog - Astra 6.3 (`gpt-6.3-astra`), Sol 6.2
+  (`gpt-6.2-sol`), Terra 6.1 (`gpt-6.1-terra`) and Luna 6 (`gpt-6-luna`), read from codex-cli
+  0.178.0 with `codex debug models --bundled` - but a choice may name any model, another provider's
+  too. The run setting `model` does not apply on a Codex account; `agentloop run --model`, given for
+  one run, does.
+- **Custom providers, open models and MCP servers** need no setting here. They go in the
+  `config.toml` of the account's Codex folder, which AgentLoop never writes.
+- **Signing in.** Its login is the one in its folder, made by `codex login` with `CODEX_HOME` set to
+  it, and asked of `codex login status`. On Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` set
+  the login is `codex login --device-auth`, which needs no browser there. Or `signIn` is
+  `{"apiKey": VARIABLE}`: each session then gets the key as `CODEX_API_KEY`, the variable `codex exec`
+  reads one from (not `OPENAI_API_KEY`). `codex login status` knows nothing of that key, so such an
+  account is told by its variable alone.
+- **No shell snapshots.** Codex's feature `shell_snapshot` is off in every session: it writes the whole
+  environment, keys included, to a file in the Codex folder, and leaves it there when a session is
+  killed. Files it left in `shell_snapshots` are deleted before each session. Commands run in a login
+  shell instead, so what they need goes in the login profile (`.zprofile` for zsh, as on macOS;
+  `.profile` or `.bash_profile` elsewhere): `.zshrc` and `.bashrc` are not read by themselves.
+- **Found:** `~/.codex` is offered to be added when it holds a login and no account is on it.
+- Two accounts on one Codex folder are one account, as on one Claude folder.
+- **Usage and limits** (item `codex-usage`) are read from the file Codex saves each session in, as
+  it runs, and shown, paused at and waited out as a Claude account's. Windows are told by their
+  length: 5 hours is `five_hour`, 7 days is `seven_day`, another is named by its own (`days_30`).
+  Asking whether a limit has lifted, and **Check usage now**, go to `codex app-server`, which makes
+  no model call. If it does not answer, the loop waits for the reset time.
+- **Credits** bought for the account are its extra usage: once a window is full, Codex goes on by
+  spending them, and an account without `extraUsage` ends the session and waits for the reset.
+- **Cost.** Codex says how many tokens a session used, not what they cost. With `prices`, the cost
+  is worked out for the model each call ran on. Tokens of a model with no price are shown as
+  tokens, and their cost is recorded as 0. On a ChatGPT plan such a cost is what the tokens would
+  have come to, not a bill. Agents a session starts are not counted.
+- On an API key it has no windows, as a Claude account on one.
+
+What guards its sessions is under "A Codex session's guard".
+
+**An OpenCode Go account** (item `opencode-go`, an experiment): an account with `engine: "opencode"`
+runs its sessions on the models of an [OpenCode Go](https://opencode.ai/docs/go/) subscription. The
+program is Codex CLI, with Go as its model provider, so what is said above of a Codex account's
+sessions, guard, MCP servers and program holds for it. [opencode.md](opencode.md) sets one up. What
+differs:
+- **Its folder** is a `CODEX_HOME` of its own, `~/.codex-opencode` unless `opencode` names another. It
+  needs no login and nothing in it: the provider is in the profile AgentLoop writes before each session.
+- **Signing in** is by an API key alone. `signIn` is `{"apiKey": VARIABLE}`, or absent for the key in
+  `OPENCODE_API_KEY`; a session gets it as `OPENCODE_API_KEY` either way. Whether the key does is asked
+  of Go's usage address, with no model call. The key is the account: two accounts on one variable
+  share its usage, whatever their folders.
+- **Models** come from the choice of `work`, else the project's `opencodeRoutes`, which works as
+  `codexRoutes` does. A choice neither names a model for runs on `glm-5.3`. The page offers the models
+  Go lists, asked for at most once a day (`opencode/models.json` in the data folder). AgentLoop
+  describes them to Codex in `agentloop-models.json` in the account's folder.
+- **Usage and limits** are asked of Go as a session begins, every three minutes while it works, and as it
+  ends. Go has three windows: `five_hour`, `seven_day` and `monthly`, each of which `limits` may name.
+  An API key here has windows, where a Claude or a Codex account's is billed per use.
+- **Extra usage** is the balance of the OpenCode account, when its **Use balance** is on: a session that
+  goes on with a window used up is taken to be spending it, and `extraUsage` says whether it may.
+- **Cost** is worked out from Go's list prices, or the account's own `prices` over them. It is what the
+  tokens would come to, not a bill, and leaves out the higher rates some models have for long
+  contexts or at busy hours.
+
+**Claude accounts** (item `accounts`):
+- **Found:** `~/.claude` as the default account and every `~/.claude-account*` folder that no
+  account is on yet are offered to be added, named `default` or the folder's name less `.claude-`.
+  `~/.claude` named by its path is written `null`.
+- **Logged in or not** is asked of claude itself: `claude auth status --json`, in the environment a
+  session gets. It makes no model call, so it costs no usage, and it reads the keychain on macOS,
+  where `.credentials.json` means nothing. It writes into the folder it is given, so it is never
+  run on a folder that does not exist. If claude cannot answer, `.credentials.json` is looked at
+  instead, except on macOS. The email and organisation it also says are never kept or shown.
+- **Logging in** is a person's: the command is `claude auth login` with `CLAUDE_CONFIG_DIR` set to
+  the folder (removed for the default account), written for PowerShell on Windows and sh elsewhere.
+- **A token or an API key** (item `claude-container`, for a container): the account's `signIn`
+  names the variable that holds it. Each session gets it as `CLAUDE_CODE_OAUTH_TOKEN` or
+  `ANTHROPIC_API_KEY`, read when the session starts, and the other of the two is removed. An account
+  with no `signIn` leaves both as the app was started with them. A variable that is not set keeps the
+  account from being used, naming the variable. Its login is asked of `claude auth status` with
+  the variable set, and no folder is needed. The secret is never written to the settings, a log,
+  the page or a resume command. An account on an API key has no five-hour or weekly limit. Its
+  session counts as limited only when a rate report refuses it, never by the words of an error, so
+  an API rate limit is a failed session and not a wait. Its usage line says it is billed per use.
+- **Logging in inside a container:** `agentloop accounts login <account> --run` runs the login in
+  the terminal it is given (`docker exec -it -u <PUID>:<PGID>`). It makes the account's folder first, and
+  runs `claude setup-token` for a token account. claude prints an address to open on any machine and
+  reads the code back.
+- **Two loops on one account** share its usage: two accounts on the same Claude folder are one
+  account.
+- **The last usage** an account's sessions reported - the stream's `rate_limit_info`, and when - is
+  kept in `<data>/workers/<name>/usage.json`, so the page can show it before a loop runs. Nothing
+  asks for it outside a session: that would be a model call.
+
+### Workers
+
+A worker is who a loop is to the tracker, and what runs each kind of its work.
+
+| field | what it is | today |
+| --- | --- | --- |
+| `name` | for the page; unique among workers | |
+| `accounts` | the names of the accounts its loops may run sessions on. A loop whose worker has none is refused at its start | `Account` |
+| `overseer` | `{"server": "https://...", "keyFile": "~/.overseer/agents.key"}`, or `null`. Its sessions write to the tracker as this key's account, whichever account runs them | `Server`, `KeyFile` |
+| `manager` | an Overseer username (lower case letters, digits, `-`, `_`), or absent or `null`: the loops of this worker take the items whose `owner` it is first, before those flagged `first` | |
+| `assignedOnly` | absent or `false` (the default): its loops take the items for no one too. `true`: only those for the account its key signs in as. See "Only the assigned items" below | |
+| `work` | for each kind of work it takes, what runs it. See "How an item gets its account" below | `$Routes` |
+
+`defaultWorker` is the worker a loop made on the page starts with. A loop on a project whose tracker
+is on a server needs a worker with `overseer`; the page offers only those, and a start without one is
+refused. The server and key are the worker's, not the machine's, so one machine works trackers on two
+servers through two workers, one for each (as in [the example](examples/settings.json)).
+`tracker.py` reads the project template a tracker inherits from that same server, so nothing of
+Overseer is needed on the machine. A run on another worker than its loop's is `agentloop run <loop>
+--worker <name>`.
 
 **Only the assigned items** (item `assigned-only`): the loops of a worker with `assignedOnly: true`
 take only the items for the account its key signs in as, by their `for` column or a mention, as
@@ -515,250 +646,147 @@ take only the items for the account its key signs in as, by their `for` column o
   item, and transcribes as before.
 - With nothing assigned that is free to take, the loop waits or ends as on an empty queue, and its
   row and output say that this is why.
-- An `auto` loop picks only among workers with the same `assignedOnly` as the worker it reaches its
-  tracker as.
 
 A loop already running on the worker follows a change at its next start, as with `manager`.
 
-`claude: null` means no `CLAUDE_CONFIG_DIR` in the session's environment at all, not one naming
-`~/.claude`: given one, `claude` keeps its state inside it and starts as if new (the script's
-`Account` handling). A worker's `claude` that is not an existing folder is an error on start.
-A loop on a project whose tracker is on a server
-needs a worker with `overseer`; the page offers only those, and a start without one is refused.
-The server and key are the worker's, not the machine's, so one machine works trackers on two
-servers through two workers, one for each (as in [the example](examples/settings.json)).
-`tracker.py` reads the project template a tracker inherits from that same server, so nothing of
-Overseer is needed on the machine.
+### How an item gets its account
 
-**A Codex worker** (item `codex-worker`): a worker with `engine: "codex"` runs its sessions on Codex
-CLI. [codex.md](codex.md) is a guide to setting one up. Add one on the page, choosing Codex, or with `agentloop accounts add <folder> --engine codex`
-(`default` for `~/.codex`).
-- **Models.** The models a project's `routes` name are Claude's, so none is passed to Codex: its
-  model comes from the run setting `codexRoutes` (item `codex-models`), in the machine's `defaults`,
-  a project's or a loop's settings, and the worker's own `routes` go over that. Each route's model
-  and effort is the worker's, else `codexRoutes`', else - the effort only - `routes`'. With no model
-  in either, Codex uses its own default, and such a session is signed `codex (high)` in the
-  tracker, since Codex does not say which model it ran. The page offers the models of Codex's own
-  catalog in a Codex route - Astra 6.3 (`gpt-6.3-astra`), Sol 6.2 (`gpt-6.2-sol`), Terra 6.1
-  (`gpt-6.1-terra`) and Luna 6 (`gpt-6-luna`), read from codex-cli 0.178.0 with
-  `codex debug models --bundled` - but a route may name any model, another provider's too. `escalation`, `trial` and the run setting `model` do not apply on a Codex worker;
-  `agentloop run --model`, given for one run, does.
-- **Custom providers, open models and MCP servers** need no setting here. They go in the
-  `config.toml` of the worker's Codex folder, which AgentLoop never writes.
-- **Signing in.** Its login is the one in its folder, made by `codex login` with `CODEX_HOME` set to
-  it, and asked of `codex login status`. On Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` set
-  the login is `codex login --device-auth`, which needs no browser there. Or `signIn` is `{"apiKey": VARIABLE}`: each session then
-  gets the key as `CODEX_API_KEY`, the variable `codex exec` reads one from (not `OPENAI_API_KEY`).
-  `codex login status` knows nothing of that key, so such a worker is told by its variable alone.
-- **No shell snapshots.** Codex's feature `shell_snapshot` is off in every session: it writes the whole
-  environment, keys included, to a file in the Codex folder, and leaves it there when a session is
-  killed. Files it left in `shell_snapshots` are deleted before each session. Commands run in a login
-  shell instead, so what they need goes in the login profile (`.zprofile` for zsh, as on macOS;
-  `.profile` or `.bash_profile` elsewhere): `.zshrc` and `.bashrc` are not read by themselves.
-- **Found:** `~/.codex` is offered to be added when it holds a login and no worker is on it.
-- **`auto` picks one only when the run setting `autoWorkers` says so** (see "The auto worker"):
-  a Codex worker it does not name is excluded. Otherwise choose it by name, for a loop or a run.
-- Two workers on one Codex folder are one account, as on one Claude folder.
-- **Usage and limits** (item `codex-usage`) are read from the file Codex saves each session in, as
-  it runs, and shown, paused at and waited out as a Claude worker's. Windows are told by their
-  length: 5 hours is `five_hour`, 7 days is `seven_day`, another is named by its own (`days_30`).
-  Asking whether a limit has lifted, and **Check usage now**, go to `codex app-server`, which makes
-  no model call. If it does not answer, the loop waits for the reset time.
-- **Credits** bought for the account are its extra usage: once a window is full, Codex goes on by
-  spending them, and a worker without `extraUsage` ends the session and waits for the reset.
-- **Cost.** Codex says how many tokens a session used, not what they cost. With `prices`, the cost
-  is worked out for the model each call ran on. Tokens of a model with no price are shown as
-  tokens, and their cost is recorded as 0. On a ChatGPT plan such a cost is what the tokens would
-  have come to, not a bill. Agents a session starts are not counted.
-- On an API key it has no windows, as a Claude worker on one.
+A loop picks the account for each item it takes afresh, from its worker's, by the item's **row** of
+`work`, then its **tags**, then the **priority** of the row's choices, then **usage**.
 
-What guards its sessions is under "A Codex session's guard".
+**The row** is the item's kind of work:
 
-**An OpenCode Go worker** (item `opencode-go`, an experiment): a worker with `engine: "opencode"` runs
-its sessions on the models of an [OpenCode Go](https://opencode.ai/docs/go/) subscription. The program
-is Codex CLI, with Go as its model provider, so what is said above of a Codex worker's sessions, guard,
-MCP servers and program holds for it. [opencode.md](opencode.md) sets one up. What differs:
-- **Its folder** is a `CODEX_HOME` of its own, `~/.codex-opencode` unless `opencode` names another. It
-  needs no login and nothing in it: the provider is in the profile AgentLoop writes before each session.
-- **Signing in** is by an API key alone. `signIn` is `{"apiKey": VARIABLE}`, or absent for the key in
-  `OPENCODE_API_KEY`; a session gets it as `OPENCODE_API_KEY` either way. Whether the key does is asked
-  of Go's usage address, with no model call. The key is the account: two workers on one variable
-  share its usage, whatever their folders.
-- **Models** come from the run setting `opencodeRoutes`, which works as `codexRoutes` does, and from the
-  worker's own `routes` over that. A route neither names a model for runs on `glm-5.3`. The page
-  offers the models Go lists, asked for at most once a day (`opencode/models.json` in the data
-  folder). AgentLoop describes them to Codex in `agentloop-models.json` in the worker's folder.
-- **Usage and limits** are asked of Go as a session begins, every three minutes while it works, and as it
-  ends. Go has three windows: `five_hour`, `seven_day` and `monthly`, each of which `limits` may name.
-  An API key here has windows, where a Claude or a Codex worker's is billed per use.
-- **Extra usage** is the balance of the OpenCode account, when its **Use balance** is on: a session that
-  goes on with a window used up is taken to be spending it, and `extraUsage` says whether it may.
-- **Cost** is worked out from Go's list prices, or the worker's own `prices` over them. It is what the
-  tokens would come to, not a bill, and leaves out the higher rates some models have for long
-  contexts or at busy hours.
-- **`auto`** leaves one out unless `autoWorkers` names it, as it does a Codex worker.
+| row | on the page | what it is for | model and effort when nothing names them |
+| --- | --- | --- | --- |
+| `triage` | triage | an item not yet `ready`, flagged `discuss`, or with no complexity | opus, medium |
+| `trivial`, `low`, `medium`, `high` | the same | building an item of that complexity | sonnet medium, sonnet high, opus medium, opus high |
+| `retry` | after a failed build | a build whose model has had its go at the item | opus, medium |
+| `merge` | merge conflicts | a session of its own that settles a merge | opus, medium |
+| `voice` | voice messages | the call that cleans up a transcript | sonnet, medium |
+| `file` | quick-adds | the call that files a quick-add request | sonnet, medium |
 
-**The Claude half** (item `accounts`, `agentloop accounts` until the page has it):
-- **Found:** `~/.claude` as the default account and every `~/.claude-account*` folder that no
-  worker names yet are offered to be added, named `default` or the folder's name less `.claude-`.
-  `~/.claude` named by its path is written `null`.
-- **Logged in or not** is asked of claude itself: `claude auth status --json`, in the environment a
-  session gets. It makes no model call, so it costs no usage, and it reads the keychain on macOS,
-  where `.credentials.json` means nothing. It writes into the folder it is given, so it is never
-  run on a folder that does not exist. If claude cannot answer, `.credentials.json` is looked at
-  instead, except on macOS. The email and organisation it also says are never kept or shown.
-- **Logging in** is a person's: the command is `claude auth login` with `CLAUDE_CONFIG_DIR` set to
-  the folder (removed for the default account), written for PowerShell on Windows and sh elsewhere.
-- **A token or an API key** (item `claude-container`, for a container): the worker's `signIn`
-  names the variable that holds it. Each session gets it as `CLAUDE_CODE_OAUTH_TOKEN` or
-  `ANTHROPIC_API_KEY`, read when the session starts, and the other of the two is removed. A worker
-  with no `signIn` leaves both as the app was started with them. A variable that is not set
-  refuses the loop's start, naming the variable. Its login is asked of `claude auth status` with
-  the variable set, and no folder is needed. The secret is never written to the settings, a log,
-  the page or a resume command. A worker on an API key has no five-hour or weekly limit. Its
-  session counts as limited only when a rate report refuses it, never by the words of an error, so
-  an API rate limit is a failed session and not a wait. Its usage line says it is billed per use.
-- **Logging in inside a container:** `agentloop accounts login <worker> --run` runs the login in
-  the terminal it is given (`docker exec -it -u <PUID>:<PGID>`). It makes the worker's folder first, and runs
-  `claude setup-token` for a token worker. claude prints an address to open on any machine and
-  reads the code back.
-- **Two loops on one account** share its usage: two workers on the same Claude folder are one
-  account, whatever their `overseer`.
-- **The last usage** a worker's sessions reported - the stream's `rate_limit_info`, and when - is
-  kept in `<data>/workers/<name>/usage.json`, so the page can show it before a loop runs. Nothing
-  asks for it outside a session: that would be a model call.
+Those models are Claude's; the next part says what other providers get. A worker's `work` has an
+entry for each row it takes:
 
-### The auto worker
+```json
+"work": {
+  "triage": [{"engine": "claude"}],
+  "low": [{"engine": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+          {"accounts": ["claude-a"], "model": "sonnet", "effort": "high", "priority": 2}]
+}
+```
 
-A loop's `worker` may be `auto` (item `auto-worker-choice`, `choose.py`): it is not a worker, and
-no worker may be named so. The loop picks one of the workers itself, before each item it takes
-afresh - once the item before is done and committed - and again after a wait for work. A triage
-going on to its build, an item a session goes on to (`NEXT:`), a merge, and a session cut off and
-taken up at the next start stay on the worker their session ran on, whose folder holds its
-transcript. Choosing a worker by hand is still there: `auto` is one more choice in the select.
+A row is a list of **choices**; one object alone is a list of one. A row that is absent, `null` or
+empty is work the worker does not take. Each choice has:
 
-The workers it may pick are those the run setting `autoWorkers` lets take part that reach its
-tracker on the same server - that of the loop's own `overseer`, else the default worker's (the
-first Claude worker with a server, if the default has none or is a Codex worker; a Codex worker only
-when no Claude worker has one) - whose key file is there, whose `assignedOnly` is the same as that
-worker's, and whose sign-in is there: a `signIn` variable set, or a `claude` (or `codex`) folder that
-exists.
+| field | what it is |
+| --- | --- |
+| `engine` or `accounts` | who may run it, exactly one of the two: `engine`, any of the worker's accounts on it; or `accounts`, their names, all on one engine, since a model is a provider's. A worker's rows may name only its own accounts |
+| `model`, `effort` | each optional. A name the provider takes |
+| `priority` | a whole number from 1, 1 when left out. Lower goes first |
 
-The workers may each have an Overseer key of their own (item `rww3`):
-- **A session is its worker's account.** What it writes to the tracker - comments, questions, moves,
-  new items - is by the account of the worker picked, so that the tracker says who did what.
-- **The loop is one account**, the one above, whichever worker it picks: it reads the queue, claims
-  and releases items, and signs what it says itself. An item's `for` column, set by the claim, so
-  names that account. An item for a worker's own account is not taken by the `auto` loop: only by a
-  loop on that worker by name.
-- **Each account needs the tracker shared with it**, to `edit` and `read_source`. The loop asks the
-  server before it picks a worker with another key, and again every ten minutes, and leaves out one
-  whose account may not work the tracker.
-- Workers with `assignedOnly` take part only with the same key file as the worker above, since the
-  queue holds that account's items.
-- A loop with an `overseer` of its own has that key in its sessions too, whichever the worker.
+**Priority, then usage.** The choices' lowest priority with an account that is not blocked wins,
+whatever any later one has left, and the next priority is used only when no account of the one before
+it can be. An account in two choices of a row goes by the lower of the two. Among equals, the account
+with the most usage left takes the item. An account is **blocked** when it cannot be used now: not
+signed in, its program not found, refused by a usage limit or used up, or past a limit of its own
+that is not approved. When every account that could take an item is blocked, the loop passes over it
+for the next, and once only such items are left it waits, even with `autoStart` off, until one of
+those accounts is free. A loop with only one account it can use waits on that one, with its usage
+figures and **Go on**.
 
-A worker let take part but left out for any of these reasons is named with it: in the loop's output,
-at the run's first pick and again when it changes ("Left out: ..."), and on the page beside the
-worker's select in `autoWorkers`, as the settings were last saved. What the server says of an
-account's access is in the loop's output only.
-
-`autoWorkers` (item `auto-select-agent-modes`) gives each worker, by its name, one of three modes,
-in the machine's `defaults` and overridden worker by worker in a loop's `settings` - never a
-project's:
-
-- **`"exclude"`**: never picked by `auto`, whatever `workerTags` says.
-- **`"include"`**: judged with the rest, as below.
-- **`"force"`**: its weekly usage is to be spent first, whatever is left of the week. Its weekly
-  part of the score is the cap, 3, however much is left; and while what is left of its 5-hour
-  window, after the loops at work on it, is 30% or more, it is picked before every worker not
-  forced (several forced: by score). With less 5-hour room it is judged with the rest on that
-  score, so a fresher worker can win. Its blocks - a window used up, a refusal, a limit of its own -
-  hold it as any other's.
-
-A worker `autoWorkers` does not name is `"include"` on Claude and `"exclude"` on Codex and OpenCode Go, so that a
-loop's work moves to another company's models only when the owner says so. A pick that moves the
-loop to a worker on the other engine writes that engine's guide and session settings before its
-next session. Two workers on one Claude folder are
-one account, judged on the newest usage report either kept.
-
-With tag rules (`workerTags`) or workers limited to some levels (`levels`; see "Which items a worker
-may take" below, by their tags and by their level), the item comes first: the loop takes the first
-item in the queue that a worker not blocked may take, on the best of the workers that may, judged as
-here.
-
-From each account's last usage report, as the page shows it:
-
-- **Blocked, never picked:** its 5-hour or weekly usage used up, a report refusing it until a reset
-  still ahead, or past a limit of the worker's own that is not approved. When every worker is,
-  the loop waits, paused, until one is free, and says why for each.
-- **Weekly:** the weekly share left (to the worker's own `seven_day` limit, if it has one) per
+The score among equals, from each account's last usage report:
+- **Weekly:** the weekly share left (to the account's own `seven_day` limit, if it has one) per
   share of the week left before it resets - an account that resets tomorrow with much left is used
   first - capped at 3.
 - **5-hour:** each loop of this machine at work on the account is taken to use 15% of the window;
   what is left after them below 30% lowers the score in proportion.
-- **Forced:** see `autoWorkers` above.
 - **Spreading:** the score is divided by 1 + 0.35 for each loop at work on the account, and the
   account the loop had for its last item counts 90%, so that two about equal take turns. A large
   imbalance still wins: 80% of the week left with two loops at work beats 40% left and idle.
 - **Another loop on this tracker:** an account another loop of this machine works the same tracker
-  with is left out, unless every free account is.
+  with is left out, unless that leaves none of its priority.
 - An account that has never reported is taken as half used.
 
-Every loop of the machine says which worker it is on, its tracker and whether it is at work in
-`<data>/workers/auto.json`, under `auto.lock` beside it; a loop whose run lock is not held is
-gone, and not counted. Only this machine's loops are seen there: another machine's use of a shared
-account shows only in its usage reports. Each pick is said in the loop's output with every
-worker's figures, and the page's row shows `auto → <worker>` while it runs.
+Every loop of the machine says which account it is on, its tracker and whether it is at work in
+`<data>/workers/auto.json`, under `auto.lock` beside it; a loop whose run lock is not held is gone,
+and not counted. Only this machine's loops are seen there: another machine's use of a shared account
+shows only in its usage reports. Each pick is said in the loop's output with every account's figures,
+and the page's row shows `→ <account>` under the worker while it runs.
 
-### Which items a worker may take, by their tags
+**When the account is chosen again.** A pick is made before each item begun afresh, and again after a
+wait for work. A triage going on to its build and an item a session goes on to (`NEXT:`) stay on the
+session's account, and happen only where it is among the first for them; a session that settles a
+merge stays on its account too, and a cut-off session, or one kept for its parts, goes back to the
+account it ran on when it can.
 
-The run setting `workerTags` (item `account-tag-rules`) says, for one loop, which of its tracker's
-items each worker may take. Tags are each project's own, so only a loop's `settings` may have it;
-the page's **Edit** offers the tags of the loop's tracker, and a copy of a loop follows its
-original's rules but for the workers it has its own for (`{}` clears one).
+- **`retry`** is used for a build whose model has had its go, unless the row gives that same model,
+  is absent, or none of its accounts is free or allowed by the tags: then the level's own row is.
+- **A merge** with no session to resume uses `merge`, or else the first of `high`, `medium`,
+  `triage`, `low` and `trivial` that the worker has.
+- **`voice` and `file`** go by their rows. Without the row, or for a loop with `assignedOnly`, that
+  work is left to other loops. With several accounts and none of the row's free, it is left for a
+  later look rather than holding up the items.
+- **An item in a row nobody takes** is left, and the loop's row and output say how many there are.
+
+**A loop's rows.** A loop's `settings` may have `work`, whose rows replace the worker's whole:
 
 ```json
-"settings": {"workerTags": {"claude-a": {"exclude": ["ui"]}, "claude-b": {"require": ["ui", "core"]}}}
+"settings": {"work": {"low": [{"engine": "claude", "model": "sonnet"}], "high": null}}
+```
+
+Here `low` runs as said, `high` is not taken by this loop, and every other row is the worker's. The
+page's loop **Edit** has each row "as the worker's", "set here" or "not taken". A copy of a loop
+merges its original's rows with its own, row by row. A loop may name any account of the machine; one
+that is not its worker's is passed over, as a copy may be on another worker. `work` is refused in
+`defaults` and in a project's definition, which cannot know the accounts.
+
+**What fills a model or effort left out**, in order:
+
+1. The project's table for the choice's engine, in its definition's `settings`: `routes` on Claude,
+   `codexRoutes` or `opencodeRoutes` on the others. The row `merge` reads its `unassigned` route.
+   `retry` reads the project's `escalation` on Claude, and has nothing of its own on the others.
+2. For an effort on Codex and OpenCode Go, the effort of the project's `routes`; `retry` takes
+   `high`'s.
+3. The app's defaults: on Claude, the table above. On the others, the same effort, `retry` taking
+   `high`'s; the model is none on Codex, its own default, and `glm-5.3` on OpenCode Go.
+
+That is all a project's `routes`, `codexRoutes`, `opencodeRoutes` and `escalation` do now. A route is
+`{"model": "opus", "effort": "medium"}`, both given, for `routes` and `escalation`; in `codexRoutes`
+and `opencodeRoutes` either may be left out. The keys of `routes` are `triage`, `trivial`, `low`,
+`medium`, `high`, `unassigned`, `voice` and `file`. A project's `trial` is passed over.
+
+**Advice.**
+- Keep `triage` on the provider that builds most `medium` and `high` items, since a build on another
+  account reads the code again.
+- To keep a reserve on an account, set its `limits`: the next priority takes over there.
+- One account alone at priority 1 draws every loop to it.
+
+### Which items an account may take, by their tags
+
+The run setting `accountTags` (item `account-tag-rules`) says, for one loop, which of its tracker's
+items each account may take. Tags are each project's own, so only a loop's `settings` may have it;
+the page's **Edit** offers the tags of the loop's tracker, and a copy of a loop follows its
+original's rules but for the accounts it has its own for (`{}` clears one).
+
+```json
+"settings": {"accountTags": {"claude-a": {"exclude": ["ui"]}, "claude-b": {"require": ["ui", "core"]}}}
 ```
 
 - **`require`**: the item must have every one of these tags. An item with no tags has none of them.
 - **`exclude`**: the item must have none of these.
-- A worker it does not name takes any item. A worker or a tag that is not there is kept, and does
+- An account it does not name takes any item. An account or a tag that is not there is kept, and does
   nothing until it is: but no item has a required tag that the tracker has not.
 
-A loop on a worker of its own passes over the items its rule does not allow. An `auto` loop finds a
-worker for each item (see "The auto worker"). An item whose only workers are blocked by a usage limit
-is passed over for the next; once only such items are left, the loop waits for one of those workers,
-even with `autoStart` off. Items no worker of the loop may take are left, and the loop waits or ends
-as on an empty queue; its row and output say how many there are.
+The rules narrow the accounts of an item's row, before priority and usage. Items no account of the
+worker may take are left, and the loop waits or ends as on an empty queue; its row and output say how
+many there are.
 
-The rules are for taking an item. A triage goes on to its own build on the worker it has, whatever
+The rules are for taking an item. A triage goes on to its own build on the account it has, whatever
 tags it gave the item; so does a session cut off and taken up again. An item a session asks to go on
-to (`NEXT:`) must be one its worker may take. Items at `testing` are finished, voice messages
+to (`NEXT:`) must be one its account may take. Items at `testing` are finished, voice messages
 transcribed and quick-add requests filed whatever the rules are. A loop already running follows a
 change at its next look.
-
-### Which items a worker may take, by their level
-
-A worker's `levels` (item `worker-levels`) limits its loops to items of those complexities. It is the
-worker's own, not a loop's, since the levels mean the same in every project; the page's worker
-**Edit** has a checkbox for each. All five are no limit, and an empty list is refused.
-
-```json
-"workers": [{"name": "claude-a", "levels": ["high", "unassigned"]}, {"name": "claude-b", "levels": ["trivial", "low", "medium"]}]
-```
-
-- An item with no complexity yet is `unassigned`, at whatever stage: a worker without `unassigned`
-  triages no such item.
-- It works as the tag rules above do, and with them: an item must suit both. Passing over an item,
-  the `auto` pick, waiting for a blocked worker, `NEXT:` and a change under a running loop are the
-  same.
-- One thing differs: a triage goes on to its own build only if its worker takes the level it gave
-  the item. Otherwise the build is left to a new session, so one account can triage what others
-  build. A session cut off is taken up again whatever the level.
-- A level no worker of the loop takes is an item it never works: its row and output say how many
-  there are.
 
 ### Loops
 
@@ -767,7 +795,7 @@ worker's own, not a loop's, since the levels mean the same in every project; the
 | `name` | unique on this machine; the page's name for it | |
 | `tracker` | the tracker's name on the server, e.g. `alice/projects/x.os`, whose definition the loop reads; the project is `x` | the script's `$Project` |
 | `overseer` | absent for the worker's, or `{"server": address, "keyFile": path}`: the server and key file this loop reaches its tracker with in place of its worker's - a tracker on another server. A copy takes the loop's | |
-| `worker` | a worker's name, or `auto` to have the loop pick one before each item (below) | |
+| `worker` | a worker's name | |
 | `repos` | a map from each repository the definition names, the tracker's included, to a folder on this PC | `Repos` |
 | `places` | a map from each place the definition names to a folder on this PC; never checked with git, never committed | |
 | `settings` | this loop's overrides of the run settings | the script's parameters |
@@ -787,9 +815,11 @@ it does not place itself, so it is usually three keys:
 {"name": "agentloop-2", "like": "agentloop", "repos": {"agentloop": "~/src/AgentLoop-2"}}
 ```
 
-- It may set `worker` too, to run on another Claude account, which is usually why a second loop
-  is run. Its `settings` are laid over the other loop's, as any layer is; its `places` replace the
-  other's one by one, as its `repos` do. A `tracker` other than the other loop's is refused.
+- It may set `worker` too, to write to the tracker as someone else or to run on other accounts. Two
+  loops on one worker already share its accounts, and each picks for itself. Its `settings` are laid
+  over the other loop's, as any layer is, so its `work` replaces the original's row by row; its
+  `places` replace the other's one by one, as its `repos` do. A `tracker` other than the other
+  loop's is refused.
 - The loop it names may not be a copy itself: one level only, so there is no chain and no cycle.
 - A change to the original reaches its copies, and the file keeps only what a copy gives itself.
 - A loop that has copies cannot be deleted or renamed; the refusal names them.
@@ -838,20 +868,15 @@ One set of keys, wherever they are written:
 
 | key | default | the script's |
 | --- | --- | --- |
-| `routes` | `triage` opus/medium, `trivial` sonnet/medium, `low` sonnet/high, `medium` opus/medium, `high` opus/high, `unassigned` opus/medium, `voice` sonnet/medium, `file` sonnet/medium | `$Routes`; `voice` and `file` are not the script's |
-| `codexRoutes` | `{}`: on a Codex worker, the model, effort or both for any of the routes, over the efforts of `routes`: `{"high": {"model": "gpt-6.3-astra", "effort": "xhigh"}}`. A route or a half left out is Codex's own default model and the effort of `routes`. See "A Codex worker" | not the script's |
-| `opencodeRoutes` | `{}`: the same on an OpenCode Go worker, with Go's models: `{"high": {"model": "kimi-k3", "effort": "max"}}`. A model left out is `glm-5.3`. See "An OpenCode Go worker" | not the script's |
-| `autoWorkers` | `{}`: how each worker, by its name, takes part in an `auto` loop's pick: `"exclude"`, `"include"` or `"force"`, as `{"codex-a": "force", "claude-b": "exclude"}`. One it does not name is `"include"` on Claude, `"exclude"` on Codex and OpenCode Go. Merged per worker. Not in a project's settings. See "The auto worker" | not the script's |
-| `workerTags` | `{}`: for each worker, by its name, the tags an item must have, all of them, and must not have, any of them, for the worker to take it in this loop, as `{"claude-b": {"require": ["ui"], "exclude": ["docs"]}}`. Merged per worker. Only in a loop's settings, not in `defaults` or a project's. See "Which items a worker may take, by their tags" | not the script's |
-| `escalation` | opus/medium | `$Escalation` |
+| `work` | none: a loop's rows over its worker's `work`, each replacing the worker's whole row; `null` for one this loop does not take. Only in a loop's settings. See "How an item gets its account" | `$Routes`, `$Escalation` and `$Trial` |
+| `accountTags` | `{}`: for each account, by its name, the tags an item must have, all of them, and must not have, any of them, for the account to take it in this loop. Merged per account. Only in a loop's settings. See "Which items an account may take, by their tags" | not the script's |
 | `buildAfterTriage` | `["medium", "high"]` | `$BuildAfterTriage` |
 | `buildInTriageUpTo` | `2` | `$BuildInTriageUpTo` |
-| `trial` | the script's, or `null` for none: `{"until": "2026-10-29", "complexity": "medium", "upTo": 3, "route": {...}}` | `$Trial` |
 | `askEveryMinutes` | `30` | `-AskEveryMinutes` |
 | `chainUpTo` | `3` | `-ChainUpTo` |
 | `repeatUpTo` | `2` | `-RepeatUpTo` |
 | `chainContextUpTo` | `120000` | `-ChainContextUpTo` |
-| `model` | none: every session on its route | `-Model` |
+| `model` | none: every session as its choice says. A model's name runs every Claude session on it, at that model's default effort | `-Model` |
 | `push` | `false` | none: the script never pushes |
 | `pushTries` | `3` | none |
 | `autoStart` | `false` | none: the script ends on an empty queue |
@@ -866,28 +891,29 @@ One set of keys, wherever they are written:
 | `transcribe` | `{"engine": "off"}`; or `"whisper"` or `"openai"`, with that engine's own keys | none: see [voice.md](voice.md) |
 | `transcribeOnly` | `false`; `true` only transcribes, never taking an item into work. Needs `transcribe` on. Not in a project's settings | none: see [voice.md](voice.md) |
 
-A route is `{"model": "opus", "effort": "medium"}`. The `voice` route is not a session's: it is the
-one-turn call that cleans up a voice message's transcript (see [voice.md](voice.md)). Nor is `file`,
-the one-turn call that works out the item a quick-add request is (see "Quick-add requests" there).
+The rows `voice` and `file` of `work` are not sessions: each is a one-turn call, the first cleaning
+up a voice message's transcript and the second working out the item a quick-add request is (see
+[voice.md](voice.md)).
 
 `buildAfterTriage` and `buildInTriageUpTo` say which items a triage may go straight on to build, in
-the same session. The build then keeps to the item's own route as far as a session can: on the same
-model it runs at the higher effort of the two, and an item for a higher model - or, on Codex, for
-any other - is left to a new session on its route. A session is never moved to a lower model or
-effort for such a build. An item at `ready` that a session asks to go on to is treated the same way.
-Current Claude models keep their cache when the effort changes; older ones (before Opus 5.5, Sonnet
-5.5, Haiku 5.5 and Fable 5.1) read the conversation again at its full price.
+the same session. It does so only where the session's account is in the first priority of the item's
+row that has an account free, and only as far as a session can keep to that choice: on the same model
+it runs at the higher effort of the two, and an item for a higher Claude model - or for any other
+model of another provider - is left to a new session. A session is never moved to a lower model or
+effort for such a build, and never to another account. An item at `ready` that a session asks to go
+on to (`NEXT:`) is treated the same way. Current Claude models keep their cache when the effort
+changes; older ones (before Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.1) read the conversation
+again at its full price.
 
-A model that has had its go at building an item, and left it to be built, is followed by the
-`escalation` route. A build that splits its item into parts instead is recorded as a session of kind
-`split`, which is no such go (item split-parts): once the parts are done, the item is built on its own
-route.
+A model that has had its go at building an item, and left it to be built, is followed by the row
+`retry`. A build that splits its item into parts instead is recorded as a session of kind `split`,
+which is no such go (item split-parts): once the parts are done, the item is built on its level's row.
 
 A run has no limit on how many items it works, and items flagged `asked` never stop it, however
 many there are (item no-limits): it goes on until nothing on its tracker can be worked, or a stop,
-a kill, a failed session or an item left at the same stage `repeatUpTo` times ends it; a worker's
+a kill, a failed session or an item left at the same stage `repeatUpTo` times ends it; an account's
 limits pause it. The script's `-MaxIterations`, its `-StopAtWeeklyUse` and its limit of ten asked
-items have no setting here: a worker's weekly limit stands for `-StopAtWeeklyUse`. A `maxIterations`
+items have no setting here: an account's weekly limit stands for `-StopAtWeeklyUse`. A `maxIterations`
 or `stopAtWeeklyUse` still written in a settings file or a project's definition is accepted and
 ignored.
 
@@ -938,12 +964,12 @@ session, its item, the kind of work, its route, and what was changed before it. 
 one as it starts takes that session up before anything else - before files left too long hold it,
 before items at `testing` are finished, before a pick:
 
-- when Claude saved the session, it is carried on under its own id, on its own route, told it was
-  cut off and which files it had changed, to finish its work and say COMMIT as any session does -
+- when Claude or Codex saved the session, and the account it ran on may be used, it is carried on
+  there under its own id, on its own route, told it was cut off and which files it had changed, to finish its work and say COMMIT as any session does -
   and where the app's tools are now, as the system prompt it keeps names those of the build it
   began on, which after an update may refuse the tracker;
-- when it did not, a new session takes the item up as the queue would plan it, told the same of
-  its files - but only if the queue could offer the item now; one held for a person is not taken.
+- when it did not, or that account may not be used now, a new session takes the item up as the queue
+  would plan it, on an account picked as for any item, told the same of its files - but only if the queue could offer the item now; one held for a person is not taken.
 
 Either way its commit is reckoned from what was changed before the cut-off session, so everything
 it made or changed is committed with the rest, and a file that was the owner's before it is still
@@ -959,13 +985,13 @@ is told that others have worked since, and to read the item, its parts and the f
 triages or builds, as the item's stage says. The loop keeps which sessions these are in
 `kept-sessions.json` in its folder.
 
-Nothing is held for it. Another loop may take the item first, with a new session, and no worker is
+Nothing is held for it. Another loop may take the item first, with a new session, and no account is
 waited for. The loop itself begins a new session, and its output says why, when:
 
-- the session ran on another worker; an `auto` loop goes back to that one if it is free, is on the
-  same engine and may take the item;
-- the item is now for a higher model than the session's, or on Codex for any other (a higher effort
-  is only raised, as for a triage's build);
+- the account the session ran on is not free, is not one of the worker's any more, is on another
+  engine now, or may not take the item by its tags or by the item's row;
+- the item is now for a higher model than the session's, or for any other model of another provider
+  (a higher effort is only raised, as for a triage's build);
 - its context is over `chainContextUpTo`: after a long wait it is read again at its full price;
 - its transcript is gone, or it is older than 14 days;
 - another session has worked on the item meanwhile.
@@ -983,11 +1009,11 @@ other. With a project template that has the marks, the tracker shows it halted, 
 and since when; a loop whose process died without a word is marked by `serve`, within a minute, or
 by its next start. Nothing lets go of it after a time: it waits for that start, or for you.
 
-A next start on another account cannot carry the conversation on, which only the first account has:
-a new session is begun, told which changes in the tree are the earlier one's, the last things that
-one said, and where its log is. An auto loop goes back to the account the session ran on if it is
-free, and otherwise begins a new session on the one it picked. A tracker that cannot be reached is
-waited for, and no other item is begun meanwhile.
+A next start carries the session on under the account it ran on, which alone holds the
+conversation. If that account may not be used then, or is not free, a new session is begun on
+another, told which changes in the tree are the earlier one's, the last things that one said, and
+where its log is. A tracker that cannot be reached is waited for, and no other item is begun
+meanwhile.
 
 Where the loop does not go on with an item, its unfinished changes are put on a branch of the
 clone, `agentloop/unfinished/<handle>`, which is not pushed, and the clone is left clean for the
@@ -1013,8 +1039,8 @@ branches are yours to delete, `git branch -D`.
 
 A session that is stopped because its account's login is over - expired, revoked, or not to be
 renewed - holds every loop on that account (item signed-out). The loop is `held`, its row gives the
-command that signs in, and it goes on by itself once the login is written anew. An `auto` loop goes
-on with another worker instead, if one is free. The item in hand stays the loop's, and the session
+command that signs in, and it goes on by itself once the login is written anew. A loop whose worker
+has another account free for the work goes on with that one instead. The item in hand stays the loop's, and the session
 does not count toward `resumeUpTo`. Where no file says that you have signed in - a token or key from
 a variable, a login in macOS's keychain - the account is tried again after an hour, or when you
 start a loop on it.
@@ -1024,7 +1050,7 @@ and a line Codex repeats on stderr is printed once, with how many times it was s
 
 On Windows, a `codex login` run as administrator writes an `auth.json` that belongs to
 Administrators. It works until it expires, some days later, and then cannot be renewed. The loop's
-row and the worker's card warn of it beforehand. The command they give signs out first: run it in a
+row and the account's card warn of it beforehand. The command they give signs out first: run it in a
 terminal that is not run as administrator.
 
 ### Room on the drives
@@ -1053,8 +1079,8 @@ loop is not running; in a terminal `agentloop kill <loop> --fresh` or `agentloop
 --fresh`. It is kept as `fresh` in `interrupted.json` until that session begins, and **Continue
 the session** beside Start takes it back. Only the conversation is dropped: the new session goes on
 the same item, is told which uncommitted files are the earlier one's, and may keep or redo them.
-It is planned as the queue would plan the item, an auto loop keeps the worker it has picked, and
-`resumeUpTo` does not count against it. An item held for a person is still not taken, and its
+It is planned and its account picked as for any item, and `resumeUpTo` does not count against
+it. An item held for a person is still not taken, and its
 changes are put on a branch.
 
 An item is finished by the loop once it reaches `testing` (items trusted-item, autoaccept), unless
@@ -1180,7 +1206,7 @@ others wait for it before they push, for an hour at most.
 The replay runs in a worktree of its own, `logs/<project>/loops/<loop>/sync/<repository>`, never in
 the clone's working tree, which may hold your uncommitted work; the clone is then moved to its
 result with `git reset --keep`. A replay that conflicts resumes the session that made the commit,
-with a prompt of its own; before a session, one is run for it, on the `unassigned` route. It resolves
+with a prompt of its own; before a session, one is run for it, on the row `merge`. It resolves
 the files in that worktree and ends with `MERGED: <how>`, or leaves them and ends with `UNMERGED:
 <why>`. Unresolved - or with conflict markers left, or anything changed in the clone itself - the
 replay is aborted, and the commits are set aside.
@@ -1239,12 +1265,40 @@ Read in this order, each layer overriding the one before:
 3. the project's `settings`, from its definition;
 4. the loop's `settings`.
 
-The project's choice beats a machine-wide default, and a loop's own beats both. `routes`,
-`codexRoutes` and `opencodeRoutes` merge per key, as the script merges `$Routes` (a layer that names `low` replaces `low` only), and
-`autoWorkers` and `workerTags` per worker; every other key
-replaces. An unknown key is an error, so a misspelling does not pass silently. `loop-settings.json`
+The project's choice beats a machine-wide default, and a loop's own beats both. A loop's `work`
+merges per row and its `accountTags` per account, as the script merges `$Routes` (a layer that names
+`low` replaces `low` only), and so do the route tables a project gives; every other key replaces. An
+unknown key is an error, so a misspelling does not pass silently. `loop-settings.json`
 (permissions and the guard hook) is not a setting: it stays the app's, and is written for each
 session with this machine's paths (item `tools`).
+
+## Moving from format 1
+
+A `settings.json` with `"format": 1` is read and run as before: it is converted in memory, and the
+file is left as it is. **The first save writes format 2**, after copying the old file to
+`settings.format1.json` beside it, never over one already there. A save is anything that writes the
+settings: a change on the page, `agentloop accounts add` or `default`, `agentloop add`, or
+`agentloop build` recording a new `install` path. The page says so until then. **Older builds cannot
+read format 2**, so have every loop on the machine on the new build, or stopped, before the first
+save; a loop with **Auto** on moves to a newer build by itself.
+
+What becomes what:
+
+| format 1 | format 2 |
+| --- | --- |
+| a worker | an account and a worker, both of its name, the worker with that one account. Two workers on one folder stay two accounts, which share their usage |
+| its `engine`, folder, `signIn`, `limits`, `extraUsage`, `prices` | the account's |
+| its `routes`, and the machine's `defaults` for `routes`, `codexRoutes`, `opencodeRoutes` and `escalation` | the model and effort of each row's choice, where they name one; `retry` is written on Claude only |
+| its `levels` | the rows of the levels it does not take are left out; `unassigned` is `triage` |
+| a loop's `routes`, `codexRoutes`, `opencodeRoutes`, `escalation` | the loop's `work` rows |
+| `workerTags` | `accountTags`, name for name |
+| a loop on the worker `auto` | a worker `auto` (or `auto-<loop>` where another's differs), with the accounts its `autoWorkers` allowed, the server, `manager` and `assignedOnly` of the worker it reached its tracker as, and a choice for each account in every row, all at priority 1; forced ones at 1 and the rest at 2 |
+| `autoWorkers`, `trial` | gone |
+
+An item with a complexity that is still to be planned - not yet `ready` - is now `triage`, where it
+went by its level before. A loop whose project
+names a model in its own table, where the loop's `codexRoutes` named only an effort, now runs the
+project's model.
 
 ## Where things live
 
@@ -1309,7 +1363,8 @@ remove it.
 
 ## A Codex session's guard
 
-The sessions of a Codex worker (see "Workers"), and of an OpenCode Go one, run on Codex CLI (item `codex-engine`). Such a
+The sessions on a Codex account (see "A Codex account"), and on an OpenCode Go one, run on Codex CLI
+(item `codex-engine`). Such a
 session has the permissions a Claude session has: Codex's own sandbox and approvals are off, and the guard stands in front of its calls.
 
 - **What the guard looks at:** every shell command; the files a patch names (not what it writes in
@@ -1354,6 +1409,7 @@ Made-up projects. The tests load the settings.
 - [`examples/quill.project.os`](examples/quill.project.os) - a definition: one repository, a place,
   the one system it runs on, a setting, and a tool, [`look.py`](examples/tools/quill.project/look.py),
   laid out beside it as the server keeps it.
-- [`examples/settings.json`](examples/settings.json) - two workers on two servers, a loop for
-  `quill` and a copy of it on the other worker that reaches quill's server itself, a loop for a
-  project with three repositories, and a changed default.
+- [`examples/settings.json`](examples/settings.json) - three accounts, two of Claude and one of
+  Codex, and two workers on two servers, one with Codex for `low` beside Claude; a loop for `quill`
+  with tag rules, and a copy of it on the other worker that reaches quill's server itself; a loop
+  for a project with three repositories, with a row of its own; and a changed default.

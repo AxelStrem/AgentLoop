@@ -20,7 +20,7 @@ python blender.py stop
 
 Once for a machine, with Blender 5.1 or newer: in its preferences, allow online access and add the
 extension repository `https://lab.blender.org/`. Install **MCP** from it, enable it, and save the
-preferences. `blender.py` talks to that add-on; the MCP server program is not needed, and no worker
+preferences. `blender.py` talks to that add-on; the MCP server program is not needed, and no account
 needs a setting.
 
 It takes the newest Blender in its usual folder. The variable `BLENDER` names another.
@@ -53,5 +53,5 @@ you a Blender of your own with no window, open until you stop it; `blender.py --
 - **At the end,** once all is saved, run `blender.py stop`.
 ```
 
-Which workers take the items with that tag is `workerTags`' to say: see "Which items a worker may
+Which accounts take the items with that tag is `accountTags`' to say: see "Which items an account may
 take, by their tags" in [settings.md](settings.md).

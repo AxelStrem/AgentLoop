@@ -1,20 +1,50 @@
 {
-  "format": 1,
+  "format": 2,
+  "accounts": [
+    {"name": "claude-a", "engine": "claude", "claude": "~/.claude-account1", "limits": {"seven_day": 0.9}},
+    {"name": "claude-b", "engine": "claude", "claude": "~/.claude-account2"},
+    {"name": "codex-a", "engine": "codex", "codex": null}
+  ],
   "workers": [
     {
-      "name": "account1",
-      "claude": "~/.claude-account1",
+      "name": "main",
+      "accounts": ["claude-a", "codex-a"],
       "overseer": {
         "server": "https://overseer.example.com",
         "keyFile": "~/.overseer/agents.key"
+      },
+      "work": {
+        "triage": [{"engine": "claude"}],
+        "trivial": [{"engine": "claude"}],
+        "low": [
+          {"engine": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+          {"engine": "claude", "priority": 2}
+        ],
+        "medium": [{"engine": "claude"}],
+        "high": [{"engine": "claude", "effort": "xhigh"}],
+        "retry": [{"engine": "claude"}],
+        "merge": [{"engine": "claude"}],
+        "voice": [{"engine": "claude"}],
+        "file": [{"engine": "claude"}]
       }
     },
     {
-      "name": "account2",
-      "claude": "~/.claude-account2",
+      "name": "other",
+      "accounts": ["claude-b"],
       "overseer": {
         "server": "https://overseer.example.org",
         "keyFile": "~/.overseer/other-agents.key"
+      },
+      "work": {
+        "triage": [{"engine": "claude"}],
+        "trivial": [{"engine": "claude"}],
+        "low": [{"engine": "claude"}],
+        "medium": [{"engine": "claude"}],
+        "high": [{"engine": "claude"}],
+        "retry": [{"engine": "claude"}],
+        "merge": [{"engine": "claude"}],
+        "voice": [{"engine": "claude"}],
+        "file": [{"engine": "claude"}]
       }
     }
   ],
@@ -22,15 +52,15 @@
     {
       "name": "quill",
       "tracker": "alice/projects/quill.os",
-      "worker": "account1",
+      "worker": "main",
       "repos": {"quill": "~/src/Quill"},
       "places": {"press": "C:/Program Files/Press"},
-      "settings": {"chainUpTo": 2}
+      "settings": {"chainUpTo": 2, "accountTags": {"codex-a": {"exclude": ["ui"]}}}
     },
     {
       "name": "quill-2",
       "like": "quill",
-      "worker": "account2",
+      "worker": "other",
       "overseer": {
         "server": "https://overseer.example.com",
         "keyFile": "~/.overseer/agents.key"
@@ -40,13 +70,13 @@
     {
       "name": "orchard",
       "tracker": "bob/orchard.os",
-      "worker": "account2",
+      "worker": "other",
       "repos": {
         "orchard": "~/src/Orchard",
         "orchard-server": "~/src/Orchard-Server",
         "orchard-docs": "~/src/Orchard-Docs/shared"
       },
-      "settings": {}
+      "settings": {"work": {"high": [{"accounts": ["claude-b"], "model": "opus", "effort": "max"}]}}
     }
   ],
   "defaults": {"askEveryMinutes": 60},

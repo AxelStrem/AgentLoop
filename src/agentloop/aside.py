@@ -151,7 +151,7 @@ class Asked:
             found.branch in str(comment.get("body") or "") for comment in shown.get("comments") or [])
 
     def _labels(self, found: sync.Unpushed) -> list[str]:
-        """The tags of the commits' items, as the project has them now: a worker may take only some."""
+        """The tags of the commits' items, as the project has them now: an account may take only some."""
         known = self.run.tags() or {}
         tickets = [self.ticket(subject) for _, subject in found.commits]
         return sorted({label for ticket in tickets if ticket and ":" not in ticket[0]

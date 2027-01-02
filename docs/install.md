@@ -8,8 +8,8 @@ serves Windows, macOS and Linux alike, and an install script for each kind of sy
 - **git**, on `PATH`.
 - **Claude Code** (`claude`), installed, and signed in to each account a loop will use: logged in,
   or given a token or an API key (see [Signing in to Claude in a container](container.md#signing-in-to-claude)).
-  `agentloop accounts list` shows the accounts it finds and how each worker signs in, and
-  `agentloop accounts login <worker>` prints the command that logs one in.
+  `agentloop accounts list` shows the accounts, how each signs in and the ones it finds, and
+  `agentloop accounts login <account>` prints the command that logs one in.
 
 The install script checks for both and says how to get either one that is missing. It installs
 neither.
@@ -63,7 +63,8 @@ This prints the page's address and opens it. The page writes the settings as you
 You start with none. Then:
 
 1. Get an account on the tracker's Overseer server, and a key for the agents, made on its page.
-2. Add a worker: a Claude account, with the server's address. Paste the agents' key into **Paste a
+2. Add an account: a Claude one, say. The first also makes the worker `main`, on it for every kind of
+   work. **Edit** the worker: give it the server's address, paste the agents' key into **Paste a
    key** and **Save key**: AgentLoop checks that it signs in, keeps it in a file only you can read,
    and fills in the key file's path. A key file you made yourself works as well.
 3. Add a loop from the tracker's address: on **Loops** use **Add from a tracker**, or run

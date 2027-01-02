@@ -1,8 +1,9 @@
 # AgentLoop
 
-The agent loop that works the project trackers: it picks an item, runs a Claude session on it,
-and commits what the session changed, item after item. A local web page starts, stops and kills
-each loop, several at once on different Claude accounts, and shows each one's output as it comes.
+The agent loop that works the project trackers: it picks an item, runs a session on it - Claude's,
+or OpenAI's Codex - and commits what the session changed, item after item. A local web page starts,
+stops and kills each loop, several at once on several accounts, and shows each one's output as it
+comes.
 
 It needs:
 
@@ -58,8 +59,10 @@ Windows) has the launcher start `serve` at login, so that loops come back after 
   you choose there, or beside Start, to have a new one begun on its item. If something is missing
   before a loop can start (a repository's folder, a key file), the page says what. **Stop everything**
   stops or kills every loop, and then closes AgentLoop itself unless you untick that.
-- **This machine** - the workers (the Claude accounts, and the Overseer server each reaches the
-  trackers on, its account and its key file), and the machine's settings.
+- **This machine** - the accounts that sessions run on (Claude, Codex or OpenCode Go, each with its
+  sign-in, usage and limits); the workers, each with its accounts, which model runs each kind of
+  work, and the Overseer server it reaches the trackers on, with its key file; and the machine's
+  settings.
 
 The same, from a terminal:
 
@@ -105,13 +108,15 @@ line naming both versions and saying which side to update.
 4. **Get the code.** Clone the repositories the project names: **Add from a tracker** (step 6)
    shows each of them, with a line saying what it is, and offers **Clone here** for each one whose
    address the project gives.
-5. **Add a worker:** on **This machine**, or `agentloop accounts list`, which also lists the
-   Claude config folders it found that are not added yet. `agentloop accounts add <folder>` adds one
-   (`default` for `~/.claude`; with `--engine codex`, a Codex folder, `default` for `~/.codex`), and `agentloop accounts login <worker>` prints the command that logs
-   it in. Give the worker the server's address and the agents' key: paste it into **Paste a key**,
-   and AgentLoop checks it signs in and keeps it in a file only you can read - or give the path of
-   a key file of your own. The key itself never goes in the settings. The server and key belong to the worker, so one
-   machine can work trackers on two servers through two workers, one for each.
+5. **Add an account:** on **This machine**, or with `agentloop accounts add <folder>` (`default` for
+   `~/.claude`; with `--engine codex`, a Codex folder, `default` for `~/.codex`). `agentloop accounts
+   list` also shows the folders it found that are not added yet, and `agentloop accounts login
+   <account>` prints the command that logs one in. The first account also makes the **worker** `main`,
+   on it for every kind of work; a further one is ticked in the worker that is to use it. Give the
+   worker the server's address and the agents' key: **Edit** it, paste the key into **Paste a key**,
+   and AgentLoop checks it signs in and keeps it in a file only you can read - or give the path of a
+   key file of your own. The key itself never goes in the settings. The server and key belong to the
+   worker, so one machine can work trackers on two servers through two workers, one for each.
 6. **Add a loop and start it.** From a tracker's address: on **Loops**, **Add from a tracker**.
    Give the address as Overseer's page shows it, the key file for that server (the worker's when
    left empty) and the worker, then **Read**. The page shows what the project is and names, and
@@ -155,9 +160,11 @@ how to set up Whisper (`agentloop voice setup`) and try an engine on a recording
 
 A Godot plugin files reports into a tracker from inside a running game: [docs/godot.md](docs/godot.md).
 
-A worker can run its sessions on OpenAI's Codex instead of Claude: [docs/codex.md](docs/codex.md)
-says how to set one up. As an experiment, it can also run them on OpenCode Go's models:
-[docs/opencode.md](docs/opencode.md). Sessions on any of them can model in Blender: [docs/blender.md](docs/blender.md).
+Each kind of work can run on a different provider's account: which, at what model and effort and in
+what order of priority, is in the worker's table ([settings.md](docs/settings.md#how-an-item-gets-its-account)).
+[docs/codex.md](docs/codex.md) says how to add a Codex account; as an experiment, OpenCode Go's
+models can be used too: [docs/opencode.md](docs/opencode.md). Sessions on any of them can model in
+Blender: [docs/blender.md](docs/blender.md).
 
 ## Developing
 

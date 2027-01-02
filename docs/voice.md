@@ -1,8 +1,8 @@
 # Voice messages: speech to text
 
 Overseer's page can record a voice message into a comment. Claude can't take audio, so a loop
-first turns the recording into text with a speech-to-text engine. Then a short Claude call cleans
-that text up into English instructions, and the result is written under the recording. This page
+first turns the recording into text with a speech-to-text engine. Then a short call, on an account of
+the loop's worker, cleans that text up into English instructions, and the result is written under the recording. This page
 covers the engines and how to set them up. Which engine a loop uses comes from the `transcribe`
 setting, whose keys are listed below.
 
@@ -35,8 +35,8 @@ session, which has not read it; the queue offers it again.
 
 1. `tracker.py sounds --fetch` fetches the recordings into the loop's folder.
 2. The engine turns each one into text, in the language it was spoken in.
-3. A one-turn Claude call with no tools, on the `voice` route (sonnet/medium unless the settings
-   say otherwise), is given the project's description, the item and its conversation up to that
+3. A one-turn call with no tools, by the `voice` row of the worker's `work` (Claude's sonnet/medium
+   unless the settings say otherwise), is given the project's description, the item and its conversation up to that
    comment, the people the server knows, and the raw text. It writes clear English instructions:
    it leaves out filler and repeats, and puts the parts in order. It keeps everything that matters,
    praise and comments on earlier work included. It adds nothing, keeps handles and names as they
@@ -90,14 +90,14 @@ it fails or the loop is stopped; a loop that died holding it lets go of it when 
 On a template from before the button, the loop says so once and files without a claim. Then:
 
 1. A request holding a recording marked for transcription is transcribed first. The engine runs,
-   then the clean-up call on the `voice` route, as for a comment, but with only the project and the
+   then the clean-up call by the `voice` row, as for a comment, but with only the project and the
    request to go on. `tracker.py inbox-heard` writes the result under the recording in the request
    itself, so a filing call that fails later does not pay for the transcription again. A loop
    with `transcribe` off leaves such a request where it is, says so once, and goes on to the
    requests after it: the typed ones are filed and taken off the list, the recorded ones wait for a
    loop that transcribes.
-2. A one-turn Claude call with no tools, on the `file` route (sonnet/medium unless the settings say
-   otherwise), is given the project's description, every tag and every milestone with what the
+2. A one-turn call with no tools, by the `file` row of the worker's `work` (Claude's sonnet/medium
+   unless the settings say otherwise), is given the project's description, every tag and every milestone with what the
    project says of each (the line its chip shows and its About text), its open items (handle,
    title, labels, milestones, parent) and the request. It is told to choose the tags and the
    milestone that fit itself. It answers with the item as JSON: handle, title, labels, milestones,

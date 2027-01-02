@@ -31,6 +31,9 @@ def test_the_examples_load():
     assert settings.loop("orchard").tracker == "alice/projects/orchard.os"
     docs = config.load_settings(DOCS_EXAMPLES / "settings.json")
     assert docs.loop("quill-2").places == {"press": "C:/Program Files/Press"}
+    # Written as the app writes them now, not as a format 1 file it converts.
+    assert not docs.converted
+    assert [c["engine"] for c in docs.worker("main").work["low"]] == ["codex", "claude"]
 
 
 def test_a_missing_settings_file_is_an_empty_one(tmp_path):

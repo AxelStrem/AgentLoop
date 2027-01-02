@@ -9,7 +9,7 @@ docker pull ghcr.io/axelstrem/agentloop:<version>     # or :latest
 
 It runs `agentloop serve` on port 8765, listening on the network, so set `AGENTLOOP_TOKEN` (see
 "Reaching the page from another machine" in [install.md](install.md)). Everything AgentLoop keeps
-goes in the volume `/data`: settings, logs, the workers' Claude folders, key files, each project's
+goes in the volume `/data`: settings, logs, the accounts' folders, key files, each project's
 tools, and the user's home folder (`/data/home`), so a new image keeps it all. Homebrew, and every
 tool the projects' Brewfiles install, goes in a second volume, `/home/linuxbrew/.linuxbrew`,
 shared by all projects. It is a volume of its own because Homebrew's bottles work only at that path.
@@ -66,12 +66,12 @@ The template is not in Community Applications; adding it by its address is all i
 | `GIT_USER_NAME`, `GIT_USER_EMAIL` | git's name and email for the loops' commits |
 | `GIT_TOKEN` | a token for HTTPS remotes, kept in `/data/home/.git-credentials`, readable by the user alone. `GIT_TOKEN_HOST` (`github.com`) and `GIT_TOKEN_USER` (`x-access-token`) say what it is for |
 | `TZ` | the time zone, such as `Europe/Berlin`, that the loops' lines say times in - when a usage limit resets, when a paused loop goes on - and that Claude's own messages in sessions use. UTC when unset. Unraid's Docker manager passes the server's own to every container, so its template has no field for it. The page shows these times in the browser's zone whatever it is |
-| `CLAUDE_CODE_OAUTH_TOKEN` | Claude's sign-in for every worker with no `signIn`; see "Signing in to Claude" below |
-| `AGENTLOOP_CODEX` | `1` installs OpenAI's Codex, for workers on OpenAI's models, and updates it at each start; see "Codex" below. Unset, there is no Codex |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude's sign-in for every account with no `signIn`; see "Signing in to Claude" below |
+| `AGENTLOOP_CODEX` | `1` installs OpenAI's Codex, for accounts on OpenAI's models, and updates it at each start; see "Codex" below. Unset, there is no Codex |
 | `CODEX_RELEASE` | the version of Codex to install, such as `0.178.0`, to stay on it. The latest when unset |
 | `AGENTLOOP_UPDATE_CLIS` | `0` leaves claude as it is at each start, and turns off the loops' updates of claude and Codex. To hold Codex at a version, set `CODEX_RELEASE` |
-| `OPENCODE_API_KEY` | an OpenCode Go API key, for workers on its models ([opencode.md](opencode.md)), which also need `AGENTLOOP_CODEX=1` |
-| `OPENAI_KEY_MAIN` | an OpenAI API key, used only by a Codex worker that names this variable. Any name will do for another key, except `CODEX_API_KEY`, which reaches every Codex worker |
+| `OPENCODE_API_KEY` | an OpenCode Go API key, for accounts on its models ([opencode.md](opencode.md)), which also need `AGENTLOOP_CODEX=1` |
+| `OPENAI_KEY_MAIN` | an OpenAI API key, used only by a Codex account that names this variable. Any name will do for another key, except `CODEX_API_KEY`, which reaches every Codex account |
 
 - **Clones** all go in the one `/code` mount. When a project's definition gives a repository an
   address, **Add from a tracker** offers `/code/<repo>` and **Clone here** clones it there; a clone
@@ -120,35 +120,36 @@ The template is not in Community Applications; adding it by its address is all i
 
 ## Signing in to Claude
 
-In a container nobody runs `claude auth login` at a desktop. There are three ways for a worker to
-sign in, and `agentloop accounts list` and the page's **This machine** show which one each worker
+In a container nobody runs `claude auth login` at a desktop. There are three ways for an account to
+sign in, and `agentloop accounts list` and the page's **This machine** show which one each account
 uses. They name the variable a secret is in, and never show the secret.
 
 - **A subscription token.** Run `claude setup-token` anywhere claude is installed, signed in to the
   account. It prints a long-lived token. Put the token in an environment variable of the container,
-  and name that variable in the worker's `signIn`: `{"token": "CLAUDE_TOKEN_MAIN"}`. Its sessions
-  get it as `CLAUDE_CODE_OAUTH_TOKEN`. Two workers naming two variables are two accounts. A
-  container that sets `CLAUDE_CODE_OAUTH_TOKEN` itself gives that token to every worker with no
+  and name that variable in the account's `signIn`: `{"token": "CLAUDE_TOKEN_MAIN"}`. Its sessions
+  get it as `CLAUDE_CODE_OAUTH_TOKEN`. Two accounts naming two variables are two sign-ins. A
+  container that sets `CLAUDE_CODE_OAUTH_TOKEN` itself gives that token to every account with no
   `signIn`.
 - **Logging in inside the container.** Run `docker exec -it -u 99:100 <container> agentloop accounts
-  login <worker> --run`, with your `PUID` and `PGID` if they are not 99 and 100: without `-u` it runs
+  login <account> --run`, with your `PUID` and `PGID` if they are not 99 and 100: without `-u` it runs
   as root, and the loops may be unable to read the login. claude prints an address: open it in a browser on any machine, sign in, and
   paste the code it shows back into the terminal. No browser is needed in the container. Give the
-  worker a `claude` folder under `/data`, such as `/data/claude/main`, so the login is kept on the
+  account a `claude` folder under `/data`, such as `/data/claude/main`, so the login is kept on the
   volume and outlasts a new image. Without `--run`, the command only prints what to run.
-- **An API key** from the Claude Console, named in the worker's `signIn` as `{"apiKey":
+- **An API key** from the Claude Console, named in the account's `signIn` as `{"apiKey":
   "ANTHROPIC_KEY_MAIN"}`, reaches its sessions as `ANTHROPIC_API_KEY`. **It is billed per use,
   for every token, not from a subscription.** It has no five-hour or weekly limit, so the usage
-  line says "billed per use" and the worker's limits never pause it. An API error, such as a rate
+  line says "billed per use" and the account's limits never pause it. An API error, such as a rate
   limit or a spent balance, ends the session as a failed one. The loop does not wait it out.
 
-A worker whose variable is not set is refused when its loop starts, and the error names the
-variable. Nothing of the token or key is written to the settings, the logs or the page.
+An account whose variable is not set is passed over, and a loop with no other account is refused when
+it starts: the error names the variable. Nothing of the token or key is written to the settings, the
+logs or the page.
 
 ## Codex
 
-A worker can run on OpenAI's Codex instead of Claude ([codex.md](codex.md)). To add one to a
-container you already have, such as a Compose stack on Unraid:
+A loop can run sessions on OpenAI's Codex as well as Claude ([codex.md](codex.md)). To add a Codex
+account to a container you already have, such as a Compose stack on Unraid:
 
 1. **Ask for Codex.** In the stack's compose file, add these lines under `environment`:
 
@@ -164,16 +165,15 @@ container you already have, such as a Compose stack on Unraid:
    `docker compose up -d`, or the same from the Compose plugin's menu. Changing the `.env` file needs
    `up -d` as well: a restart does not read it. `docker logs agentloop` then has a line
    `codex-cli <version> installed in /data/home/.local`.
-3. **Add the worker.** On the page's **This machine**, under **Workers**, choose **runs on: Codex**,
-   give the folder `/data/codex/main`, and **Add a worker**. **Edit** it for the Overseer server
-   and key, as for a Claude worker.
+3. **Add the account.** On the page's **This machine**, under **Accounts**, press **Add an account**,
+   choose **runs on: Codex**, give the folder `/data/codex/main`, and under **used by** the worker
+   that may use it.
 4. **Sign in**, one way or the other (below).
-5. **Check:** `docker exec -u 99:100 agentloop agentloop accounts list` shows the worker logged in.
-   For a ChatGPT plan, `agentloop check-usage <worker>`, run the same way, also asks OpenAI how much
+5. **Check:** `docker exec -u 99:100 agentloop agentloop accounts list` shows the account logged in.
+   For a ChatGPT plan, `agentloop check-usage <account>`, run the same way, also asks OpenAI how much
    of it is used, with no model call.
-6. **Choose the models** in the run setting **codexRoutes**, under **Run settings for every loop
-   here**; left empty, Codex uses its own default. Then give a loop this worker by name: `auto`
-   never picks a Codex one.
+6. **Give it work:** in the worker's **Edit**, or a loop's, add a choice for Codex to the rows it is
+   to take, with its model; left empty, Codex uses its own default ([codex.md](codex.md)).
 
 ### Signing in to OpenAI
 
@@ -181,15 +181,15 @@ container you already have, such as a Compose stack on Unraid:
   security settings, or, in a workspace, its admin does in the workspace's permissions. Then run
 
   ```sh
-  docker exec -it -u 99:100 agentloop agentloop accounts login <worker> --run
+  docker exec -it -u 99:100 agentloop agentloop accounts login <account> --run
   ```
 
   with your `PUID` and `PGID` if they are not 99 and 100. Open the address it prints on any machine,
-  sign in, and enter the code. The login is kept in the worker's folder, in `auth.json`: treat that
+  sign in, and enter the code. The login is kept in the account's folder, in `auth.json`: treat that
   file like a password.
 - **With an API key**, billed per use and apart from any ChatGPT plan: make a key at
   <https://platform.openai.com/api-keys>, on an account with billing set up. Put it in the `.env` file as
-  `OPENAI_KEY_MAIN=<the key>`, and run `docker compose up -d` again. In the worker's **Edit**, set
+  `OPENAI_KEY_MAIN=<the key>`, and run `docker compose up -d` again. In the account's **Edit**, set
   **signs in with** to an API key and **variable** to `OPENAI_KEY_MAIN`: the name, never the key.
 
 If a Codex update breaks something, set `CODEX_RELEASE` to the version before it and bring the stack

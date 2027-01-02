@@ -47,7 +47,7 @@ COPY docker/ensure-codex.sh /usr/local/bin/agentloop-ensure-codex
 RUN chmod 755 /usr/local/bin/agentloop-entrypoint /usr/local/bin/agentloop-ensure-claude \
       /usr/local/bin/agentloop-ensure-codex
 
-# Settings, logs, the workers' Claude folders, key files and each project's tools under /data, and
+# Settings, logs, the accounts' folders, key files and each project's tools under /data, and
 # the user's home there too, so that ~/.claude, ~/.ssh, git's settings and claude itself (in
 # ~/.local, where it is updated), and codex beside it, outlast a new image.
 ENV AGENTLOOP_HOME=/data \

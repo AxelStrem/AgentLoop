@@ -92,7 +92,7 @@ def usage(key: str, base: str = BASE) -> dict:
 def rate(meters: dict, working: bool = False) -> dict | None:
     """Go's meters as a rate report (usage.py); None when they say nothing. A meter that is used up
     refuses the account - unless a session is still `working`, which it then can only be on the
-    account's balance: billed past the plan, the extra usage a worker allows or not (item 83ys)."""
+    account's balance: billed past the plan, the extra usage an account allows or not (item 83ys)."""
     windows: dict[str, dict] = {}
     full: list[tuple[float, str]] = []
     for name, key in METERS.items():
@@ -185,7 +185,7 @@ def _model(given: Any) -> dict | None:
         "efforts": [e for e in efforts if isinstance(e, str)] if isinstance(efforts, list) else [],
         "context": int(_number(at("limit", "context")) or 0),
         "inputs": ["text", *(["image"] if isinstance(inputs, list) and any(str(i).startswith("image") for i in inputs) else [])],
-        # Its list prices, in dollars per million tokens, as a worker's `prices` has them.
+        # Its list prices, in dollars per million tokens, as an account's `prices` has them.
         "price": None if fresh is None or output is None else
         {"input": fresh, "cachedInput": fresh if cached is None else cached, "output": output},
     }

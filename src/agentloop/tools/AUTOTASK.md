@@ -38,9 +38,9 @@ and what the project says about the tags it carries - no need to ask for those e
 on a `filed` or `planning` item is a triage: it ends once the item is moved, without building
 anything. The loop chooses who builds it from the complexity you give it,
 and may resume your session to have you build it while what you read is still in context, at a
-higher effort if the complexity asks for one; an item rated for a larger model gets a new session. A
-session on an item flagged `discuss` ends once your thoughts are asked, and nothing is built after
-it. After each session the loop commits what changed.
+higher effort if the complexity asks for one; an item for another model or provider gets a new
+session. A session on an item flagged `discuss` ends once your thoughts are asked, and nothing is
+built after it. After each session the loop commits what changed.
 
 **Stopping the loop.** Only when nothing on this project can be worked - not by you, and not by
 the session that would come after you: its repositories cannot be read or written; the tracker

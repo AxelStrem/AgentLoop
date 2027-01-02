@@ -40,7 +40,7 @@ mkdir -p "$HOME" || exit 1
 work="$(mktemp -d "$HOME/.codex-install.XXXXXX")" || { warn "could not make a folder to install codex from"; exit 1; }
 trap 'rm -rf "$work"' EXIT
 
-# CODEX_HOME is a worker's folder, where the program itself does not belong. CODEX_INSTALL_DIR
+# CODEX_HOME is an account's folder, where the program itself does not belong. CODEX_INSTALL_DIR
 # would put it off PATH.
 try() {
     curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 -o "$work/install.sh" "$installer_url" \
@@ -74,5 +74,5 @@ if version="$("$codex" --version 2>/dev/null)"; then
     fi
     exit 0
 fi
-warn "codex could not be installed: a Codex worker's sessions fail with \"codex not found\" until it is, and the next start tries again"
+warn "codex could not be installed: a Codex account's sessions fail with \"codex not found\" until it is, and the next start tries again"
 exit 1
